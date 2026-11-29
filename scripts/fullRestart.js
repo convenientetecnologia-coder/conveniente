@@ -1,0 +1,31 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const {execFile}=require('node:child_process');
+function create({root=path.resolve(__dirname,'..'),pid=process.pid,platform=process.platform,clock=Date.now,execute=(exe,args)=>new Promise((resolve,reject)=>execFile(exe,args,{windowsHide:true,timeout:20000,maxBuffer:16384},(error,stdout)=>error?reject(error):resolve(stdout)))}={}){
+ const pending=path.join(root,'dados/restart_full_pending.json');
+ return {async schedule({confirm}={}){
+  if(confirm!==true)return {ok:false,error:'full_restart_confirmation_required'};
+  if(platform!=='win32')return {ok:false,error:'full_restart_requires_windows'};
+  fs.mkdirSync(path.dirname(pending),{recursive:true});
+  const job={requestId:crypto.randomUUID(),indexPid:pid,requestedAt:clock(),deadlineAt:clock()+20*60000};
+  try{
+   let fd;
+   try{fd=fs.openSync(pending,'wx')}catch(error){
+    if(error.code!=='EEXIST')throw error;
+    const old=JSON.parse(fs.readFileSync(pending,'utf8'));
+    if(old.deadlineAt>=clock())return {ok:false,error:'full_restart_pending',requestId:old.requestId};
+    fs.unlinkSync(pending);fd=fs.openSync(pending,'wx');
+   }
+   try{fs.writeFileSync(fd,JSON.stringify(job))}finally{fs.closeSync(fd)}
+   const exe=path.join(process.env.SystemRoot||'C:/Windows','System32/WindowsPowerShell/v1.0/powershell.exe');
+   const args=['-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',path.join(root,'scripts/fullRestart.ps1'),'-Mode','Launch','-RequestId',job.requestId,'-IndexPid',String(pid),'-Port',String(Number(process.env.PORT)||8088)];
+   const result=JSON.parse(String(await execute(exe,args)).trim().replace(/^\uFEFF/,''));
+   if(result.ok!==true||!Number.isInteger(result.helperPid)||result.helperPid<1)throw Error(result.error||'full_restart_launch_unconfirmed');
+   return {ok:true,accepted:true,status:'restart_scheduled',requestId:job.requestId,oldIndexPid:pid,helperPid:result.helperPid};
+  }catch(error){
+   try{if(JSON.parse(fs.readFileSync(pending,'utf8')).requestId===job.requestId)fs.unlinkSync(pending)}catch{}
+   return {ok:false,error:'full_restart_launch_failed',detail:String(error.message||error).slice(0,240)};
+  }
+ }};
+}
+module.exports={create};
