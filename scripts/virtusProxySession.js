@@ -102,7 +102,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
         const reconnectAt=Date.now();connectedAt=reconnectAt;
         const pages=await browser.pages();
         for(const page of pages)try{await page.setOfflineMode(false)}catch{}
-        if(intent==='human'||turnOptions?.startup===true)return await action(lease);
+        if(intent==='human'||turnOptions?.startup===true||turnOptions?.readOnly===true)return await action(lease);
         // Reconnection must have a ready document before any account action.
         const page=pages.find(p=>/facebook\.com\/messages|messenger\.com/.test(p.url()))||pages[0];
         if(!page)throw Error('virtus_proxy_page_missing');

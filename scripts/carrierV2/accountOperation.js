@@ -27,7 +27,7 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
     if(previous.wait)await previous.wait(3000,signal);else await new Promise(resolve=>setTimeout(resolve,3000));
    }
   }
-  if(observationRecovery&&(type!=='virtus'||!['warm','observe','engaged'].includes(intent)))throw Error('cp2_observation_recovery_scope_invalid');
+  if(observationRecovery&&(type!=='virtus'||!['warm','observe','engaged','reply'].includes(intent)))throw Error('cp2_observation_recovery_scope_invalid');
   if(old?.sent&&old.result!=='confirmed'){
    const isolatedVirtus=type==='virtus'&&messageIsolation===true;
    const authenticationRetry=type==='provision'&&authenticationRecovery===true;
