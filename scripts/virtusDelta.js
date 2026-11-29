@@ -8666,11 +8666,12 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
       return enqueue(async()=>{
         if(Date.now()>=request.expires_at)throw Error('final_collect_expired');
         const target=request.navigation_thread_key||request.thread_key;
-        const opened=await openThreadByClick(page,target,{forensicAccountLogin:ACCOUNT_LOGIN});
+        const navigation=require('./finalCollectNavigation');
+        const opened=await navigation.open(page,{target,expiresAt:request.expires_at,urls:__deltaBuildThreadGotoUrlCandidates(target)});
         if(!opened?.ok)throw Error(opened?.error||'final_collect_open_failed');
         const ready=await require('./virtusInboxReady').wait({
           timeoutMs:Math.max(1,request.expires_at-Date.now()),minimumMs:2000,stableMs:1500,
-          probe:async()=>{const read=await readLastConversationMessage(page,target);return {ready:read?.ok===true&&!read.empty&&!!String(read.text||'').trim(),signature:JSON.stringify([read?.empty,read?.mine,read?.text]),read}},
+          probe:async()=>{require('./interactionLease').assert(page);const correct=navigation.matches(page.url(),target)&&await page.evaluate(navigation.inspect,target);const read=correct?await readLastConversationMessage(page,target):null;return {ready:correct&&read?.ok===true&&!read.empty&&!!String(read.text||'').trim(),signature:JSON.stringify([target,read?.empty,read?.mine,read?.text]),read}},
           network:()=>proxySession?.visitNetwork(page)||{}
         });
         if(Date.now()>=request.expires_at)throw Error('final_collect_expired');
