@@ -1,5 +1,5 @@
 'use strict';
-const priority=job=>job.intent==='reply'||job.intent==='human'?120:job.purpose==='provision'?90:job.intent==='warm'?60:job.intent==='engaged'?30:0;
+const priority=job=>job.urgent?100000:job.intent==='reply'||job.intent==='human'?120:job.purpose==='provision'?90:job.intent==='warm'?60:job.intent==='engaged'?30:0;
 class Coordinator{
  constructor({acquire,clock=Date.now,audit=()=>{},limit=2000}={}){
   this.acquire=acquire||(async options=>{const operations=require('./accountOperation');await operations.ensureConfig();return operations.begin({...options,_indexOwned:true})});this.clock=clock;this.audit=audit;this.limit=limit;
@@ -11,8 +11,8 @@ class Coordinator{
   if(!/^[a-f0-9-]{36}$/i.test(input.id||'')||!String(input.nome||'').trim()||!['virtus','publish','id','renew','provision'].includes(input.purpose)||!['warm','observe','engaged','reply','human'].includes(input.intent||'observe'))throw Error('invalid_proxy_job');
   const existing=this.jobs.get(input.id);if(existing){this.owned(input.id,owner);if(existing.nome!==input.nome||existing.purpose!==input.purpose||existing.intent!==(input.intent||'observe'))throw Error('proxy_job_conflict');existing.seen=this.clock();return this.public(existing)}
   this.prune();if(this.jobs.size>=this.limit)throw Error('proxy_index_queue_full');
-  const job={id:input.id,nome:input.nome,purpose:input.purpose,intent:input.intent||'observe',hotUntil:Number(input.hotUntil)||0,messageIsolation:input.messageIsolation===true,observationRecovery:input.observationRecovery===true,authenticationRecovery:input.authenticationRecovery===true,owner,ready,alive,at:this.clock(),seen:this.clock(),state:'queued',abort:new AbortController(),tail:Promise.resolve()};
-  this.jobs.set(job.id,job);this.event('queued',job);this.kick();return this.public(job);
+  const job={id:input.id,nome:input.nome,purpose:input.purpose,intent:input.intent||'observe',urgent:input.urgent===true&&input.purpose==='virtus'&&input.intent==='reply',hotUntil:Number(input.hotUntil)||0,messageIsolation:input.messageIsolation===true,observationRecovery:input.observationRecovery===true,authenticationRecovery:input.authenticationRecovery===true,owner,ready,alive,at:this.clock(),seen:this.clock(),state:'queued',abort:new AbortController(),tail:Promise.resolve()};
+  this.jobs.set(job.id,job);this.event('queued',job);if(job.urgent&&this.acquiring&&!this.acquiring.urgent&&!this.acquiring.handle){this.acquiring.requeueAfterYield=true;this.acquiring.abort.abort(Error('proxy_priority_yield'));this.event('priority_yield',this.acquiring,{forJob:job.id})}this.kick();return this.public(job);
  }
  owned(id,owner){const job=this.jobs.get(id);if(!job)throw Error('proxy_job_not_found');if(job.owner!==owner)throw Error('proxy_job_owner_mismatch');return job}
  poll(id,owner){const job=this.owned(id,owner);job.seen=this.clock();return this.public(job)}
@@ -30,11 +30,12 @@ class Coordinator{
    this.activeAccounts.add(job.nome);
    if(job.abort.signal.aborted||!job.alive()){job.state='releasing';await handle.close();return}
    job.state='granted';job.seen=this.clock();this.activeAccounts.add(job.nome);this.event('granted',job,{waitMs:this.clock()-job.at});
-  }catch(error){job.error=String(error.message||error);job.state=job.handle?'releasing':job.abort.signal.aborted?'canceled':'failed';if(!job.handle)job.ended=this.clock();this.event('failed',job,{error:job.error})}
+  }catch(error){if(job.requeueAfterYield&&!job.handle&&job.state!=='canceled'&&job.alive()){job.requeueAfterYield=false;job.abort=new AbortController();job.error=null;job.state='queued';return}job.error=String(error.message||error);job.state=job.handle?'releasing':job.abort.signal.aborted?'canceled':'failed';if(!job.handle)job.ended=this.clock();this.event('failed',job,{error:job.error})}
   finally{this.acquiring=null;this.kick()}
  }
  async command(id,owner,action,stage){
   const job=this.owned(id,owner);job.seen=this.clock();
+  if(action==='cancel')job.requeueAfterYield=false;
   if(action==='status'){const snapshot=job.handle?.snapshot()||{};return {ok:true,state:job.state,snapshot:{...snapshot,healthy:job.state==='granted'&&snapshot.healthy===true},operationId:job.handle?.operationId}}
   if(action==='cancel'&&!job.handle){job.abort.abort(Error('proxy_job_canceled'));job.state='canceled';job.ended=this.clock();this.kick();return {ok:true,state:'canceled'}}
   if(!job.handle)throw Error('proxy_job_not_granted');
@@ -54,7 +55,7 @@ class Coordinator{
   };
   const task=job.tail.catch(()=>{}).then(execute);job.tail=task.catch(()=>{});return task;
  }
- closed(job){job.state='closed';job.ended=this.clock();this.activeAccounts.delete(job.nome);this.event('closed',job);this.kick()}
+ closed(job){if(job.requeueAfterYield&&job.alive()){this.activeAccounts.delete(job.nome);job.requeueAfterYield=false;job.handle=null;job.abort=new AbortController();job.error=null;job.state='queued';this.kick();return}job.state='closed';job.ended=this.clock();this.activeAccounts.delete(job.nome);this.event('closed',job);this.kick()}
  prune(){
   const now=this.clock();for(const [id,j]of this.jobs)if(j.ended&&now-j.ended>600000)this.jobs.delete(id);
   // Completion history must not consume the work queue's whole capacity.

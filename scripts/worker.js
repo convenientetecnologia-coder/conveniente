@@ -15607,7 +15607,9 @@ const handlers = {
     if(!ctrl?.browser?.isConnected?.()||isProfileHumanHeld(n))return {ok:false,error:'final_collect_browser_unavailable'};
     const runner=await __deltaResolveVirtusRunner(n,{need:'reply'});
     if(!runner?.enqueueFinalCollect)return {ok:false,error:'final_collect_runtime_unavailable'};
-    try{return await runner.enqueueFinalCollect(request)}catch(e){return {ok:false,error:String(e.message||e).slice(0,200)}}
+    const audit=(event,extra={})=>{try{provisionAudit.append({ts:Date.now(),event,nome:n,requestId:request.request_id,...extra})}catch{}};
+    audit('final_collect_requested');
+    try{const result=await runner.enqueueFinalCollect(request);audit('final_collect_result',{confirmed:result?.readConfirmed===true,messages:result?.messages?.length||0});return result}catch(e){audit('final_collect_failed',{error:String(e.message||e).slice(0,200)});return {ok:false,error:String(e.message||e).slice(0,200)}}
   },
 
   // Recebe resposta do Maestro :8088 via IPC e executa pelas MÃOS (virtusDelta) com fila serial.

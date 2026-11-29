@@ -102,3 +102,13 @@ test('cadastro cancela lease abandonado, confirma fechamento e preserva históri
  }
  try{const h=await begin({nome:'fixture',purpose:'provision',authenticationRecovery:true,...f,Client});assert.notEqual(h.operationId,old.operationId);assert.equal(JSON.parse(fs.readFileSync(file+'.'+old.operationId+'.history')).result,'unknown');await h.close()}finally{fs.rmSync(f.root,{recursive:true,force:true})}
 });
+
+test('compacted exact Virtus release recovers with authority proof and advances sequence without replay',async()=>{
+ const f=fixture(),prior=pendingJournal(f,{type:'virtus',intent:'warm',operationSequence:2,phase:'release_requested',lease:{leaseId:'old'}});const crypto=require('crypto'),file=path.join(f.root,crypto.createHash('sha256').update('fixture\0virtus_observe').digest('hex')+'.json');fs.renameSync(prior.file,file);let seq;
+ class Client extends f.Client{async capabilities(){return {virtusTurns:true,rotation:{version:1}}}async request(url,body){if(url.endsWith('/recovery-status')){assert.equal(body.operationSequence,2);return {operationId:prior.row.operationId,state:'expired',retired:true,retiredThrough:7}}throw Error('operation_not_found')}async acquire(r){seq=r.operationSequence;return super.acquire(r)}}
+ try{const h=await begin({nome:'fixture',purpose:'virtus',intent:'warm',...f,Client});assert.equal(seq,8);assert.notEqual(h.operationId,prior.row.operationId);assert.equal(f.events.includes('possible'),false);await h.close()}finally{fs.rmSync(f.root,{recursive:true,force:true})}
+});
+test('rejected sequence rebases only with authoritative proof and never retries business',async()=>{
+ const f=fixture();let count=0;class Client extends f.Client{async capabilities(){return {virtusTurns:true,rotation:{version:1}}}async acquire(r){this.r=r;if(++count===1)throw Error('operation_sequence_retired');assert.equal(r.operationSequence,11);return super.acquire(r)}async request(url,body){assert.ok(url.endsWith('/recovery-status'));return {operationId:this.r.operationId,state:'expired',retired:true,retiredThrough:10}}}
+ try{const h=await begin({nome:'fixture',purpose:'virtus',intent:'warm',...f,Client});assert.equal(count,2);assert.equal(f.events.includes('possible'),false);await h.close()}finally{fs.rmSync(f.root,{recursive:true,force:true})}
+});

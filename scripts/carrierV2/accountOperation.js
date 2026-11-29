@@ -21,7 +21,7 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
    const previous=new Client({...config,edgeGeneration:old.edgeGeneration});
    for(;;){
     signal?.throwIfAborted();
-    const status=await previous.request('/'+old.operationId,undefined,signal);
+    const status=await require('./operationStatus').read(previous,old,signal);
     if(['released','canceled','expired','unknown','failed'].includes(status.state)){old.phase='closed';write(file,old);break;}
     onWait({state:'waiting_previous_release',operationId:old.operationId});
     if(previous.wait)await previous.wait(3000,signal);else await new Promise(resolve=>setTimeout(resolve,3000));
@@ -34,7 +34,7 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
    const durableBarrier=type==='virtus'&&!isolatedVirtus?(Ledger||require('../virtusDeliveryLedger')).accountBlocked(nome):false;
    const messageIsolatedReply=type==='virtus'&&intent==='reply'&&durableBarrier;
    if(!isolatedVirtus&&!authenticationRetry&&((!observationRecovery&&!messageIsolatedReply)||old.phase!=='closed'||!durableBarrier))throw Error('cp2_unknown_requires_review:'+old.operationId);
-   const previous=new Client({...config,edgeGeneration:old.edgeGeneration});let terminal=await previous.request('/'+old.operationId);
+   const previous=new Client({...config,edgeGeneration:old.edgeGeneration});let terminal=await require('./operationStatus').read(previous,old,signal);
    if(authenticationRetry)terminal=await require('./authenticationTransportRecovery').reconcile({client:previous,old,status:terminal,signal});
    if(!['released','canceled','expired','unknown','failed'].includes(terminal.state))throw Error('cp2_uncertain_transport_not_closed');
   }
@@ -42,7 +42,7 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
   if(old&&old.phase!=='closed'){
    const previous=new Client({...config,edgeGeneration:old.edgeGeneration});
    let status;
-   try{status=await previous.request('/'+old.operationId)}catch(error){
+   try{status=await require('./operationStatus').read(previous,old,signal)}catch(error){
     // Admission may never have reached the authority during maintenance.
     // Reuse the same ID and edge generation so a delayed enqueue is idempotent.
     if(error.message!=='operation_not_found'||old.phase!=='queued'||old.sent!==false||old.result!=='not_started'||old.lease)throw error;
@@ -60,7 +60,7 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
       write(archive,{count:(history.count||0)+1,last:[...(history.last||[]),{operationId:old.operationId,at:old.at,sent:old.sent,result:old.result}].slice(-32)});
     }else{const archive=file+'.'+old.operationId+'.history';if(!fs.existsSync(archive))fs.copyFileSync(file,archive,fs.constants.COPYFILE_EXCL);else if(!fs.readFileSync(file).equals(fs.readFileSync(archive)))throw Error('cp2_history_conflict')}
   }
-  row=resumeUnaccepted?old:{version:1,nome,type,...(type==='virtus'?{intent,operationSequence:(old?.operationSequence||0)+1}:{}),operationId:crypto.randomUUID(),edgeGeneration:crypto.randomUUID(),phase:'queued',sent:false,result:'not_started',at:Date.now()};persist();client=new Client({...config,edgeGeneration:row.edgeGeneration,releaseReceipt:true});
+  row=resumeUnaccepted?old:{version:1,nome,type,...(type==='virtus'?{intent,operationSequence:Math.max(old?.operationSequence||0,old?.sequenceFloor||0)+1}:{}),operationId:crypto.randomUUID(),edgeGeneration:crypto.randomUUID(),phase:'queued',sent:false,result:'not_started',at:Date.now()};persist();client=new Client({...config,edgeGeneration:row.edgeGeneration,releaseReceipt:true});
   const started=Date.now();
   const acquire=resume=>client.acquire({operationId:row.operationId,accountId:nome,type,...(type==='virtus'?{intent,operationSequence:row.operationSequence,serverAccountCount:rotationAccountCount(nome),hotUntil}:{}),eligiblePhoneIds:config.eligiblePhoneIds,signal,isReady:async()=>{await resume();return isReady()},onWait:status=>{row.phase='queued';persist();waiting.set(nome,{type,intent,operationId:row.operationId,since:started,state:status.state});onWait(status)}});
   try{op=type==='virtus'?await acquire(async()=>{}):await require('../robeQueue').withoutActiveSlot(acquire)}finally{if(type!=='virtus')clock.addWait(Date.now()-started);waiting.delete(nome)}
@@ -76,13 +76,13 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
    async reconcileClosed(){
     // Read the authoritative closure of this exact operation. Never repeat a
     // browser action or infer delivery from a disconnected socket.
-    const terminal=await client.request('/'+row.operationId);
+    const terminal=await require('./operationStatus').read(client,row);
     if(!['released','canceled','expired','unknown','failed'].includes(terminal.state))return false;
     row.phase='closed';persist();return true;
    },
    snapshot(){return {operationId:row.operationId,type:row.type,phase:row.phase,sent:row.sent,result:row.result,stages:row.stageResults||null,healthy:!op.heartbeatError&&!op.transportError&&(!op.status.ack?.absoluteDeadline||Date.now()<op.status.ack.absoluteDeadline*1000),reconciliationOnly:observationRecovery===true,absoluteDeadline:op.status.ack?.absoluteDeadline||null,rotation:op.status.rotation||null}}
   };
- }catch(error){if(op)try{await client.release(op,row?.result||'not_started')}catch{}unlock();throw error}
+ }catch(error){if(error.message==='operation_sequence_retired'&&row?.type==='virtus'&&row.sent===false&&!op){try{await require('./operationStatus').retired(client,row,signal);row.phase='closed';persist();error=Error('cp2_sequence_rebased')}catch(recoveryError){error=recoveryError}}if(op)try{await client.release(op,row?.result||'not_started')}catch{}unlock();throw error}
 }
 async function begin(options){
  if(require('../workerIpc').isChild()&&!options._indexOwned){
@@ -96,7 +96,7 @@ async function begin(options){
    // An offer may expire while another local account owns the worker slot.
    // No action was activated/sent in these cases: reconcile old admission,
    // then request another offer rather than flagging an account error.
-   if(!['offer_not_ready','cp2_terminal:expired','cp2_terminal:canceled'].includes(error.message)||options.signal?.aborted)throw error;
+   if(!['offer_not_ready','cp2_terminal:expired','cp2_terminal:canceled','cp2_sequence_rebased'].includes(error.message)||options.signal?.aborted)throw error;
    options.onWait?.({state:'waiting_authority',reason:'offer_expired_before_activation'});
   }
  }
@@ -110,7 +110,7 @@ async function reconcileExisting({nome,purpose,intent='observe',operationId,rele
  const stream=type==='virtus'?'virtus_'+(intent==='reply'?'reply':intent==='human'?'human':'observe'):type,file=root===ROOT?location(nome,stream):path.join(root,crypto.createHash('sha256').update(nome+'\0'+stream).digest('hex')+'.json'),row=JSON.parse(fs.readFileSync(file,'utf8'));
  if(row.operationId!==operationId)throw Error('proxy_reconciliation_identity_mismatch');
  const client=new Client({...config,edgeGeneration:row.edgeGeneration,releaseReceipt:true});
- let status=await client.request('/'+operationId);
+ let status=await require('./operationStatus').read(client,row);
  if(release&&!['released','canceled','expired','unknown','failed'].includes(status.state)){
   status=await client.request('/'+operationId+(status.state==='queued'?'/cancel-queued':'/release'),status.state==='queued'?{expectedState:'queued'}:{leaseId:status.leaseId,leaseGeneration:status.leaseGeneration,carrierGeneration:status.carrierGeneration,businessResult:row.result});
   if(status.releaseAccepted){row.phase='release_requested';write(file,row)}

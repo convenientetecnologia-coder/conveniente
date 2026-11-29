@@ -60,3 +60,9 @@ test('authoritative closure unblocks a human request even if repeating release w
 test('an expired healthy-owner lease is closed and still requires CT closure before reuse',async()=>{
  let healthy=true,proof=false,closed=0;const h=handle();h.snapshot=()=>({healthy,phase:'active'});h.close=async()=>{closed++};h.reconcileClosed=async()=>proof;const b=new Coordinator({acquire:async()=>h}),a=job('expired','publish');b.enqueue(a,'live-worker');await settled(b,1);healthy=false;await b.sweep();assert.equal(closed,1);assert.equal(b.jobs.get(a.id).state,'releasing');proof=true;await b.sweep();assert.equal(b.jobs.get(a.id).state,'closed');
 });
+
+test('final read yields a pending ordinary acquisition but never interrupts an active chair',async()=>{
+ let lowAttempts=0,urgentGranted=false;const b=new Coordinator({acquire:async o=>{if(o.nome==='low'&&++lowAttempts===1)return new Promise((resolve,reject)=>o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true}));if(o.nome==='final')urgentGranted=true;else assert.equal(urgentGranted,true);return handle()}});
+ const low=job('low');b.enqueue(low,'worker');await wait();const final={...job('final','virtus','reply'),urgent:true};b.enqueue(final,'worker');await settled(b,2);assert.equal(b.jobs.get(low.id).state,'granted');assert.equal(b.jobs.get(final.id).state,'granted');assert.equal(lowAttempts,2);
+ const first=b.jobs.get(low.id).handle;const other={...job('next','virtus','reply'),urgent:true};b.enqueue(other,'worker');await settled(b,3);assert.equal(first.snapshot().phase,'active');
+});

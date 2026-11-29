@@ -17,6 +17,12 @@ function apply(desired,{startedAt,observations,now=Date.now()}){
   if(TERMINAL.has(prior?.state)&&!TERMINAL.has(value.state))continue;
   if(!prior||prior.state!==value.state||prior.reason!==value.reason){progress[name]={...value,at:now};changed=true}
  }
+ // A cadastro recovery has its own retry lifecycle. Once the browser-opening
+ // attempts finish, it must not hold already verified accounts for two hours.
+ const awaiting=queue.filter(name=>!TERMINAL.has(progress[name]?.state));
+ if(awaiting.length&&awaiting.every(name=>desired.perfis?.[name]?.provisioningPending&&progress[name]?.reason==='cadastro_pending')){
+  for(const name of awaiting){progress[name]={state:'deferred',reason:'cadastro_recovery_pending',at:now};changed=true}
+ }
  const timedOut=now-startedAt>=2*60*60*1000;
  if(timedOut)for(const name of queue)if(!TERMINAL.has(progress[name]?.state)){progress[name]={state:'deferred',reason:'opening_batch_deadline',at:now};changed=true}
  const done=queue.every(name=>TERMINAL.has(progress[name]?.state));

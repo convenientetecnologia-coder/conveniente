@@ -42,3 +42,9 @@ test('orphan progress cannot inflate completed count beyond the batch queue',()=
  batch.apply(d,{startedAt:100,observations:{a:{state:'ready'},b:{state:'ready'}},now:200});
  assert.deepEqual(Object.keys(d._openAll.progress).sort(),['a','b']);assert.equal(d._openAll.summary.ready,2);
 });
+
+test('cadastro recovery cannot starve verified browsers, and pending account remains pending',()=>{
+ const d=fixture();d.perfis.c={provisioningPending:true};
+ batch.apply(d,{startedAt:100,observations:{a:{state:'ready'},b:{state:'waiting',reason:'opening'},c:{state:'waiting',reason:'cadastro_pending'}},now:200});assert.equal(batch.active(d),true);
+ batch.apply(d,{startedAt:100,observations:{b:{state:'ready'}},now:300});assert.equal(batch.active(d),false);assert.equal(d.perfis.c.provisioningPending,true);assert.equal(d._openAll.progress.c.reason,'cadastro_recovery_pending');assert.deepEqual(d._openAll.summary,{ready:2,blocked:0,deferred:1});
+});
