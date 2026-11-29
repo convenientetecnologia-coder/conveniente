@@ -5013,6 +5013,7 @@ async function sendReplyFlow({ page, threadKey, textoResposta, clientMessageId =
       };
     }
 
+    if(require('./deltaFinalCollectState').blocked(forensicAccountLogin,t,require('./deltaFinalCollectState').issuedAt(clientMessageId))){return {ok:false,status:'canceled_final_collect',error:'final_collect_deadline'};}
     try { await page.keyboard.up("Shift"); } catch (_) {}
     if(page.browser().__ctVirtusProxy){
       await focusComposerForSubmission(page);
@@ -5251,13 +5252,13 @@ function createSerialQueue(opts) {
       });
   };
 
-  const enqueue = (fn) => {
+  const enqueue = (fn, {priority=false} = {}) => {
     const enqueuedAt = Date.now();
     depth = Math.max(0, depth + 1);
     maxDepth = Math.max(maxDepth, depth);
     lastEnqueueAt = enqueuedAt;
     return new Promise((resolve) => {
-      fifoQueue.push({ fn, resolve });
+      if(priority)fifoQueue.unshift({fn,resolve});else fifoQueue.push({ fn, resolve });
       drain();
     });
   };
@@ -5459,7 +5460,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
     isBlocked:()=>!!proxySession&&require('./proxyOpenBatch').holds(),
     onJobIdle: () => { try { if (typeof sweepIdleHook === "function") sweepIdleHook(); } catch {} }
   });
-  const enqueue=(fn,intent='observe')=>serialQueue(()=>proxySession?proxySession.run(intent,fn):fn());
+  const enqueue=(fn,intent='observe',options={})=>serialQueue(()=>proxySession?proxySession.run(intent,fn,options):fn(),options);
   for(const key of ['getDepth','getMaxDepth','getMeta','isRunning','isPaused','setPaused','wake'])enqueue[key]=serialQueue[key];
   const replyDispatchStateByClientId = new Map(); // client_message_id -> { state, at, thread_key }
   const REPLY_DISPATCH_ID_TTL_MS = Math.max(
@@ -8490,6 +8491,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
         const tk = String(thread_key || "").trim();
         const tr = String(texto_resposta || "").replace(/\r/g, "");
         const cmid = String(client_message_id || "").trim() || null;
+        if(require('./deltaFinalCollectState').blocked(ACCOUNT_LOGIN,tk,require('./deltaFinalCollectState').issuedAt(cmid)))return {ok:false,status:'canceled_final_collect',error:'final_collect_deadline'};
         const threadKeyCandidates = __deltaRankThreadKeyCandidatesLocal(
           Array.isArray(thread_key_candidates) ? thread_key_candidates : []
         ).slice(0, 12);
@@ -8657,6 +8659,23 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
       return true;
     },
     enqueueDeltaReply,
+    enqueueFinalCollect: (request) => {
+      proxySession?.turn.cancelWaitingObservation();
+      const timeout=Math.max(1,request.expires_at-Date.now());
+      return enqueue(async()=>{
+        if(Date.now()>=request.expires_at)throw Error('final_collect_expired');
+        const target=request.navigation_thread_key||request.thread_key;
+        const opened=await openThreadByClick(page,target,{forensicAccountLogin:ACCOUNT_LOGIN});
+        if(!opened?.ok)throw Error(opened?.error||'final_collect_open_failed');
+        const ready=await require('./virtusInboxReady').wait({
+          timeoutMs:Math.max(1,request.expires_at-Date.now()),minimumMs:2000,stableMs:1500,
+          probe:async()=>{const read=await readLastConversationMessage(page,target);return {ready:read?.ok===true,signature:JSON.stringify([read?.empty,read?.mine,read?.text]),read}},
+          network:()=>proxySession?.visitNetwork(page)||{}
+        });
+        if(Date.now()>=request.expires_at)throw Error('final_collect_expired');
+        return {ok:true,request_id:request.request_id,account_login:ACCOUNT_LOGIN,thread_key:request.thread_key,checked_at:Date.now(),messages:require('./deltaFinalCollectState').messages(ACCOUNT_LOGIN,request.thread_key_candidates||[request.thread_key],request.since_at),readConfirmed:ready.ready};
+      },'reply',{priority:true,readOnly:true,signal:AbortSignal.timeout(timeout)});
+    },
     enqueueReadWaitingThread: ({ thread_key } = {}) => {
       return enqueue(async () => {
         const tk = String(thread_key || "").trim();

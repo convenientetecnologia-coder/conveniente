@@ -15,14 +15,14 @@ class VirtusTurn {
   try{await this.onTrace({...this.lastTurn,outcome:'transport_reconciled',checkConfirmed:false,endedAt:this.clock()})}catch{}
   return true;
  }
- run(intent,action,{signal,lease:borrowedLease}={}){
+ run(intent,action,{signal,lease:borrowedLease,readOnly=false}={}){
   if(this.closed)return Promise.reject(Error('virtus_turn_closed'));
   const task=this.tail.catch(()=>{}).then(async()=>{
    if(this.closed)throw Error('virtus_turn_closed');this.lastTurn={intent,requestedAt:this.clock(),outcome:'waiting'};const trafficBefore=this.rail.trafficSnapshot();this.set('waiting');
    const localAbort=new AbortController();this.currentAbort=localAbort;this.currentIntent=intent;
    const combined=AbortSignal.any([this.abort.signal,localAbort.signal,...(signal?[signal]:[])]);
    try{
-    combined.throwIfAborted();this.lease=borrowedLease||await this.acquire({intent,signal:combined});
+    combined.throwIfAborted();this.lease=borrowedLease||await this.acquire({intent,signal:combined,readOnly});
     this.lastTurn.acquiredAt=this.clock();this.lastTurn.operationId=this.lease.operationId||null;this.lastTurn.outcome='acquired';
     if(this.closed)throw Error('virtus_turn_closed');combined.throwIfAborted();
     this.rail.flip(this.lease.hop);await this.prove();this.lastTurn.provedAt=this.clock();this.lastTurn.outcome='working';

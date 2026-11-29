@@ -15600,8 +15600,19 @@ const handlers = {
   start_work,
 
   // FUSÃO OPERACIONAL (FASE 2/3):
+  async ['delta-final-collect-task'](request) {
+    const n=String(request.account_login||request.nome||''),tk=String(request.thread_key||'');
+    if(!n||!/^\d{12,20}$/.test(tk)||typeof request.request_id!=='string'||!Number.isFinite(request.expires_at)||Date.now()>=request.expires_at)return {ok:false,error:'final_collect_invalid_or_expired'};
+    const ctrl=controllers.get(n);
+    if(!ctrl?.browser?.isConnected?.()||isProfileHumanHeld(n))return {ok:false,error:'final_collect_browser_unavailable'};
+    const runner=await __deltaResolveVirtusRunner(n,{need:'reply'});
+    if(!runner?.enqueueFinalCollect)return {ok:false,error:'final_collect_runtime_unavailable'};
+    try{return await runner.enqueueFinalCollect(request)}catch(e){return {ok:false,error:String(e.message||e).slice(0,200)}}
+  },
+
   // Recebe resposta do Maestro :8088 via IPC e executa pelas MÃOS (virtusDelta) com fila serial.
   async ['delta-reply-task']({ nome, thread_key, texto_resposta, client_message_id, thread_key_candidates }) {
+    if(require('./deltaFinalCollectState').blocked(String(nome||''),String(thread_key||''),require('./deltaFinalCollectState').issuedAt(client_message_id)))return {ok:false,status:'canceled_final_collect',error:'final_collect_deadline'};
     const boot = await __deltaAwaitHostBootReady();
     if (!boot.ready) return { ok: false, error: 'host_boot_not_ready' };
     return lockProfileAction(nome, async () => {
@@ -25283,6 +25294,7 @@ function __deltaPushMessageToState(st, {
   };
   st.messages = Array.isArray(st.messages) ? st.messages : [];
   st.messages.push(msg);
+  require('./deltaFinalCollectState').capture(st.nome,st.thread_key,msg);
   if (st.messages.length > DELTA_THREAD_MAX_MESSAGES) {
     st.messages.splice(0, st.messages.length - DELTA_THREAD_MAX_MESSAGES);
   }

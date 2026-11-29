@@ -2707,6 +2707,10 @@ async function __edgeDispatchDeltaReplySend(rec, cmdId) {
   const threadKey = String(rec && rec.thread_key || '').trim();
   const threadKeyCandidates = __edgeNormalizeThreadKeyCandidates(rec && rec.thread_key_candidates, threadKey);
   try {
+    if(require('./scripts/deltaFinalCollectState').blocked(accountNome,threadKey,Number(rec.issued_at)||require('./scripts/deltaFinalCollectState').issuedAt(rec.client_message_id||rec.id))){
+      require('./scripts/virtusDeliveryLedger').cancel({account:accountNome,id:String(rec.client_message_id||rec.id)});
+      __edgeWriteAckSync(cmdId,{ok:true,status:'canceled_final_collect',sent_to_facebook:false});return;
+    }
     __forensicEdgeEmit({
       account_login: accountNome || null,
       thread_key: threadKey || null,
@@ -2763,6 +2767,10 @@ async function __edgeDispatchDeltaReplySend(rec, cmdId) {
       { timeoutMs: 180000 }
     );
     const workerStatus = String((r && r.status) || '').trim().toLowerCase();
+    if(workerStatus==='canceled_final_collect'||r?.ok!==true&&require('./scripts/deltaFinalCollectState').blocked(accountNome,threadKey,Number(rec.issued_at)||require('./scripts/deltaFinalCollectState').issuedAt(rec.client_message_id||rec.id))){
+      require('./scripts/virtusDeliveryLedger').cancel({account:accountNome,id:String(rec.client_message_id||rec.id)});
+      __edgeWriteAckSync(cmdId,{ok:true,status:'canceled_final_collect',sent_to_facebook:false});return;
+    }
     const durableProxy=__edgeUsesProxyDelivery(accountNome);
     const durableReceipt=durableProxy?require('./scripts/virtusDeliveryLedger').read(accountNome,String(rec.client_message_id||rec.id)):null;
     const finalOk = !!(r && r.ok === true) && __edgeIsDeltaReplyFinalSendStatus(workerStatus)&&(!durableProxy||durableReceipt?.state==='confirmed');
@@ -3337,6 +3345,16 @@ app.post('/api/infra/command-bus', async (req, res) => {
         cmd.payload = cmd.data;
       }
       const t = String(cmd.type || '').trim();
+      if(t==='delta_final_collect'){
+        const p=cmd.payload||{};
+        try{
+          if(!p.account_login||!/^\d{12,20}$/.test(p.thread_key)||!Number.isFinite(p.started_at)||!Number.isFinite(p.expires_at)||p.expires_at<=Date.now()||p.expires_at>Date.now()+60000)throw Error('final_collect_invalid_request');
+          require('./scripts/deltaFinalCollectState').mark(p.account_login,p.thread_key,p.started_at);
+          const out=await clusterClient.sendWorkerCommand('delta-final-collect-task',p,{timeoutMs:Math.max(1000,p.expires_at-Date.now()+1000)});
+          results[i]={id:cmd.id,type:t,ok:out?.ok===true,details:out};
+        }catch(e){results[i]={id:cmd.id,type:t,ok:false,error:String(e.message||e).slice(0,200)}}
+        continue;
+      }
       if (t === 'delta_reject') {
         const nome = String(cmd.nome || cmd.account_login || cmd.profile || cmd.profileName || '').trim();
         const thread_key = String(cmd.thread_key || cmd.threadKey || cmd.customer_conversation_ref || cmd.conversation_ref || '').trim();
