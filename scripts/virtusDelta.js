@@ -8669,7 +8669,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
         if(!opened?.ok)throw Error(opened?.error||'final_collect_open_failed');
         const ready=await require('./virtusInboxReady').wait({
           timeoutMs:Math.max(1,request.expires_at-Date.now()),minimumMs:2000,stableMs:1500,
-          probe:async()=>{const read=await readLastConversationMessage(page,target);return {ready:read?.ok===true,signature:JSON.stringify([read?.empty,read?.mine,read?.text]),read}},
+          probe:async()=>{const read=await readLastConversationMessage(page,target);return {ready:read?.ok===true&&!read.empty&&!!String(read.text||'').trim(),signature:JSON.stringify([read?.empty,read?.mine,read?.text]),read}},
           network:()=>proxySession?.visitNetwork(page)||{}
         });
         if(Date.now()>=request.expires_at)throw Error('final_collect_expired');
