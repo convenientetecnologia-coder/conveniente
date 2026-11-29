@@ -55,6 +55,10 @@ function Test-IndexOwner($candidate) {
 function Start-Conveniente {
     & $psExe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File $porteiro -Action start | Out-Null
 }
+function Test-ConsoleOwner($candidate, [string]$Title) {
+    if (-not $candidate -or $candidate.Name -notin @('powershell.exe','pwsh.exe','cmd.exe')) { return $false }
+    return ($Title -eq 'Conveniente_Node' -or $candidate.CommandLine -match '(?i)convenienteNodeHost\.ps1')
+}
 $stopped = $false
 try {
     $pending = Get-Content -LiteralPath $pendingFile -Raw | ConvertFrom-Json
@@ -71,16 +75,28 @@ try {
     $sameProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$IndexPid"
     if ($sameProcess.CreationDate -ne $oldProcess.CreationDate -or (Listen-Pid) -ne $IndexPid) { throw 'index_identity_changed' }
     # Only this Index and its dedicated console host; never every node.exe.
-    $console = Get-CimInstance Win32_Process -Filter "ProcessId=$($oldProcess.ParentProcessId)" -ErrorAction SilentlyContinue
-    if ($console -and $console.CommandLine -match [regex]::Escape((Join-Path $repoRoot 'scripts\convenienteNodeHost.ps1'))) {
-        Stop-Process -Id $console.ProcessId -Force -ErrorAction SilentlyContinue
+    # Legacy launchers may use a relative script or an intermediate cmd.exe.
+    # Capture only this Index's ancestors before stopping anything. A stranded
+    # NoExit console otherwise makes Porteiro refuse its replacement for 3 min.
+    $ancestorPid = [int]$oldProcess.ParentProcessId
+    $consoleOwners = @()
+    for ($depth=0; $depth -lt 4 -and $ancestorPid -gt 0; $depth++) {
+        $candidate = Get-CimInstance Win32_Process -Filter "ProcessId=$ancestorPid" -ErrorAction SilentlyContinue
+        if (-not $candidate) { break }
+        $title = [string](Get-Process -Id $ancestorPid -ErrorAction SilentlyContinue).MainWindowTitle
+        if (Test-ConsoleOwner $candidate $title) { $consoleOwners += $candidate }
+        $ancestorPid = [int]$candidate.ParentProcessId
+    }
+    foreach ($owner in $consoleOwners) {
+        $currentOwner = Get-CimInstance Win32_Process -Filter "ProcessId=$($owner.ProcessId)" -ErrorAction SilentlyContinue
+        if ($currentOwner -and $currentOwner.CreationDate -eq $owner.CreationDate) { Stop-Process -Id $owner.ProcessId -Force -ErrorAction SilentlyContinue }
     }
     Stop-Process -Id $IndexPid -Force -ErrorAction SilentlyContinue
     $stopped = $true
     Save-Receipt 'starting_index'
     if ((Listen-Pid) -eq 0) { Remove-Item -LiteralPath 'C:\auto_vigia\index_start.lock' -Force -ErrorAction SilentlyContinue }
     Start-Conveniente
-    $until = (Get-Date).AddSeconds(120)
+    $until = (Get-Date).AddSeconds(240)
     $newPid = 0
     while ((Get-Date) -lt $until) {
         $newPid = Listen-Pid
