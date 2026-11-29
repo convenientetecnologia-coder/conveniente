@@ -87,13 +87,15 @@ function shouldMarkRenewError(result) {
     'auto_gate_error',
     'robe_in_flight',
     'empty_result'
+    ,'renew_final_retry_pending'
+    ,'renew_final_unavailable_today'
   ]);
   if (benign.has(reason) || benign.has(error)) return false;
   return true;
 }
 
 function shouldClearRenewError(result) {
-  return !!(result && result.ok === true && result.skipped !== true);
+  return !!(result && ((result.ok === true && result.skipped !== true)||['renew_final_retry_pending','renew_final_unavailable_today'].includes(result.reason)));
 }
 
 const ANUNCIO_FLOW_ERRORS = new Set([

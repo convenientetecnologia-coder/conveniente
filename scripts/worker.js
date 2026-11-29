@@ -509,6 +509,7 @@ async function runRenewListingsForProfile(nome, { mode = 'manual', closeAfter = 
         await marketplaceRenewPlan.markDoneToday(n, {
           count,
           renewed: r.renewed === true || r.reason === 'renewed',
+          outcome: r.reason,
           source: mode === 'manual' ? 'human_overlay_manual' : 'worker_auto'
         });
       } catch {}
@@ -18085,6 +18086,7 @@ perfis.push({
   marketplaceRenewDoneAt: marketplaceRenewStatus ? marketplaceRenewStatus.marketplaceRenewDoneAt : null,
   marketplaceRenewDoneToday: !!(marketplaceRenewStatus && marketplaceRenewStatus.marketplaceRenewDoneToday),
   marketplaceRenewLastCount: marketplaceRenewStatus ? marketplaceRenewStatus.marketplaceRenewLastCount : 0,
+  marketplaceRenewOutcome: marketplaceRenewStatus ? marketplaceRenewStatus.marketplaceRenewOutcome : null,
   appealSubmitted,
   appealSubmittedAt,
   appealNextCheckAt,

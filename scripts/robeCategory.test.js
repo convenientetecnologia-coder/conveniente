@@ -1,0 +1,16 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),{wait}=require('./robeCategory');
+test('slow control readiness waits instead of clicking prematurely; deadline and lost lease stop work',async()=>{
+ let clock=0,probes=0;const page={browser:()=>({})};assert.equal(await wait(page,async()=>++probes>=100,{clock:()=>clock,pause:async ms=>clock+=ms,timeoutMs:120000}),true);assert.ok(clock>=49000);
+ clock=0;assert.equal(await wait(page,async()=>false,{clock:()=>clock,pause:async ms=>clock+=ms,timeoutMs:1000}),false);
+ const bad={browser:()=>({__ctRobeRail:{operationSnapshot:()=>({healthy:false})}})};await assert.rejects(wait(bad,async()=>{throw Error('browser_must_not_be_touched')}),/proxy_unhealthy/);
+ const expired={browser:()=>({__ctIsolatedFlow:{deadlineAt:Date.now()-1}})};assert.equal(await wait(expired,async()=>{throw Error('expired_must_not_click')}),false);
+});
+test('real browser delayed options are selected by DOM without Tab, ArrowDown or premature Enter',async()=>{
+ const puppeteer=require('puppeteer'),{select}=require('./robeCategory'),{ensure}=require('./robeComposeReady'),browser=await puppeteer.launch({headless:true,args:['--no-sandbox']});
+ try{const page=await browser.newPage();await page.setContent(`<main role="main"><label>Categoria<input aria-label="Categoria" role="combobox" type="search"></label><label>Condição<button id="condition" role="combobox">Condição</button></label></main><script>window.keys=[];document.addEventListener('keydown',e=>keys.push(e.key));document.querySelector('input').oninput=()=>{setTimeout(()=>{const b=document.createElement('div');b.setAttribute('role','option');b.textContent='Diversos';b.onclick=()=>{document.querySelector('input').value='Diversos';b.remove();};document.querySelector('main').append(b)},1200)};document.querySelector('#condition').onclick=()=>setTimeout(()=>{const b=document.createElement('div');b.setAttribute('role','radio');b.textContent='Novo';b.onclick=()=>{document.querySelector('#condition').textContent='Condição Novo';b.remove()};document.querySelector('main').append(b)},1500);</script>`);
+ await ensure(page,'before_category');const category=await select(page,{findCombo:()=>page.$('input'),applied:()=>page.$eval('input',e=>e.value==='Diversos')});assert.equal(category.value,'Diversos');
+ const condition=await select(page,{search:false,findCombo:()=>page.$('#condition'),candidates:['Novo'],applied:()=>page.$eval('#condition',e=>e.textContent.includes('Novo'))});assert.equal(condition.value,'Novo');
+ assert.equal((await page.evaluate(()=>keys)).some(k=>['Tab','ArrowDown','Enter'].includes(k)),false);
+ }finally{await browser.close()}
+});

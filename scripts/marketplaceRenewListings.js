@@ -450,7 +450,7 @@ async function scrollToTop(page) {
 async function waitRenewScreenStable(page, { onProgress, timeoutMs = RENEW_SCREEN_WAIT_MS } = {}) {
   await progress(page, onProgress, 'renew_screen', 'Aguardando botão Renovar...');
   const t0 = now();
-  let readySince = null, signature=null;
+  let readySince = null, signature=null, unavailableSince=null, unavailableSignature=null;
   let lastSnapshot = null;
   while (now() - t0 < timeoutMs) {
     const snap = await safeEvaluate(page, () => {
@@ -474,10 +474,15 @@ async function waitRenewScreenStable(page, { onProgress, timeoutMs = RENEW_SCREE
       }
       const loading=document.readyState==='loading'||!!(root&&[...root.querySelectorAll('[aria-busy="true"],[role="progressbar"],[role="status"]')].some(el=>visible(el)&&(el.getAttribute('aria-busy')==='true'||el.getAttribute('role')==='progressbar'||/carregando|loading/i.test(el.innerText))));
       const signature=text.slice(0,16000);
-      return { hasHeader, renewBtn, loading, signature };
+      const offline=/sem conexao|voce esta offline|you are offline|you're offline|no internet/.test(text);
+      return { hasHeader, renewBtn, loading, offline, signature };
     });
     lastSnapshot = snap;
-    if (snap && snap.hasHeader && snap.renewBtn && snap.renewBtn.enabled && !snap.loading) {
+    if(snap?.hasHeader&&!snap.loading&&!snap.offline&&!snap.renewBtn?.enabled){
+      if(unavailableSince===null||unavailableSignature!==snap.signature){unavailableSince=now();unavailableSignature=snap.signature}
+      snap.availabilityChecked=now()-t0>=120000&&now()-unavailableSince>=30000;
+    }else unavailableSince=null;
+    if (snap && snap.hasHeader && snap.renewBtn && snap.renewBtn.enabled && !snap.loading && !snap.offline) {
       if (readySince === null || signature!==snap.signature){readySince=now();signature=snap.signature;}
       if (now() - readySince >= RENEW_READY_STABLE_MS) return { ok: true, reason: 'ready', snapshot: snap };
     } else readySince = null;
@@ -1029,6 +1034,11 @@ async function runMarketplaceRenewListings({
 
     const stable = await waitRenewScreenStable(page, { onProgress, timeoutMs: RENEW_SCREEN_WAIT_MS });
     if (!stable || stable.ok !== true) {
+      const lease=isolated?.rail?.operationSnapshot?.();
+      if(stable?.reason==='renew_button_unavailable_timeout'){
+        const availability=await require('./renewFinalAvailability').record(nome,{snapshot:stable.snapshot,healthy:!isolated.proxyRequired||lease?.healthy===true});
+        if(availability){audit('renew_final_availability',availability);return availability;}
+      }
       const error = (stable && stable.reason) || 'renew_screen_unconfirmed';
       audit('renew_listings_fail', { stage: 'renew_screen', reason: error, snapshot: stable && stable.snapshot, diagnostic:await renewalControlDiagnostic(page), durationMs: now() - startedAt });
       return { ok: false, renewedCount: 0, error, reason: error };

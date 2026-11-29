@@ -75,3 +75,10 @@ test('scroll cancellation stops before reading or scrolling the DOM',async()=>{
  const fn=vm.runInNewContext(source.slice(a,b)+';scrollToAgeThreshold',{Date,Math,SCROLL_STOP_AGE_DAYS:46,SCROLL_STUCK_TICKS_LIMIT:2,progress:async()=>{},safeEvaluate:async()=>{reads++},sleep:async()=>{}});
  assert.equal((await fn({},{isAborted:()=>true})).ok,false);assert.equal(reads,0);
 });
+
+test('disabled final button requires a long settled screen before availability can be assessed',async()=>{
+ const stable=await run({hasHeader:true,renewBtn:{enabled:false},loading:false,signature:'settled'},180000);assert.equal(stable.ok,false);assert.equal(stable.snapshot.availabilityChecked,true);
+ const loading=await run({hasHeader:true,renewBtn:{enabled:false},loading:true,signature:'settled'},180000);assert.notEqual(loading.snapshot.availabilityChecked,true);
+ const late=await run(clock=>clock<170000?{hasHeader:false}:{hasHeader:true,renewBtn:{enabled:false},loading:false,signature:'late'},180000);assert.notEqual(late.snapshot.availabilityChecked,true);
+ const eventually=await run(clock=>({hasHeader:true,renewBtn:{enabled:clock>125000},loading:false,signature:clock>125000?'ready':'pending'}),180000);assert.equal(eventually.ok,true);
+});

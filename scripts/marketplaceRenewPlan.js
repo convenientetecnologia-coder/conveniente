@@ -325,7 +325,7 @@ async function replanAllProfiles({ nowMs = Date.now(), configHint = null, fileSt
   };
 }
 
-async function markDoneToday(nome, { count = 0, renewed = false, source = 'unknown', nowMs = Date.now() } = {}) {
+async function markDoneToday(nome, { count = 0, renewed = false, source = 'unknown', outcome = null, nowMs = Date.now() } = {}) {
   const profileName = String(nome || '').trim();
   if (!profileName) return { ok: false, error: 'nome_ausente' };
   const safeCount = Math.max(0, clampInt(count, 0, 5000, 0));
@@ -338,6 +338,7 @@ async function markDoneToday(nome, { count = 0, renewed = false, source = 'unkno
     m.accountFlags.marketplaceRenewDoneAt = safeNowMs;
     m.accountFlags.marketplaceRenewLastCount = safeCount;
     m.accountFlags.marketplaceRenewLastSource = String(source || 'unknown').slice(0, 80);
+    m.accountFlags.marketplaceRenewOutcome = outcome || (renewed ? 'renewed' : 'completed_without_renewal');
     m.accountFlags.renovadosLastCount = safeCount;
     m.accountFlags.renovadosAt = renewed || safeCount > 0 ? safeNowMs : null;
     return m;
@@ -371,6 +372,7 @@ async function getStatusSnapshot(nome, { nowMs = Date.now(), manifestHint = null
     marketplaceRenewDoneDay: doneDay,
     marketplaceRenewDoneAt: doneAt,
     marketplaceRenewDoneToday: !!doneToday,
+    marketplaceRenewOutcome: doneToday ? flags.marketplaceRenewOutcome || null : null,
     marketplaceRenewLastCount: lastCount
   };
 }

@@ -312,7 +312,8 @@ function markComposeStart(plan) {
   plan.startedAt = Date.now();
 }
 
-async function waitBeforeComposeAction(plan, phase, { nome = '', attId = '' } = {}) {
+async function waitBeforeComposeAction(plan, phase, { nome = '', attId = '', page = null } = {}) {
+  if(page)await require('./robeComposeReady').ensure(page,phase);
   if (!plan || !plan.enabled) return;
   const waitMs = Math.max(0, Number((plan.slots && plan.slots[phase]) || 0));
   if (waitMs <= 0) return;
@@ -3186,273 +3187,12 @@ async function _assertCategoriaApplied(page, alvo) {
   }, alvoNorm);
 }
 
-async function _clickCategoriaSuggestionByText(page, alvo) {
-  const targetNorm = _normCategory(alvo);
-  if (!targetNorm) return false;
-  return await page.evaluate((targetNormInner) => {
-    const norm = s => String(s || '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g,'')
-      .replace(/[\u2013\u2014]/g, '-')
-      .replace(/[“”"']/g, '')
-      .replace(/[^\w\s-]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase();
-    const isVisible = el => {
-      if (!el) return false;
-      const st = window.getComputedStyle(el);
-      if (!st) return false;
-      if (st.display === 'none' || st.visibility === 'hidden' || st.pointerEvents === 'none') return false;
-      const r = el.getBoundingClientRect();
-      return !!(r && r.width > 4 && r.height > 4);
-    };
-    const clickNode = node => {
-      if (!node) return false;
-      const host = node.closest('[role="option"], [role="radio"], [role="button"], li, div') || node;
-      if (!isVisible(host)) return false;
-      host.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' });
-      host.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
-      host.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-      host.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-      host.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-      return true;
-    };
-
-    // Prioridade 1: opções de listas abertas
-    const nodes = Array.from(document.querySelectorAll('[role="option"], [role="radio"], [role="button"], li, span, div'));
-    const hit = nodes.find(el => {
-      if (!isVisible(el)) return false;
-      const txt = norm(el.innerText || el.textContent || '');
-      return !!txt && (txt === targetNormInner || txt.includes(targetNormInner));
-    });
-    if (hit && clickNode(hit)) return true;
-
-    // Prioridade 2: spans com texto exato
-    const sp = Array.from(document.querySelectorAll('span'))
-      .find(s => norm(s.textContent || '') === targetNormInner);
-    if (sp && clickNode(sp)) return true;
-    return false;
-  }, targetNorm).catch(() => false);
-}
-
-async function _selectCategoriaByTypingNewDom(page, alvo) {
-  const input = await page.$('input[aria-label="Categoria"][role="combobox"][type="search"]');
-  if (!input) return { ok: false, reason: 'no_new_dom_input' };
-  await input.click({ delay: jitter(ROBE_CLICK_DELAY_MIN_MS, ROBE_CLICK_DELAY_MAX_MS) }).catch(()=>{});
-  await sleep(120);
-  // limpa o campo
-  try { await page.keyboard.down('Control'); await page.keyboard.press('A'); await page.keyboard.up('Control'); } catch {}
-  try { await page.keyboard.press('Backspace'); } catch {}
-  await sleep(40);
-  await input.type(String(alvo || ''), { delay: jitter(ROBE_TYPE_DELAY_MIN_MS, ROBE_TYPE_DELAY_MAX_MS) }).catch(()=>{});
-  await sleep(260);
-  // Estratégia principal validada em produção: com única sugestão visível, ArrowDown + Enter seleciona corretamente.
-  try { await page.keyboard.press('ArrowDown'); } catch {}
-  await sleep(90);
-  try { await page.keyboard.press('Enter'); } catch {}
-  await sleep(260);
-
-  let ok = await _assertCategoriaApplied(page, alvo).catch(() => false);
-  if (ok) return { ok: true, method: 'type_new_dom_arrow_enter' };
-
-  // Fallback 1: repetir ArrowDown+Enter caso a lista tenha aberto com atraso.
-  await sleep(220);
-  try { await page.keyboard.press('ArrowDown'); } catch {}
-  await sleep(90);
-  try { await page.keyboard.press('Enter'); } catch {}
-  await sleep(240);
-  ok = await _assertCategoriaApplied(page, alvo).catch(() => false);
-  if (ok) return { ok: true, method: 'type_new_dom_arrow_enter_retry' };
-
-  // Fallback 2: clique textual na opção.
-  const clicked = await _clickCategoriaSuggestionByText(page, alvo).catch(() => false);
-  await sleep(240);
-  ok = await _assertCategoriaApplied(page, alvo).catch(() => false);
-  return ok ? { ok: true, method: clicked ? 'type_new_dom_click_fallback' : 'type_new_dom_fallback_unknown' } : { ok: false, reason: 'new_dom_not_applied' };
-}
-
-async function _selectCategoriaByTabsLegacyDom(page, alvo, tabsCount) {
-  const combo = await findComboboxByLabel(page, 'Categoria', 7000);
-  if (!combo) return { ok: false, reason: 'no_legacy_combo' };
-  await combo.click();
-  await sleep(jitter(160, 240));
-
-  // Regra do Cassio (legacy): Tab N vezes + Enter
-  // Timing controlado: manter rápido sem "insanidade" (alvo ~700ms total até Enter).
-  const perTabDelayBase = Math.max(20, parseInt(process.env.ROBE_CAT_TAB_DELAY_MS || '30', 10) || 30);
-  const n = Math.max(1, Math.min(24, parseInt(String(tabsCount || 1), 10) || 1));
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const perTabDelay = perTabDelayBase + (attempt * 20);
-    try {
-      if (attempt > 0) {
-        try { await page.keyboard.press('Escape'); } catch {}
-        await sleep(80);
-        try { await combo.click(); } catch {}
-        await sleep(jitter(120, 220));
-      }
-
-      for (let i = 0; i < n; i++) {
-        await page.keyboard.press('Tab');
-        await sleep(perTabDelay);
-      }
-
-      const focusCheck = await page.evaluate(() => {
-        const txt = v => String(v || '').trim();
-        const el = document.activeElement;
-        if (!el) return { safe: false, risk: false, reason: 'no_active_element' };
-        const tag = txt(el.tagName).toLowerCase();
-        const type = txt(el.getAttribute && el.getAttribute('type')).toLowerCase();
-        const role = txt(el.getAttribute && el.getAttribute('role')).toLowerCase();
-        const aria = txt(el.getAttribute && el.getAttribute('aria-label')).toLowerCase();
-        const text = txt(el.textContent).toLowerCase();
-        const fileRisk = (tag === 'input' && type === 'file') || /arquivo|anexo|upload|foto|video/.test(`${aria} ${text}`);
-        if (fileRisk) return { safe: false, risk: true, reason: 'file_focus_risk' };
-        const inCategoriaContext =
-          aria.includes('categoria') ||
-          role === 'option' ||
-          role === 'radio' ||
-          role === 'menuitemradio' ||
-          role === 'listbox' ||
-          !!el.closest('[role="listbox"], [role="menu"], [role="combobox"], [aria-label*="Categoria"], [aria-label*="categoria"]');
-        return { safe: !!inCategoriaContext, risk: false, reason: inCategoriaContext ? 'ok' : 'focus_outside_categoria' };
-      }).catch(() => ({ safe: false, risk: false, reason: 'focus_eval_failed' }));
-
-      if (!focusCheck.safe) {
-        if (focusCheck.risk) {
-          try { await page.keyboard.press('Escape'); } catch {}
-          await sleep(120);
-        }
-        continue;
-      }
-
-      await page.keyboard.press('Enter');
-      await sleep(jitter(220, 340));
-      const ok = await _assertCategoriaApplied(page, alvo).catch(() => false);
-      if (ok) return { ok: true, method: `tab_legacy_${n}_attempt_${attempt + 1}` };
-    } catch {}
-  }
-
-  return { ok: false, reason: 'legacy_tab_not_applied_safe_retries' };
-}
-
-async function _selectCategoriaByClickLegacyDom(page, alvo) {
-  const combo = await findComboboxByLabel(page, 'Categoria', 7000);
-  if (!combo) return { ok: false, reason: 'no_legacy_combo' };
-  await combo.click();
-  await sleep(jitter(160, 240));
-  const clicked = await clickItemByText(page, String(alvo || ''), 1800);
-  await sleep(jitter(220, 320));
-  const ok = clicked ? await _assertCategoriaApplied(page, alvo).catch(() => false) : false;
-  return ok ? { ok: true, method: 'click_legacy' } : { ok: false, reason: 'legacy_click_not_applied' };
-}
-
-async function _selectCategoriaRadioModelRandom(page, opcoes) {
-  // Modelo alternativo observado: lista de categorias em cards (role="button"/"radio"),
-  // sem input search visível no estado inicial. Nesse modelo, usar categorias random (não fixar Diversos).
-  const candidatos = _shuffleCopy(Array.isArray(opcoes) ? opcoes.slice() : []);
-  if (!candidatos.length) return { ok: false, reason: 'no_radio_candidates' };
-
-  async function ensureCategoriaOpened() {
-    try {
-      const combo = await findComboboxByLabel(page, 'Categoria', 1200).catch(() => null);
-      if (combo) {
-        try { await combo.click(); } catch {}
-      } else {
-        await page.evaluate(() => {
-          const span = Array.from(document.querySelectorAll('span')).find(s => (s.textContent || '').trim() === 'Categoria');
-          if (!span) return;
-          const host = span.closest('[role="button"], [role="combobox"], label, div');
-          if (!host) return;
-          host.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
-          host.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-          host.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-          host.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-        });
-      }
-      await sleep(jitter(220, 340));
-    } catch {}
-  }
-
-  await ensureCategoriaOpened();
-
-  async function clickOptionByNorm(alvo) {
-    const alvoNorm = _normCategory(alvo);
-    return await page.evaluate((targetNorm) => {
-      const norm = s => String(s || '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g,'')
-        .replace(/[\u2013\u2014]/g,'-')
-        .replace(/[“”"']/g, '')
-        .replace(/[^\w\s-]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .toLowerCase();
-      const nodes = Array.from(document.querySelectorAll('[role="radio"], [role="button"]'));
-      const hit = nodes.find(el => norm(el.innerText || el.textContent || '').includes(targetNorm));
-      if (!hit) return false;
-      hit.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
-      hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-      hit.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-      hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-      return true;
-    }, alvoNorm).catch(() => false);
-  }
-
-  for (const alvo of candidatos) {
-    const clicked = await clickOptionByNorm(alvo);
-    if (!clicked) continue;
-    await sleep(jitter(220, 340));
-    const ok = await _assertCategoriaApplied(page, alvo).catch(() => false);
-    if (ok) return { ok: true, value: alvo, method: 'radio_model_random' };
-  }
-
-  return { ok: false, reason: 'radio_click_not_applied' };
-}
-
-// Categoria (multi-modelo):
-// - Input search (type=search): fixar somente "Diversos"
-// - Modelo em lista/radio (sem input): random entre 5 categorias
-// - Legacy TAB: random entre 4 categorias (compatibilidade antiga)
+// Select a visible option and confirm its value; no keyboard traversal.
 async function selecionarCategoriaMoveis(page) {
-  const opcoes = [
-    'Móveis',
-    'Ferramentas',
-    'Diversos',
-    'Utilidades domésticas',
-    'Venda de garagem'
-  ];
-
-  // Modelo com input de busca: fixar somente "Diversos"
-  const input = await page.$('input[aria-label="Categoria"][role="combobox"][type="search"]');
-  if (input) {
-    const r = await _selectCategoriaByTypingNewDom(page, 'Diversos');
-    if (r && r.ok) return { ok: true, value: 'Diversos', method: r.method };
-    throw new Error('Falha ao selecionar categoria "Diversos" no modelo com input search.');
-  }
-
-  // Modelo alternativo (lista/radio): random entre categorias
-  const radio = await _selectCategoriaRadioModelRandom(page, opcoes).catch(() => ({ ok: false }));
-  if (radio && radio.ok) return { ok: true, value: radio.value, method: radio.method };
-
-  // Legacy DOM (TAB)
-  const legacyMap = [
-    { value: 'Móveis', tabs: 1 },
-    { value: 'Utilidades domésticas', tabs: 2 },
-    { value: 'Venda de garagem', tabs: 23 },
-    { value: 'Diversos', tabs: 24 }
-  ];
-  const legacyCandidates = _shuffleCopy(legacyMap);
-  for (const it of legacyCandidates) {
-    // Primeiro tenta click por texto (se funcionar, é mais seguro do que 23/24 TABs)
-    const c = await _selectCategoriaByClickLegacyDom(page, it.value);
-    if (c && c.ok) return { ok: true, value: it.value, method: c.method };
-
-    const r = await _selectCategoriaByTabsLegacyDom(page, it.value, it.tabs);
-    if (r && r.ok) return { ok: true, value: it.value, method: r.method };
-  }
-
-  throw new Error(`Falha ao selecionar categoria no legacy DOM (TAB/click). tried=${JSON.stringify(legacyCandidates.map(x=>x.value))}`);
+  return require('./robeCategory').select(page,{
+    findCombo:()=>require('./robeCategory').findCombo(page,'Categoria'),
+    applied:value=>_assertCategoriaApplied(page,value)
+  });
 }
 
 async function _assertCondicaoApplied(page, alvo) {
@@ -3490,69 +3230,11 @@ const ROBE_CONDICOES = [
   'Usado - em condições razoáveis'
 ];
 
-async function _readCondicaoFromCombo(page) {
-  const combo = await findComboboxByLabel(page, 'Condição', 2500).catch(() => null);
-  if (!combo) return null;
-  const txt = await page.evaluate(el => (el.innerText || el.textContent || ''), combo).catch(() => '');
-  const norm = _normCategory(txt);
-  if (!norm) return null;
-  for (const opt of ROBE_CONDICOES) {
-    if (norm.includes(_normCategory(opt))) return opt;
-  }
-  return String(txt || '').trim() || null;
-}
-
-// Condição (random): setas pra baixo conforme mapeamento do Cássio.
-// 1 seta  = Novo
-// 2 setas = Usado - estado de novo
-// 3 setas = Usado - em boas condições
-// 4 setas = Usado - em condições razoáveis
 async function selecionarCondicaoNovo(page) {
-  const combo = await findComboboxByLabel(page, 'Condição', 7000);
-  if (!combo) throw new Error('Combobox "Condição" não localizado.');
-  await combo.click();
-  await sleep(jitter(200, 320));
-  await page.keyboard.press('Enter');
-  await sleep(jitter(180, 260));
-
-  const opcoes = _shuffleCopy([
-    { value: ROBE_CONDICOES[0], arrows: 1 },
-    { value: ROBE_CONDICOES[1], arrows: 2 },
-    { value: ROBE_CONDICOES[2], arrows: 3 },
-    { value: ROBE_CONDICOES[3], arrows: 4 }
-  ]);
-
-  const perArrowDelay = Math.max(20, parseInt(process.env.ROBE_COND_ARROW_DELAY_MS || '45', 10) || 45);
-  const tried = [];
-  for (const it of opcoes) {
-    tried.push(it.value);
-    try {
-      for (let i = 0; i < it.arrows; i++) {
-        await page.keyboard.press('ArrowDown');
-        await sleep(perArrowDelay);
-      }
-      await page.keyboard.press('Enter');
-    } catch {}
-    await sleep(jitter(220, 360));
-    const ok = await _assertCondicaoApplied(page, it.value).catch(() => false);
-    if (ok) return { ok: true, value: it.value, method: `arrowdown_${it.arrows}`, tried };
-
-    // Se o assert falhar por DOM/label, mas o combobox já mostra uma das condições esperadas, aceite e siga.
-    const seen = await _readCondicaoFromCombo(page).catch(() => null);
-    if (seen && ROBE_CONDICOES.map(_normCategory).includes(_normCategory(seen))) {
-      return { ok: true, value: seen, method: 'combo_readback', tried };
-    }
-
-    // reset: reabre o combo para tentar outra opção (evita "somar setas" em sequência)
-    try {
-      await combo.click();
-      await sleep(jitter(160, 240));
-      await page.keyboard.press('Enter');
-      await sleep(jitter(120, 200));
-    } catch {}
-  }
-
-  throw new Error(`Falha ao selecionar condição (random). tried=${JSON.stringify(tried)}`);
+  return require('./robeCategory').select(page,{search:false,
+    findCombo:()=>require('./robeCategory').findCombo(page,'Condição'),
+    applied:value=>_assertCondicaoApplied(page,value),candidates:ROBE_CONDICOES
+  });
 }
 
 // Garantir “Mais detalhes” aberto
@@ -5202,7 +4884,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       }
       throw new Error('Campo para upload de foto não localizado (frames varridos).');
     }
-    await waitBeforeComposeAction(composePlan, 'before_upload', { nome, attId });
+    await waitBeforeComposeAction(composePlan, 'before_upload', { nome, attId, page });
     const photoUpload = require('./photoUpload').watchPhotoUpload(page);
     stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'upload_start', file: fotoNome });
     let photoResult;
@@ -5217,18 +4899,18 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
 
     // TÍTULO
     const titulo = pickRandomItemTitulo();
-    await waitBeforeComposeAction(composePlan, 'before_title', { nome, attId });
+    await waitBeforeComposeAction(composePlan, 'before_title', { nome, attId, page });
     await preencherTitulo(page, titulo);
     stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'title_ok', value: titulo });
     await sleep(jitter(120, 220));
 
     // PREÇO
-    await waitBeforeComposeAction(composePlan, 'before_price', { nome, attId });
+    await waitBeforeComposeAction(composePlan, 'before_price', { nome, attId, page });
     await preencherPreco(page);
     stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'price_ok', value: '0' });
 
     // CATEGORIA
-    await waitBeforeComposeAction(composePlan, 'before_category', { nome, attId });
+    await waitBeforeComposeAction(composePlan, 'before_category', { nome, attId, page });
     const cat = await selecionarCategoriaMoveis(page);
     stepLog.appendJSONL(nome, 'robe', {
       attempt: attId,
@@ -5238,7 +4920,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     });
 
     // CONDIÇÃO
-    await waitBeforeComposeAction(composePlan, 'before_condition', { nome, attId });
+    await waitBeforeComposeAction(composePlan, 'before_condition', { nome, attId, page });
     const cond = await selecionarCondicaoNovo(page);
     stepLog.appendJSONL(nome, 'robe', {
       attempt: attId,
@@ -5253,7 +4935,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       useItemDescriptionInAds = !!(cfgDesc && cfgDesc.robe && cfgDesc.robe.useItemDescriptionInAds === true);
     } catch {}
     if (useItemDescriptionInAds) {
-      await waitBeforeComposeAction(composePlan, 'before_description', { nome, attId });
+      await waitBeforeComposeAction(composePlan, 'before_description', { nome, attId, page });
       const descRes = await preencherDescricaoItem(page);
       if (!descRes || descRes.ok !== true) {
         throw new Error(`descricao_item_falhou:${String((descRes && descRes.reason) || 'unknown')}`);
@@ -5320,10 +5002,10 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       neighborhoodId: postingLocationScope ? postingLocationScope.neighborhoodId : null,
       neighborhoodName: postingLocationScope ? postingLocationScope.neighborhoodName : null
     });
-    await waitBeforeComposeAction(composePlan, 'before_location', { nome, attId });
+    await waitBeforeComposeAction(composePlan, 'before_location', { nome, attId, page });
     localUsada = await preencherLocalizacao(page, cidadePerfil, postingLocationScope);
     stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'location_ok', value: localUsada });
-    await waitBeforeComposeAction(composePlan, 'before_publish', { nome, attId });
+    await waitBeforeComposeAction(composePlan, 'before_publish', { nome, attId, page });
 
     // —————— ALTERAÇÃO APLICADA: Rotina publicarEFechar5s no lugar do pós-publicação anterior ——————
 

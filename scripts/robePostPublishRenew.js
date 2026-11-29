@@ -118,6 +118,7 @@ async function runRobeAutoRenew({
         await marketplaceRenewPlan.markDoneToday(profileName, {
           count: renewedCount,
           renewed: r.renewed === true || r.reason === 'renewed',
+          outcome: r.reason,
           source: 'robe_post_publish_auto'
         });
       } catch {}

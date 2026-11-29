@@ -3465,14 +3465,9 @@
           pill.title = p.marketplaceDocErrorText || 'ID de documento do Marketplace nao concluiu';
           titleRow.append(pill);
         }
-        if (p.robePostError === true) {
+        if (p.robePostError === true || p.proxyPublishError === true) {
           const pill = buildPill('Robe erro', 'bad');
-          pill.title = p.robePostErrorText || 'Postagem do Robe nao concluiu';
-          titleRow.append(pill);
-        }
-        if (p.proxyPublishError === true) {
-          const pill = buildPill('Robe proxy erro', 'bad');
-          pill.title = p.proxyPublishErrorText || 'Publicacao nao saiu na rede movel';
+          pill.title = [p.robePostError ? 'Postagem: ' + (p.robePostErrorReason || p.robePostErrorText || 'não concluiu') : '',p.proxyPublishError ? 'Proxy: ' + (p.proxyPublishErrorReason || p.proxyPublishErrorText || 'transporte não confirmado') : ''].filter(Boolean).join(' | ');
           titleRow.append(pill);
         }
         if (p.renewError === true) {
@@ -3488,7 +3483,11 @@
 
         // ------- Renovação Marketplace (só se config ativada) -------
         if (p.marketplaceRenewEnabled === true) {
-          if (p.marketplaceRenewDoneToday === true) {
+          if (p.marketplaceRenewDoneToday === true && p.marketplaceRenewOutcome === 'renew_final_unavailable_today') {
+            const pill=buildPill('Renovação: sem aptos confirmados', 'info');
+            pill.title='Duas consultas chegaram à tela final sem botão disponível. Não conta como renovação realizada; nova consulta amanhã.';
+            titleRow.append(pill);
+          } else if (p.marketplaceRenewDoneToday === true) {
             titleRow.append(buildPill('Renovou - sim', 'good'));
           } else {
             titleRow.append(buildPill('Renovou - nao', 'info'));
