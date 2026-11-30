@@ -1,9 +1,9 @@
 'use strict';
 const priority=job=>job.urgent?100000:job.intent==='reply'||job.intent==='human'?120:job.purpose==='provision'?90:job.intent==='warm'?60:job.intent==='engaged'?30:0;
 class Coordinator{
- constructor({acquire,clock=Date.now,audit=()=>{},limit=2000}={}){
+ constructor({acquire,clock=Date.now,audit=()=>{},limit=2000,stallMs=180000}={}){
   this.acquire=acquire||(async options=>{const operations=require('./accountOperation');await operations.ensureConfig();return operations.begin({...options,_indexOwned:true})});this.clock=clock;this.audit=audit;this.limit=limit;
-  this.jobs=new Map();this.acquiring=null;this.activeAccounts=new Set();this.scheduled=false;this.sweeping=false;
+  this.jobs=new Map();this.acquiring=null;this.activeAccounts=new Set();this.scheduled=false;this.sweeping=false;this.stallMs=stallMs;
  }
  event(event,job,extra={}){try{this.audit({ts:this.clock(),event:'proxy_index_'+event,nome:job.nome,purpose:job.purpose,intent:job.intent,jobId:job.id,operationId:job.handle?.operationId,...extra})}catch{}}
  public(job){return {ok:true,ticket:job.id,state:job.state,error:job.error||null,operationId:job.handle?.operationId||null,...(job.state==='granted'?{hop:job.handle.hop,snapshot:job.handle.snapshot()}:{}),...(job.state==='closed'?{closed:true}:{})}}
@@ -23,9 +23,9 @@ class Coordinator{
   queue.sort((a,b)=>(priority(b)+(now-b.at)/1000)-(priority(a)+(now-a.at)/1000)||a.at-b.at);
   const job=queue[0];if(!job)return;
   if(!job.alive()||now-job.seen>90000){job.state='canceled';job.ended=now;this.event('canceled',job,{reason:'worker_unavailable'});this.kick();return}
-  this.acquiring=job;job.state='acquiring';this.event('requesting',job);
+  this.acquiring=job;job.state='acquiring';job.progressAt=this.clock();job.waitState='requesting';this.event('requesting',job);
   try{
-   const handle=await this.acquire({nome:job.nome,purpose:job.purpose,intent:job.intent,hotUntil:job.hotUntil,messageIsolation:job.messageIsolation,observationRecovery:job.observationRecovery,authenticationRecovery:job.authenticationRecovery,signal:job.abort.signal,isReady:async()=>job.alive()&&!job.abort.signal.aborted&&await job.ready(job.id),onWait:()=>{}});
+   const handle=await this.acquire({nome:job.nome,purpose:job.purpose,intent:job.intent,hotUntil:job.hotUntil,messageIsolation:job.messageIsolation,observationRecovery:job.observationRecovery,authenticationRecovery:job.authenticationRecovery,signal:job.abort.signal,isReady:async()=>{job.progressAt=this.clock();return job.alive()&&!job.abort.signal.aborted&&await job.ready(job.id)},onWait:status=>{job.progressAt=this.clock();const state=String(status?.state||'waiting');if(job.waitState!==state){job.waitState=state;this.event('waiting',job,{state,reason:String(status?.reason||'').slice(0,160)})}}});
    job.handle=handle;
    this.activeAccounts.add(job.nome);
    if(job.abort.signal.aborted||!job.alive()){job.state='releasing';await handle.close();return}
@@ -64,6 +64,10 @@ class Coordinator{
  async sweep(){
   if(this.sweeping)return;this.sweeping=true;
   try{for(const job of this.jobs.values()){
+   // A healthy CT queue reports its wait regularly. Silence is a stuck local
+   // acquisition, not an account failure. Cancel cooperatively and keep the
+   // single admission slot until its cleanup settles; never race a new lease.
+   if(job===this.acquiring&&job.state==='acquiring'&&!job.abort.signal.aborted&&this.clock()-job.progressAt>this.stallMs){job.requeueAfterYield=true;job.at=this.clock();this.event('acquisition_stalled',job,{state:job.waitState,silentMs:this.clock()-job.progressAt});job.abort.abort(Error('proxy_acquisition_stalled'));}
    if(['queued','acquiring'].includes(job.state)&&(!job.alive()||this.clock()-job.seen>90000)){job.abort.abort(Error('proxy_worker_unavailable'));job.state='canceled';job.ended=this.clock();}
    if(job.state==='granted'&&(!job.alive()||this.clock()-job.seen>90000||job.handle.snapshot().healthy===false)){await this.command(job.id,job.owner,'close').catch(e=>{job.error=e.message});}
    if(job.state==='releasing'&&!job.closing)try{
@@ -75,7 +79,7 @@ class Coordinator{
    }catch(error){job.error=String(error.message||error)}
   }this.prune();this.kick()}finally{this.sweeping=false}
  }
- snapshot(){const jobs=[...this.jobs.values()];return {owner:'index',pendingCt:this.acquiring?1:0,queued:jobs.filter(j=>j.state==='queued').length,active:jobs.filter(j=>j.state==='granted').length,releasing:jobs.filter(j=>j.state==='releasing').length,jobs:jobs.filter(j=>!j.ended).map(j=>({nome:j.nome,purpose:j.purpose,intent:j.intent,state:j.state,waitMs:this.clock()-j.at}))}}
+ snapshot(){const jobs=[...this.jobs.values()];return {owner:'index',pendingCt:this.acquiring?1:0,queued:jobs.filter(j=>j.state==='queued').length,active:jobs.filter(j=>j.state==='granted').length,releasing:jobs.filter(j=>j.state==='releasing').length,jobs:jobs.filter(j=>!j.ended).map(j=>({nome:j.nome,purpose:j.purpose,intent:j.intent,state:j.state,waitMs:this.clock()-j.at,waitState:j.waitState||null,silentMs:j===this.acquiring?this.clock()-j.progressAt:null}))}}
 }
 let singleton;
 function instance(){if(!singleton){singleton=new Coordinator({audit:row=>require('../provisionAudit').append(row)});const timer=setInterval(()=>singleton.sweep().catch(()=>{}),5000);timer.unref()}return singleton}

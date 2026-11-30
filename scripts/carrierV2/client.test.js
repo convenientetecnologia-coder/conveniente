@@ -78,3 +78,8 @@ test('busy conhecido tenta somente controle; timeout incerto não é repetido',a
 });
 
 test('release ocupado aguarda apenas controle sem bloquear definitivamente o turno',async()=>{const c=client(),op={operationId:uuid(),status:{leaseId:'l',leaseGeneration:1,carrierGeneration:uuid()},result:'not_started'};let calls=0;c.request=async()=>{if(++calls<=5)throw Error('operation_control_in_flight');return {state:'released'}};const r=await c.release(op);assert.equal(r.state,'released');assert.equal(calls,6)});
+
+test('capabilities probe obeys the Index cancellation signal before any admission',async()=>{
+ const abort=new AbortController();const c=new OperationClient({baseUrl:'https://example.com/api/carrier-v2',serverId:uuid(),fetchImpl:async(url,options)=>{return new Promise((resolve,reject)=>{options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true})})}});
+ const pending=c.capabilities(abort.signal);abort.abort(Error('proxy_acquisition_stalled'));await assert.rejects(pending,/proxy_acquisition_stalled/);assert.equal(c.operations.size,0);
+});

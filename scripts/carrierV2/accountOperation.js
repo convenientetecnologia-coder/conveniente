@@ -14,8 +14,9 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
  fs.mkdirSync(root,{recursive:true});const journalType=type==='virtus'?'virtus_'+(intent==='reply'?'reply':intent==='human'?'human':'observe'):type;const file=root===ROOT?location(nome,journalType):path.join(root,crypto.createHash('sha256').update(nome+'\0'+journalType).digest('hex')+'.json'),unlock=lock(file);let row,client,op,closed=false;
  const persist=()=>write(file,row);
  try{
-  if(type==='virtus'){const probe=new Client(config);const cap=await probe.capabilities();if(cap.virtusTurns!==true)throw Error('virtus_executor_upgrade_required');if(cap.rotation?.version!==1)throw Error('virtus_rotation_upgrade_required');}
-  if(type==='provision'&&(await new Client(config).capabilities()).accountProvision!==true)throw Error('cadastro_proxy_executor_upgrade_required');
+  if(type==='virtus'||type==='provision')onWait({state:'checking_capabilities'});
+  if(type==='virtus'){const probe=new Client(config);const cap=await probe.capabilities(signal);if(cap.virtusTurns!==true)throw Error('virtus_executor_upgrade_required');if(cap.rotation?.version!==1)throw Error('virtus_rotation_upgrade_required');}
+  if(type==='provision'&&(await new Client(config).capabilities(signal)).accountProvision!==true)throw Error('cadastro_proxy_executor_upgrade_required');
   const old=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):null;
   if(old?.phase==='release_requested'){
    const previous=new Client({...config,edgeGeneration:old.edgeGeneration});
@@ -66,6 +67,7 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
   try{op=type==='virtus'?await acquire(async()=>{}):await require('../robeQueue').withoutActiveSlot(acquire)}finally{if(type!=='virtus')clock.addWait(Date.now()-started);waiting.delete(nome)}
 
   row.phase='active';row.lease={leaseId:op.status.leaseId,leaseGeneration:op.status.leaseGeneration,carrierGeneration:op.status.carrierGeneration};persist();
+  onWait({state:'opening_route'});
   const route=await client.openRoute(op,{heartbeatMs:config.heartbeatMs});
   return {
    operationId:row.operationId,hop:{host:'127.0.0.1',port:route.port,user:'',pass:''},

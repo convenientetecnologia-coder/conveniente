@@ -66,3 +66,17 @@ test('final read yields a pending ordinary acquisition but never interrupts an a
  const low=job('low');b.enqueue(low,'worker');await wait();const final={...job('final','virtus','reply'),urgent:true};b.enqueue(final,'worker');await settled(b,2);assert.equal(b.jobs.get(low.id).state,'granted');assert.equal(b.jobs.get(final.id).state,'granted');assert.equal(lowAttempts,2);
  const first=b.jobs.get(low.id).handle;const other={...job('next','virtus','reply'),urgent:true};b.enqueue(other,'worker');await settled(b,3);assert.equal(first.snapshot().phase,'active');
 });
+
+test('silent acquisition is canceled and requeued only after cleanup, without parallel admission',async()=>{
+ let now=1000,first=true,cleanup,active=0,peak=0;const events=[];
+ const b=new Coordinator({clock:()=>now,stallMs:100,audit:r=>events.push(r),acquire:async o=>{peak=Math.max(peak,++active);try{if(o.nome==='stalled'&&first){first=false;return await new Promise((resolve,reject)=>{o.signal.addEventListener('abort',()=>{cleanup=()=>reject(o.signal.reason)},{once:true})})}return handle()}finally{active--}}});
+ const a=job('stalled'),other=job('next');b.enqueue(a,'w');await wait();b.enqueue(other,'w');now+=101;await b.sweep();
+ assert.equal(b.acquiring.id,a.id);assert.equal(b.jobs.get(other.id).state,'queued');assert.equal(active,1);assert.equal(typeof cleanup,'function');
+ cleanup();await settled(b,2);assert.equal(peak,1);assert.equal(b.jobs.get(a.id).state,'granted');assert.equal(events.filter(r=>r.event==='proxy_index_acquisition_stalled').length,1);
+});
+
+test('regular CT queue reports preserve a long healthy wait and never interrupt an active chair',async()=>{
+ let now=1000,options,grant;const b=new Coordinator({clock:()=>now,stallMs:100,acquire:o=>{options=o;return new Promise(resolve=>grant=resolve)}}),row=job('queued');b.enqueue(row,'w');await wait();
+ for(let i=0;i<10;i++){now+=80;options.onWait({state:'queued'});await b.sweep();assert.equal(options.signal.aborted,false)}
+ grant(handle());await settled(b,1);now+=1000;b.poll(row.id,'w');await b.sweep();assert.equal(b.jobs.get(row.id).state,'granted');assert.equal(options.signal.aborted,false);
+});
