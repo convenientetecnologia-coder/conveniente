@@ -1058,20 +1058,25 @@ function startVirtusByEngine(browser, nome, autoMode, cfg = {}) {
     }
     if (deltaVirtus && typeof deltaVirtus.startVirtusDeltaRuntime === 'function') {
       try { logger.info('[ENGINE_SWITCH] Perfil inicializado no MOTOR DELTA (HTTP stateless + fila JSONL em disco).', { nome }); } catch {}
+      const startOwner={};
+      const startCtrl=controllers.get(nome);
+      if(startCtrl)startCtrl._deltaStartOwner=startOwner;
       const started = deltaVirtus.startVirtusDeltaRuntime(browser, nome, baseCfg);
-      Promise.resolve(started)
-        .then((runner) => {
-          try {
-            const c = controllers.get(nome);
-            if (c) c._deltaRunnerResolved = runner;
-          } catch {}
+      require('./virtusRuntimeStart').observe(started,{
+        current:()=>controllers.get(nome),browser,
+        owns:ctrl=>ctrl._deltaStartOwner===startOwner&&!!ctrl.virtus,
+        onReady:(runner) => {
           try { __deltaAttachCityCollectSettledHandler(runner); } catch {}
           try {
             if (standbySweepHeld && runner && typeof runner.setSweepPause === 'function') {
               runner.setSweepPause(true);
             }
           } catch {}
-        })
+        },
+        onFailure:(error)=>{
+          try { provisionAudit.append({ts:Date.now(),event:'virtus_runtime_start_failed',nome,error:String(error?.message||error).slice(0,180),recovery:'nurse_retry'}); } catch {}
+        }
+      })
         .catch(() => {});
       return started;
     }
