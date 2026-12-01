@@ -114,6 +114,7 @@ function logsAllowlist() {
     index_handle_pulse_prev: path.join(base, 'index_handle_pulse.prev.jsonl'),
     index_heartbeat: path.join(base, 'index_heartbeat.json'),
     restart_full_status: path.join(base, 'restart_full_status.json'),
+    restart_full_pending: path.join(base, 'restart_full_pending.json'),
     index_boot_context: path.join(base, 'index_boot_context.json'),
     node_runtime_last: path.join(base, 'node_runtime_last.json'),
     node_runtime_events: path.join(base, 'node_runtime_events.jsonl'),
@@ -182,6 +183,9 @@ function logsAllowlist() {
   addArchivedLogKeys(allow, path.join(base, 'logs'), 'index_lifecycle', 'life_arch', 16);
   addArchivedLogKeys(allow, path.join(base, 'logs'), 'index_handle_pulse', 'pulse_arch', 16);
   addArchivedLogKeys(allow, path.join(base, 'logs'), 'cell_events', 'cell_arch', 16);
+  addArchivedLogKeys(allow, path.join(base, 'logs'), 'provision_audit', 'provision_arch', 4);
+  const latestProvisionArchive = Object.keys(allow).find(key => key.startsWith('provision_arch_'));
+  if (latestProvisionArchive) allow.provision_audit_previous = allow[latestProvisionArchive];
   return allow;
 }
 
