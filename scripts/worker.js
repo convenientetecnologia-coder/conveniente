@@ -12541,7 +12541,7 @@ async function completeAccountProvisioning(nome, source, {verifiedAuth=false}={}
 }
 
 async function finishAccountProvisioningResult(nome,result){
-  if (result?.ok !== true && ['captcha_checkpoint','captcha_after_cookie_continue_password'].includes(result?.error)) {
+  if (result?.ok !== true && ['captcha_checkpoint','checkpoint_captcha','captcha_after_cookie_continue_password'].includes(result?.error)) {
     await setCaptchaCheckpointFlag(nome, {
       reason: result.error,
       source: 'cadastro_terminal_result',

@@ -7,7 +7,7 @@ test('cadastro result commits confirmed captcha before login recording and publi
   const source = fs.readFileSync(require('node:path').join(__dirname, 'worker.js'), 'utf8');
   const start = source.indexOf('async function finishAccountProvisioningResult(');
   const end = source.indexOf('async function prepareCadastroBrowser', start);
-  for (const error of ['captcha_checkpoint', 'captcha_after_cookie_continue_password', 'login_post_submit_timeout']) {
+  for (const error of ['captcha_checkpoint', 'checkpoint_captcha', 'captcha_after_cookie_continue_password', 'login_post_submit_timeout', 'configure_blocked_url_checkpoint']) {
     const calls = [];
     const run = vm.runInNewContext('('+source.slice(start,end)+')', {
       setCaptchaCheckpointFlag: async (nome, opts) => calls.push(['captcha', opts.confirmedPostPassword]),
@@ -17,6 +17,6 @@ test('cadastro result commits confirmed captcha before login recording and publi
       clearIdentityFlags: async () => {}
     });
     await run('fixture', {ok:false,error});
-    assert.deepEqual(calls, error.startsWith('captcha') ? [['captcha',true],['login'],['settle']] : [['login'],['settle']]);
+    assert.deepEqual(calls, ['captcha_checkpoint','checkpoint_captcha','captcha_after_cookie_continue_password'].includes(error) ? [['captcha',true],['login'],['settle']] : [['login'],['settle']]);
   }
 });
