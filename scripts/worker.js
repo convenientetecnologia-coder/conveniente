@@ -14650,7 +14650,7 @@ const handlers = {
       const snapPolicy = ramPolicy.snapshotPolicy();
       const minFreeMB = snapPolicy.reserveProvisionMB;
 
-      const deadlineAt = startedAt + totalTimeoutMs;
+      let deadlineAt = startedAt + totalTimeoutMs;
       const timeLeftMs = () => Math.max(0, deadlineAt - Date.now());
       const withTimeout = async (label, p, ms) => {
         const t = Math.max(1000, Math.min(ms, timeLeftMs()));
@@ -14785,7 +14785,17 @@ const handlers = {
       let prevConfigurando = false;
       try {
       // 0.5) se este login_remediate foi explicitamente disparado (operador), pode limpar humanHold para permitir execução.
-      if(isAccountProvisioningPending(nome)||/^stock_provision/i.test(String(operator||''))||require('./serverConfig').readServerConfigEffective().cadastro?.proxyEnabled===true){await recordLoginFlow(nome,{stage:'waiting_proxy'});const prepared=await prepareCadastroBrowser(nome,operator);cadastroBrowser=prepared.browser;}
+      if(isAccountProvisioningPending(nome)||/^stock_provision/i.test(String(operator||''))||require('./serverConfig').readServerConfigEffective().cadastro?.proxyEnabled===true){
+        await recordLoginFlow(nome,{stage:'waiting_proxy'});
+        const admissionStartedAt=Date.now();
+        const prepared=await prepareCadastroBrowser(nome,operator);
+        cadastroBrowser=prepared.browser;
+        // No login action could run while this account waited for its chair.
+        // Preserve the full authentication budget once transport is acquired.
+        const admissionWaitMs=Math.max(0,Date.now()-admissionStartedAt);
+        deadlineAt+=admissionWaitMs;
+        pushStep({step:'login_transport_acquired',admissionWaitMs,authBudgetRemainingMs:timeLeftMs()});
+      }
       if (overrideHumanHold) {
         try {
           await fileStore.withDesiredFileLockUpdate((d) => {
