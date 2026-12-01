@@ -8893,11 +8893,12 @@ async function activateOnce(nome, source = '', operator = '', {networkPurpose='a
     }
     if (!slotResp || !slotResp.ok) {
       robeMeta[nome] = robeMeta[nome] || {};
-      const denyReason = String((slotResp && slotResp.reason) || 'unknown').toLowerCase();
+      const denial = require('./supervisorOpenFailure').supervisorOpenFailure(slotResp);
+      const denyReason = denial.reason.toLowerCase();
       const holdMs = (denyReason === 'slots') ? SUPERVISOR_SLOT_HOLD_MS : SUPERVISOR_OTHER_HOLD_MS;
       robeMeta[nome].activationHeldUntil = Date.now() + holdMs;
-      await reportAction(nome, 'mil_action', `activation_hold_by_supervisor reason=${(slotResp && slotResp.reason) || 'unknown'} holdMs=${holdMs}`);
-      return { ok:false, error: `supervisor_denied:${(slotResp && slotResp.reason) || 'unknown'}` };
+      await reportAction(nome, 'mil_action', `activation_hold_by_supervisor reason=${denial.reason} holdMs=${holdMs}`);
+      return { ok:false, error: denial.error };
     }
     _supervisorSlotGranted = !slotResp.detached;
 
@@ -14865,6 +14866,9 @@ const handlers = {
           await recordLoginFlow(nome,{cookiesRestored:sessionRestored});pushStep({ step: 'attempt1_restore_cookies_done', in: sessionRestored, reason: restored && restored.reason ? String(restored.reason) : null });
         } catch (e) {
           pushStep({ step: 'attempt1_restore_cookies_fail', error: (e && e.message) || String(e) });
+          // The security classifier already identified a real challenge. Do not
+          // turn it into another password attempt or a generic login failure.
+          if (String(e && e.message || e).startsWith('account_security:')) throw e;
         }
       } else {
         pushStep({ step: 'attempt1_no_page' });

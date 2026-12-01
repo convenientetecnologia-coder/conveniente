@@ -948,7 +948,7 @@ async function tryAllEndpoints(payload) {
 
 // === Helpers/execução de comandos remotos (inserido acima de tick()) ===
 async function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
-async function httpJson(path, { method='GET', body=null, headers=null, rawBody=null, timeoutMs=0, retries=0 } = {}) {
+async function httpJson(path, { method='GET', body=null, headers=null, rawBody=null, timeoutMs=0, retries=0, allowUrlFallback=true } = {}) {
   const hasBody = !(rawBody == null) || !(body == null);
   const h = Object.assign({}, (headers && typeof headers === 'object') ? headers : {});
   let sendBody = null;
@@ -966,7 +966,7 @@ async function httpJson(path, { method='GET', body=null, headers=null, rawBody=n
   const urls = [
     `http://127.0.0.1:${httpPort}${path}`,
     `http://localhost:${httpPort}${path}`
-  ];
+  ].slice(0, allowUrlFallback ? 2 : 1);
 
   let lastErr = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -2136,7 +2136,9 @@ async function execLoginRemediate(cmd) {
   // Retry curto e controlado (sem loop infinito) para evitar "falso fail".
   const isTransient = (err) => {
     const m = String(err || '').toLowerCase();
-    return m.includes('worker off') || m.includes('queue_timeout') || m.includes('timeout') || m.includes('supervisor_unreachable');
+    // A lost HTTP response does not prove that the worker did not start.
+    // Only an explicit unavailable worker permits replay of this mutation.
+    return m.includes('worker off');
   };
   let r = null;
   const maxAttempts = 4;
@@ -2147,8 +2149,10 @@ async function execLoginRemediate(cmd) {
     r = await httpJson(`/api/perfis/${encodeURIComponent(nome)}/login-remediate`, {
       method: 'POST',
       headers: { 'x-operator': operator },
-      body: { options: (payload && payload.options ? payload.options : {}), timeoutMs }
-    }).catch(() => null);
+      body: { options: { ...(payload.options || {}), timeoutMs }, timeoutMs },
+      timeoutMs: timeoutMs + 30_000,
+      allowUrlFallback: false
+    }).catch((e) => ({ ok: false, error: String(e && e.message || e || 'login_command_transport_error') }));
 
     if (r && r.ok !== false) break;
     const err = (r && r.error) ? String(r.error) : 'login_remediate_failed';
