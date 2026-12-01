@@ -5226,9 +5226,12 @@ function createSerialQueue(opts) {
 
   const drain = () => {
     if (running) return;
-    if (paused || isBlocked()) return;
-    const item = fifoQueue.shift();
+    if (paused) return;
+    const index = isBlocked() ? fifoQueue.findIndex(item => item.bypassBlocked) : 0;
+    if (index < 0) return;
+    const item = fifoQueue.splice(index, 1)[0];
     if (!item) return;
+    item.signal?.removeEventListener('abort', item.onAbort);
     running = true;
     lastDequeueAt = Date.now();
 
@@ -5253,13 +5256,17 @@ function createSerialQueue(opts) {
       });
   };
 
-  const enqueue = (fn, {priority=false,propagateError=false} = {}) => {
+  const enqueue = (fn, {priority=false,propagateError=false,signal,bypassBlocked=false} = {}) => {
+    if(signal?.aborted)return Promise.reject(signal.reason||Error('queue_job_expired'));
     const enqueuedAt = Date.now();
     depth = Math.max(0, depth + 1);
     maxDepth = Math.max(maxDepth, depth);
     lastEnqueueAt = enqueuedAt;
     return new Promise((resolve,reject) => {
-      if(priority)fifoQueue.unshift({fn,resolve,reject,propagateError});else fifoQueue.push({fn,resolve,reject,propagateError});
+      const item={fn,resolve,reject,propagateError,signal,bypassBlocked};
+      item.onAbort=()=>{const at=fifoQueue.indexOf(item);if(at<0)return;fifoQueue.splice(at,1);depth=Math.max(0,depth-1);signal.removeEventListener('abort',item.onAbort);reject(signal.reason||Error('queue_job_expired'));drain()};
+      if(priority)fifoQueue.unshift(item);else fifoQueue.push(item);
+      signal?.addEventListener('abort',item.onAbort,{once:true});
       drain();
     });
   };
@@ -5461,7 +5468,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
     isBlocked:()=>!!proxySession&&require('./proxyOpenBatch').holds(),
     onJobIdle: () => { try { if (typeof sweepIdleHook === "function") sweepIdleHook(); } catch {} }
   });
-  const enqueue=(fn,intent='observe',options={})=>serialQueue(()=>{if(options.priority)proxySession?.turn.cancelWaitingObservation();return proxySession?proxySession.run(intent,fn,options):fn()},options);
+  const enqueue=(fn,intent='observe',options={})=>serialQueue(()=>{if(options.priority)proxySession?.turn.cancelWaitingObservation();return proxySession?proxySession.run(intent,fn,options):fn()},{...options,bypassBlocked:options.priority===true&&options.readOnly===true});
   for(const key of ['getDepth','getMaxDepth','getMeta','isRunning','isPaused','setPaused','wake'])enqueue[key]=serialQueue[key];
   const replyDispatchStateByClientId = new Map(); // client_message_id -> { state, at, thread_key }
   const REPLY_DISPATCH_ID_TTL_MS = Math.max(
@@ -8663,18 +8670,23 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
     enqueueFinalCollect: (request) => {
       proxySession?.turn.cancelWaitingObservation();
       const timeout=Math.max(1,request.expires_at-Date.now());
+      request.onStage?.('queued');
       return enqueue(async()=>{
+        request.onStage?.('chair_acquired');
         if(Date.now()>=request.expires_at)throw Error('final_collect_expired');
         const target=request.navigation_thread_key||request.thread_key;
         const navigation=require('./finalCollectNavigation');
+        request.onStage?.('opening_thread');
         const opened=await navigation.open(page,{target,expiresAt:request.expires_at,urls:__deltaBuildThreadGotoUrlCandidates(target)});
         if(!opened?.ok)throw Error(opened?.error||'final_collect_open_failed');
+        request.onStage?.('reading_thread');
         const ready=await require('./virtusInboxReady').wait({
           timeoutMs:Math.max(1,request.expires_at-Date.now()),minimumMs:2000,stableMs:1500,
           probe:async()=>{require('./interactionLease').assert(page);const correct=navigation.matches(page.url(),target)&&await page.evaluate(navigation.inspect,target);const read=correct?await readLastConversationMessage(page,target):null;return {ready:correct&&read?.ok===true&&!read.empty&&!!String(read.text||'').trim(),signature:JSON.stringify([target,read?.empty,read?.mine,read?.text]),read}},
           network:()=>proxySession?.visitNetwork(page)||{}
         });
         if(Date.now()>=request.expires_at)throw Error('final_collect_expired');
+        request.onStage?.('snapshot_ready');
         return {ok:true,request_id:request.request_id,account_login:ACCOUNT_LOGIN,thread_key:request.thread_key,checked_at:Date.now(),messages:require('./deltaFinalCollectState').messages(ACCOUNT_LOGIN,request.thread_key_candidates||[request.thread_key],request.since_at),readConfirmed:ready.ready};
       },'reply',{priority:true,propagateError:true,readOnly:true,signal:AbortSignal.timeout(timeout)});
     },

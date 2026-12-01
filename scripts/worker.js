@@ -15606,11 +15606,12 @@ const handlers = {
     if(!n||!/^\d{12,20}$/.test(tk)||typeof request.request_id!=='string'||!Number.isFinite(request.expires_at)||Date.now()>=request.expires_at)return {ok:false,error:'final_collect_invalid_or_expired'};
     const ctrl=controllers.get(n);
     if(!ctrl?.browser?.isConnected?.()||isProfileHumanHeld(n))return {ok:false,error:'final_collect_browser_unavailable'};
-    const runner=await __deltaResolveVirtusRunner(n,{need:'reply'});
-    if(!runner?.enqueueFinalCollect)return {ok:false,error:'final_collect_runtime_unavailable'};
     const audit=(event,extra={})=>{try{provisionAudit.append({ts:Date.now(),event,nome:n,requestId:request.request_id,...extra})}catch{}};
-    audit('final_collect_requested');
-    try{const result=await runner.enqueueFinalCollect(request);audit('final_collect_result',{confirmed:result?.readConfirmed===true,messages:result?.messages?.length||0});return result}catch(e){audit('final_collect_failed',{error:String(e.message||e).slice(0,200)});return {ok:false,error:String(e.message||e).slice(0,200)}}
+    audit('final_collect_requested',{stage:'resolving_runtime'});
+    const runner=await __deltaResolveVirtusRunner(n,{need:'reply'});
+    if(Date.now()>=request.expires_at){audit('final_collect_failed',{stage:'resolving_runtime',error:'final_collect_runtime_deadline'});return {ok:false,error:'final_collect_runtime_deadline'}};
+    if(!runner?.enqueueFinalCollect)return {ok:false,error:'final_collect_runtime_unavailable'};
+    try{const result=await runner.enqueueFinalCollect({...request,onStage:stage=>audit('final_collect_stage',{stage})});audit('final_collect_result',{confirmed:result?.readConfirmed===true,messages:result?.messages?.length||0});return result}catch(e){audit('final_collect_failed',{error:String(e.message||e).slice(0,200)});return {ok:false,error:String(e.message||e).slice(0,200)}}
   },
 
   // Recebe resposta do Maestro :8088 via IPC e executa pelas MÃOS (virtusDelta) com fila serial.
