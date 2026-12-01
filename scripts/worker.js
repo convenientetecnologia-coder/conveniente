@@ -14748,6 +14748,7 @@ const handlers = {
       });
       if (!lk || !lk.ok) {
         const curOwner = lk && lk.lock && lk.lock.owner ? String(lk.lock.owner) : '';
+        if(_govPermitToken){await supervisorClient.releasePermit(_govPermitToken,{result:'provision_lock_busy'}).catch(()=>{});_govPermitToken=null;}
         return { ok: false, error: `provision_lock_busy${curOwner ? ` owner=${curOwner}` : ''}`, lock: lk && lk.lock ? lk.lock : null };
       }
 
@@ -14790,6 +14791,14 @@ const handlers = {
         const admissionStartedAt=Date.now();
         const prepared=await prepareCadastroBrowser(nome,operator);
         cadastroBrowser=prepared.browser;
+        // Keep the host lock while refreshing the existing governor permit.
+        // This uses the established IPC calls, including on older Indexes.
+        if(_govPermitToken){await supervisorClient.releasePermit(_govPermitToken,{result:'transport_acquired'});_govPermitToken=null;}
+        const authPermit=await supervisorClient.requestPermit('login_remediate',nome,{operator:op,ttlMs:totalTimeoutMs+60000});
+        if(!authPermit?.ok||!authPermit.token)throw Error('governor_busy');
+        _govPermitToken=authPermit.token;
+        const authLock=provisionLock.tryAcquire({owner:op,ttlMs:totalTimeoutMs+60000,meta:{nome:String(nome||''),kind:'login_remediate'}});
+        if(!authLock?.ok)throw Error('provision_lock_busy');
         // No login action could run while this account waited for its chair.
         // Preserve the full authentication budget once transport is acquired.
         const admissionWaitMs=Math.max(0,Date.now()-admissionStartedAt);
