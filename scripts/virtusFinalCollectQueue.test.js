@@ -3,6 +3,21 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const source=fs.readFileSync(path.join(__dirname,'virtusDelta.js'),'utf8'),start=source.indexOf('function createSerialQueue(opts)'),end=source.indexOf('\nasync function loadCookies(',start);
 const create=vm.runInNewContext('('+source.slice(start,end)+')',{Date,Promise,Error});
 const tick=()=>new Promise(setImmediate);
+
+test('final read cancels an observation still waiting for admission before waiting behind it in the serial queue',async()=>{
+ const {VirtusTurn}=require('./virtusTurn'),q=create(),events=[];
+ const turn=new VirtusTurn({rail:{flip(){},trafficSnapshot:()=>({})},prove:async()=>{},acquire:async({intent,signal})=>{
+  events.push('request:'+intent);
+  if(intent==='observe')return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>{events.push('observation_canceled');reject(signal.reason)},{once:true}));
+  return {operationId:'final-fixture',hop:{},snapshot:()=>({healthy:true}),close:async()=>events.push('released')};
+ }});
+ const a=source.indexOf("  const enqueue=(fn,intent='observe',options={})=>"),b=source.indexOf('\n',a);
+ const enqueue=vm.runInNewContext('(serialQueue,proxySession)=>{'+source.slice(a,b)+';return enqueue}',{})(q,{turn,run:(...args)=>turn.run(...args)});
+ const ordinary=enqueue(()=>assert.fail('waiting observation must not touch DOM'));await tick();await tick();
+ const final=enqueue(async()=>{events.push('final_read');return{ok:true}},'reply',{priority:true,readOnly:true,propagateError:true});
+ await final;await ordinary;
+ assert.deepEqual(events,['request:observe','observation_canceled','request:reply','final_read','released']);
+});
 test('expired final read leaves the local queue immediately and cannot touch the browser later',async()=>{
  const q=create(),abort=new AbortController();let release,ran=false;const active=q(()=>new Promise(resolve=>release=resolve));await tick();
  const pending=q(async()=>{ran=true},{priority:true,propagateError:true,signal:abort.signal});abort.abort(Error('final_collect_deadline'));

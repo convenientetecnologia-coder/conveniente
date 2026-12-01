@@ -5468,7 +5468,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
     isBlocked:()=>!!proxySession&&require('./proxyOpenBatch').holds(),
     onJobIdle: () => { try { if (typeof sweepIdleHook === "function") sweepIdleHook(); } catch {} }
   });
-  const enqueue=(fn,intent='observe',options={})=>serialQueue(()=>{if(options.priority)proxySession?.turn.cancelWaitingObservation();return proxySession?proxySession.run(intent,fn,options):fn()},{...options,bypassBlocked:options.priority===true&&options.readOnly===true});
+  const enqueue=(fn,intent='observe',options={})=>{if(options.priority===true&&options.readOnly===true&&!options.signal?.aborted)proxySession?.turn.cancelWaitingObservation();return serialQueue(()=>{if(options.priority)proxySession?.turn.cancelWaitingObservation();return proxySession?proxySession.run(intent,fn,options):fn()},{...options,bypassBlocked:options.priority===true&&options.readOnly===true})};
   for(const key of ['getDepth','getMaxDepth','getMeta','isRunning','isPaused','setPaused','wake'])enqueue[key]=serialQueue[key];
   const replyDispatchStateByClientId = new Map(); // client_message_id -> { state, at, thread_key }
   const REPLY_DISPATCH_ID_TTL_MS = Math.max(
