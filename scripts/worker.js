@@ -17949,13 +17949,15 @@ const robeSessionSummary = await (async () => {
   }
 })();
 
+const accountWork=require('./accountWorkStatus').assess({ctrl:controllers.get(nome),want:desiredSnap?.perfis?.[nome]||{},flags:{...man?.accountFlags,loginRequired,loginReason,loginRemediateFailed,loginRemediateFailedReason},loginFlow:man?.loginFlow,authenticatedAt:man?.lastRobeSubmission?.confirmedAt,batchHeld:require('./proxyOpenBatch').holds()});
 perfis.push({
   nome,
   label: p.label || null,
   cidade: p.cidade,
   uaPresetId: p.uaPresetId,
   active: controllers.has(nome),
-  trabalhando: !isAccountProvisioningPending(nome) && controllers.get(nome)?.configurando !== true && !!(controllers.get(nome)?.trabalhando) && (!controllers.get(nome)?.browser?.__ctVirtusProxy||!require('./proxyOpenBatch').holds()),
+  trabalhando: accountWork.working,
+  workStatus: accountWork.reason,
   provisioningPending: readJsonFile(desiredPath,{perfis:{}})?.perfis?.[nome]?.provisioningPending===true,
   provisioningResult: readJsonFile(desiredPath,{perfis:{}})?.perfis?.[nome]?.provisioningResult||null,
   provisioningWaitReason:readJsonFile(desiredPath,{perfis:{}})?.perfis?.[nome]?.provisioningWaitReason||null,
@@ -17974,7 +17976,7 @@ perfis.push({
     }
   })(),
   // Observabilidade enterprise (p/ pausas determinísticas durante provisionamento)
-  virtusOnline: !isAccountProvisioningPending(nome) && controllers.get(nome)?.configurando !== true && !controllers.get(nome)?.humanControl && !!(controllers.get(nome)?.virtus) && (!controllers.get(nome)?.browser?.__ctVirtusProxy || (!require('./proxyOpenBatch').holds()&&controllers.get(nome).browser.__ctVirtusProxy.snapshot().lastInbox?.ok===true)),
+  virtusOnline: accountWork.virtusOnline,
   sendLockActive: (() => {
     try {
       const sl = controllers.get(nome) && controllers.get(nome).browser && controllers.get(nome).browser._sendLock;
@@ -18045,7 +18047,7 @@ perfis.push({
   loginRemediateFailedAt,
   loginRemediateFailedReason,
   loginFlow:man?.loginFlow||null,
-  loginStatus:require('./loginFlowState').summarize({...man?.accountFlags,loginRequired,loginReason,loginRemediateFailed,loginRemediateFailedReason,loginFlow:man?.loginFlow,authenticatedAt:man?.lastRobeSubmission?.confirmedAt}),
+  loginStatus:accountWork.loginStatus,
   banned,
   bannedAt,
   bannedText,
