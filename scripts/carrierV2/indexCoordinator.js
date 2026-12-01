@@ -87,7 +87,7 @@ class Coordinator{
    }catch(error){job.error=String(error.message||error)}
   }this.prune();this.kick()}finally{this.sweeping=false}
  }
- snapshot(){const jobs=[...this.jobs.values()];return {owner:'index',pendingCt:this.acquiring?1:0,queued:jobs.filter(j=>j.state==='queued').length,active:jobs.filter(j=>j.state==='granted').length,releasing:jobs.filter(j=>j.state==='releasing').length,jobs:jobs.filter(j=>!j.ended).map(j=>({nome:j.nome,purpose:j.purpose,intent:j.intent,state:j.state,waitMs:this.clock()-j.at,waitState:j.waitState||null,silentMs:j===this.acquiring?this.clock()-j.progressAt:null}))}}
+ snapshot(){const jobs=[...this.jobs.values()];return {owner:'index',pendingCt:this.acquiring?1:0,acquiringTicket:this.acquiring?.id||null,activeAccounts:[...this.activeAccounts],queued:jobs.filter(j=>j.state==='queued').length,active:jobs.filter(j=>j.state==='granted').length,releasing:jobs.filter(j=>j.state==='releasing').length,jobs:jobs.filter(j=>!j.ended||j===this.acquiring).map(j=>({ticket:j.id,nome:j.nome,purpose:j.purpose,intent:j.intent,state:j.state,hasHandle:!!j.handle,closing:!!j.closing,aborted:j.abort.signal.aborted,error:j.error||null,requeueAfterYield:!!j.requeueAfterYield,workerSeenAgeMs:this.clock()-j.seen,waitMs:this.clock()-j.at,waitState:j.waitState||null,silentMs:j===this.acquiring?this.clock()-j.progressAt:null}))}}
 }
 let singleton;
 function instance(){if(!singleton){singleton=new Coordinator({audit:row=>require('../provisionAudit').append(row)});const timer=setInterval(()=>singleton.sweep().catch(()=>{}),5000);timer.unref()}return singleton}

@@ -20332,6 +20332,15 @@ async function nurseTick() {
     // Se não há browsers abertos, NÃO rode o nurse completo a cada 5s (custa I/O em centenas de perfis).
     // Mas ainda precisamos de um sweep leve para exclusões retroativas (ban/2FA) já marcadas em flags.
     const now0 = Date.now();
+    const terminalSnapshot=readJsonFile(desiredPath,{perfis:{}});
+    for(const [n,w] of Object.entries(terminalSnapshot.perfis||{})){
+      if(!inShard(n)||w?.provisioningResult?.reason!=='captcha_checkpoint')continue;
+      const man=await manifestStore.read(n).catch(()=>null);
+      if(require('./cadastroConfirmedTerminal').captchaResult(w,man)){
+        await setCaptchaCheckpointFlag(n,{reason:w.provisioningResult.error,source:'confirmed_cadastro_result_recovery',confirmedPostPassword:true});
+        try{provisionAudit.append({ts:Date.now(),event:'cadastro_confirmed_captcha_restored',nome:n,confirmedAt:w.provisioningResult.at})}catch{}
+      }
+    }
     for(const [n]of controllers){const f=await readAccountFlags(n);if(require('./terminalAccountPolicy').reason(f))scheduleTerminalBrowserClose(n,f);}
     if(proxyOpeningEnabled()){
       const before=readJsonFile(desiredPath,{perfis:{}});

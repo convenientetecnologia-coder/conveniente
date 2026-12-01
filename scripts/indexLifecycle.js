@@ -204,6 +204,7 @@ function writeHeartbeat() {
       freeMB: Math.round(os.freemem() / 1048576),
       totalMB: Math.round(os.totalmem() / 1048576)
     };
+    try { body.proxyCoordinator = require('./carrierV2/indexCoordinator').instance().snapshot(); } catch {}
     if (heavyHeartbeatCache) {
       body.fleet = heavyHeartbeatCache.fleet;
       body.jsonlSizes = heavyHeartbeatCache.jsonlSizes;
