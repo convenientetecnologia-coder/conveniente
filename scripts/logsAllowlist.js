@@ -184,7 +184,9 @@ function logsAllowlist() {
   addArchivedLogKeys(allow, path.join(base, 'logs'), 'index_handle_pulse', 'pulse_arch', 16);
   addArchivedLogKeys(allow, path.join(base, 'logs'), 'cell_events', 'cell_arch', 16);
   addArchivedLogKeys(allow, path.join(base, 'logs'), 'provision_audit', 'provision_arch', 4);
-  const latestProvisionArchive = Object.keys(allow).find(key => key.startsWith('provision_arch_'));
+  const provisionArchives = Object.keys(allow).filter(key => key.startsWith('provision_arch_'));
+  provisionArchives.forEach((key, index) => { allow[`provision_audit_previous_${index + 1}`] = allow[key]; });
+  const latestProvisionArchive = provisionArchives[0];
   if (latestProvisionArchive) allow.provision_audit_previous = allow[latestProvisionArchive];
   return allow;
 }
