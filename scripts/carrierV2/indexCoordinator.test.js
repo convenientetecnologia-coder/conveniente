@@ -80,3 +80,24 @@ test('regular CT queue reports preserve a long healthy wait and never interrupt 
  for(let i=0;i<10;i++){now+=80;options.onWait({state:'queued'});await b.sweep();assert.equal(options.signal.aborted,false)}
  grant(handle());await settled(b,1);now+=1000;b.poll(row.id,'w');await b.sweep();assert.equal(b.jobs.get(row.id).state,'granted');assert.equal(options.signal.aborted,false);
 });
+
+test('a queued posting request yields to one ready Virtus visit without parallel admission or losing its original age',async()=>{
+ let now=1000,publishAttempts=0,pending=0,peak=0;const calls=[],events=[];
+ const b=new Coordinator({clock:()=>now,queuedYieldMs:100,audit:r=>events.push(r),acquire:async o=>{peak=Math.max(peak,++pending);calls.push(o.nome);try{if(o.purpose==='publish'&&++publishAttempts===1){o.onWait({state:'queued'});return await new Promise((resolve,reject)=>o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true}))}return handle()}finally{pending--}}});
+ const posting=job('posting','publish');b.enqueue(posting,'w');await wait();now+=10;const visit=job('inbox');b.enqueue(visit,'w');now+=101;await b.sweep();await settled(b,2);
+ assert.deepEqual(calls,['posting','inbox','posting']);assert.equal(peak,1);assert.equal(b.jobs.get(posting.id).at,1000);assert.equal(events.filter(x=>x.event==='proxy_index_queued_yield').length,1);
+});
+
+test('posting already using a chair is never interrupted by a waiting visit',async()=>{
+ let closed=0;const h=handle();h.close=async()=>{closed++};let now=1000;const b=new Coordinator({clock:()=>now,queuedYieldMs:10,acquire:async()=>h}),p=job('posting','publish');b.enqueue(p,'w');await settled(b,1);now+=100;b.enqueue(job('inbox'),'w');await b.sweep();await settled(b,2);assert.equal(closed,0);assert.equal(b.jobs.get(p.id).state,'granted');
+});
+
+test('a queued posting request keeps its place when there is no eligible Virtus work',async()=>{
+ let now=1000,options,grant;const b=new Coordinator({clock:()=>now,queuedYieldMs:10,acquire:o=>{options=o;o.onWait({state:'queued'});return new Promise(r=>grant=r)}}),p=job('posting','publish');b.enqueue(p,'w');await wait();now+=100;await b.sweep();assert.equal(options.signal.aborted,false);grant(handle());await settled(b,1);
+});
+
+test('a slow release cannot prevent the separate silent-admission watchdog from running',async()=>{
+ let now=1000,unhealthy=false,finishClose,signal,firstAttempt=true;const h=handle();h.snapshot=()=>({healthy:!unhealthy,phase:'active'});h.close=()=>new Promise(r=>finishClose=r);
+ const b=new Coordinator({clock:()=>now,stallMs:100,acquire:async o=>{if(o.nome==='active')return h;if(firstAttempt){firstAttempt=false;signal=o.signal;return new Promise((resolve,reject)=>o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true}))}return handle()}});
+ b.enqueue(job('active'),'w');await settled(b,1);unhealthy=true;const sweeping=b.sweep();await wait();b.enqueue(job('silent'),'w');await wait();now+=101;await b.sweep();assert.equal(signal.aborted,true);finishClose();await sweeping;await wait();
+});

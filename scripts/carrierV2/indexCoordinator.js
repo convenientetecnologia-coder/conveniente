@@ -1,9 +1,9 @@
 'use strict';
 const priority=job=>job.urgent?100000:job.intent==='reply'||job.intent==='human'?120:job.purpose==='provision'?90:job.intent==='warm'?60:job.intent==='engaged'?30:0;
 class Coordinator{
- constructor({acquire,clock=Date.now,audit=()=>{},limit=2000,stallMs=180000}={}){
+ constructor({acquire,clock=Date.now,audit=()=>{},limit=2000,stallMs=180000,queuedYieldMs=30000}={}){
   this.acquire=acquire||(async options=>{const operations=require('./accountOperation');await operations.ensureConfig();return operations.begin({...options,_indexOwned:true})});this.clock=clock;this.audit=audit;this.limit=limit;
-  this.jobs=new Map();this.acquiring=null;this.activeAccounts=new Set();this.scheduled=false;this.sweeping=false;this.stallMs=stallMs;
+  this.jobs=new Map();this.acquiring=null;this.activeAccounts=new Set();this.scheduled=false;this.sweeping=false;this.stallMs=stallMs;this.queuedYieldMs=queuedYieldMs;this.nextAfterYield=null;
  }
  event(event,job,extra={}){try{this.audit({ts:this.clock(),event:'proxy_index_'+event,nome:job.nome,purpose:job.purpose,intent:job.intent,jobId:job.id,operationId:job.handle?.operationId,...extra})}catch{}}
  public(job){return {ok:true,ticket:job.id,state:job.state,error:job.error||null,operationId:job.handle?.operationId||null,...(job.state==='granted'?{hop:job.handle.hop,snapshot:job.handle.snapshot()}:{}),...(job.state==='closed'?{closed:true}:{})}}
@@ -21,9 +21,13 @@ class Coordinator{
   if(this.acquiring)return;
   const now=this.clock(),queue=[...this.jobs.values()].filter(j=>j.state==='queued'&&!this.activeAccounts.has(j.nome));
   queue.sort((a,b)=>(priority(b)+(now-b.at)/1000)-(priority(a)+(now-a.at)/1000)||a.at-b.at);
-  const job=queue[0];if(!job)return;
+  // One pending request per server must not pin every account to a busy
+  // posting-only pool while the server has a Virtus visit ready to run.
+  const preferred=queue.find(j=>j.id===this.nextAfterYield);
+  const job=queue.find(j=>j.urgent)||preferred||queue[0];if(!job)return;
+  this.nextAfterYield=null;
   if(!job.alive()||now-job.seen>90000){job.state='canceled';job.ended=now;this.event('canceled',job,{reason:'worker_unavailable'});this.kick();return}
-  this.acquiring=job;job.state='acquiring';job.progressAt=this.clock();job.waitState='requesting';this.event('requesting',job);
+  this.acquiring=job;job.state='acquiring';job.acquireStartedAt=this.clock();job.progressAt=this.clock();job.waitState='requesting';this.event('requesting',job);
   try{
    const handle=await this.acquire({nome:job.nome,purpose:job.purpose,intent:job.intent,hotUntil:job.hotUntil,messageIsolation:job.messageIsolation,observationRecovery:job.observationRecovery,authenticationRecovery:job.authenticationRecovery,signal:job.abort.signal,isReady:async()=>{job.progressAt=this.clock();return job.alive()&&!job.abort.signal.aborted&&await job.ready(job.id)},onWait:status=>{job.progressAt=this.clock();const state=String(status?.state||'waiting');if(job.waitState!==state){job.waitState=state;this.event('waiting',job,{state,reason:String(status?.reason||'').slice(0,160)})}}});
    job.handle=handle;
@@ -62,12 +66,16 @@ class Coordinator{
   if(this.jobs.size>=this.limit){const ended=[...this.jobs.values()].filter(j=>j.ended).sort((a,b)=>a.ended-b.ended);for(const job of ended){if(this.jobs.size<Math.max(1,this.limit-128))break;this.jobs.delete(job.id)}}
  }
  async sweep(){
+  const pending=this.acquiring;
+  if(pending?.state==='acquiring'&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&pending.purpose!=='virtus'&&pending.intent!=='human'&&!pending.urgent&&this.clock()-pending.acquireStartedAt>=this.queuedYieldMs){
+   const ready=[...this.jobs.values()].filter(j=>j.state==='queued'&&j.purpose==='virtus'&&!this.activeAccounts.has(j.nome)&&j.alive()&&this.clock()-j.seen<=90000).sort((a,b)=>priority(b)-priority(a)||a.at-b.at)[0];
+   if(ready){this.nextAfterYield=ready.id;pending.requeueAfterYield=true;this.event('queued_yield',pending,{forJob:ready.id,waitedMs:this.clock()-pending.acquireStartedAt});pending.abort.abort(Error('proxy_queued_work_yield'));}
+  }
+  // Check admission before any awaited release/reconciliation. One slow
+  // closure must not disable the acquisition watchdog for the whole server.
+  if(pending?.state==='acquiring'&&!pending.abort.signal.aborted&&this.clock()-pending.progressAt>this.stallMs){pending.requeueAfterYield=true;pending.at=this.clock();this.event('acquisition_stalled',pending,{state:pending.waitState,silentMs:this.clock()-pending.progressAt});pending.abort.abort(Error('proxy_acquisition_stalled'));}
   if(this.sweeping)return;this.sweeping=true;
   try{for(const job of this.jobs.values()){
-   // A healthy CT queue reports its wait regularly. Silence is a stuck local
-   // acquisition, not an account failure. Cancel cooperatively and keep the
-   // single admission slot until its cleanup settles; never race a new lease.
-   if(job===this.acquiring&&job.state==='acquiring'&&!job.abort.signal.aborted&&this.clock()-job.progressAt>this.stallMs){job.requeueAfterYield=true;job.at=this.clock();this.event('acquisition_stalled',job,{state:job.waitState,silentMs:this.clock()-job.progressAt});job.abort.abort(Error('proxy_acquisition_stalled'));}
    if(['queued','acquiring'].includes(job.state)&&(!job.alive()||this.clock()-job.seen>90000)){job.abort.abort(Error('proxy_worker_unavailable'));job.state='canceled';job.ended=this.clock();}
    if(job.state==='granted'&&(!job.alive()||this.clock()-job.seen>90000||job.handle.snapshot().healthy===false)){await this.command(job.id,job.owner,'close').catch(e=>{job.error=e.message});}
    if(job.state==='releasing'&&!job.closing)try{
