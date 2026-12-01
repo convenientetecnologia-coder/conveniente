@@ -23,6 +23,12 @@ test('an already expired signal cannot consume a queue slot',async()=>{const q=c
 
 test('a runtime that finishes booting after the deadline cannot enqueue an expired final read',async()=>{
  const worker=fs.readFileSync(path.join(__dirname,'worker.js'),'utf8'),a=worker.indexOf("  async ['delta-final-collect-task']"),b=worker.indexOf('  // Recebe resposta',a);let now=1000,queued=false;
- const runtime=vm.runInNewContext('({'+worker.slice(a,b)+'})',{Date:{now:()=>now},Number,String,controllers:new Map([['test',{browser:{isConnected:()=>true}}]]),isProfileHumanHeld:()=>false,__deltaResolveVirtusRunner:async()=>{now=6000;return{enqueueFinalCollect:async()=>{queued=true}}}});
+ const runtime=vm.runInNewContext('({'+worker.slice(a,b)+'})',{Date:{now:()=>now},Number,String,setTimeout,clearTimeout,controllers:new Map([['test',{browser:{isConnected:()=>true}}]]),isProfileHumanHeld:()=>false,__deltaResolveVirtusRunner:async()=>{now=6000;return{enqueueFinalCollect:async()=>{queued=true}}}});
  const out=await runtime['delta-final-collect-task']({account_login:'test',thread_key:'123456789012345',request_id:'fixture',expires_at:5000});assert.equal(out.error,'final_collect_runtime_deadline');assert.equal(queued,false);
+});
+
+test('a hanging runtime resolver returns its deadline without enqueueing or touching the browser',async()=>{
+ const worker=fs.readFileSync(path.join(__dirname,'worker.js'),'utf8'),a=worker.indexOf("  async ['delta-final-collect-task']"),b=worker.indexOf('  // Recebe resposta',a);let resolve;
+ const runtime=vm.runInNewContext('({'+worker.slice(a,b)+'})',{Date,Number,String,setTimeout,clearTimeout,controllers:new Map([['test',{browser:{isConnected:()=>true}}]]),isProfileHumanHeld:()=>false,__deltaResolveVirtusRunner:()=>new Promise(r=>resolve=r)});
+ const out=await runtime['delta-final-collect-task']({account_login:'test',thread_key:'123456789012345',request_id:'fixture',expires_at:Date.now()+25});assert.equal(out.error,'final_collect_runtime_deadline');resolve({enqueueFinalCollect:()=>assert.fail('late resolution must not enqueue a read')});await tick();
 });

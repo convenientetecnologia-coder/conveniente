@@ -15608,7 +15608,14 @@ const handlers = {
     if(!ctrl?.browser?.isConnected?.()||isProfileHumanHeld(n))return {ok:false,error:'final_collect_browser_unavailable'};
     const audit=(event,extra={})=>{try{provisionAudit.append({ts:Date.now(),event,nome:n,requestId:request.request_id,...extra})}catch{}};
     audit('final_collect_requested',{stage:'resolving_runtime'});
-    const runner=await __deltaResolveVirtusRunner(n,{need:'reply'});
+    let runner,runtimeTimer;
+    try{
+      runner=await Promise.race([
+        __deltaResolveVirtusRunner(n,{need:'reply'}),
+        new Promise((_,reject)=>{runtimeTimer=setTimeout(()=>reject(Error('final_collect_runtime_deadline')),Math.max(1,request.expires_at-Date.now()))})
+      ]);
+    }catch(error){audit('final_collect_failed',{stage:'resolving_runtime',error:String(error.message||error).slice(0,200)});return {ok:false,error:String(error.message||error).slice(0,200)}}
+    finally{clearTimeout(runtimeTimer)}
     if(Date.now()>=request.expires_at){audit('final_collect_failed',{stage:'resolving_runtime',error:'final_collect_runtime_deadline'});return {ok:false,error:'final_collect_runtime_deadline'}};
     if(!runner?.enqueueFinalCollect)return {ok:false,error:'final_collect_runtime_unavailable'};
     try{const result=await runner.enqueueFinalCollect({...request,onStage:stage=>audit('final_collect_stage',{stage})});audit('final_collect_result',{confirmed:result?.readConfirmed===true,messages:result?.messages?.length||0});return result}catch(e){audit('final_collect_failed',{error:String(e.message||e).slice(0,200)});return {ok:false,error:String(e.message||e).slice(0,200)}}
