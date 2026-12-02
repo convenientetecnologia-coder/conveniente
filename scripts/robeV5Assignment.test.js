@@ -6,7 +6,8 @@ function invariant(p){
  assert.equal(Object.keys(p.assignments).length,p.eligibleCount);
  const counts=Object.fromEntries(p.cities.map(c=>[c.id,0]));
  for(const row of Object.values(p.assignments)){assert(row.length<=p.effectiveLimit);assert(row.length>=p.baseCitiesPerAccount);assert.equal(new Set(row).size,row.length);for(const id of row){assert(id in counts);counts[id]++;}}
- for(const c of p.cities){assert.equal(counts[c.id],c.accounts);assert(c.accounts>=c.lower&&c.accounts<=c.upper);assert(c.accounts>=p.minimumAccountsPerCity&&c.accounts<=p.eligibleCount);}
+ for(const c of p.cities){assert.equal(counts[c.id],c.accounts);assert.equal(c.accounts,c.target);assert(c.accounts>=c.lower&&c.accounts<=c.upper);assert(c.accounts>=p.minimumAccountsPerCity&&c.accounts<=p.eligibleCount);}
+ for(const a of p.cities)for(const b of p.cities)if(a.weight>b.weight)assert(a.accounts>=b.accounts,'higher weight cannot get fewer accounts');
  assert.equal(Object.values(counts).reduce((a,b)=>a+b,0),p.totalLinks);
 }
 test('three-account redundancy has priority over desired three cities/account, and returns to normal',()=>{
@@ -59,13 +60,13 @@ test('18→17→18: only three extra receivers, lowest available load, then lowe
  assert.equal(removedWeight,minimumRemovedWeight);
 });
 function combinations(a,k){if(!k)return [[]];return a.flatMap((x,i)=>combinations(a.slice(i+1),k-1).map(rest=>[x,...rest]));}
-test('brute-force oracle: globally minimal changes among ALL valid rounded assignments',()=>{
+test('brute-force oracle: globally minimal changes for the stable weighted integer quotas',()=>{
  const ids=accounts(5),cs=cities([3,5,7,11]),rows=combinations(cs.map(c=>c.id),3);
  for(let seed=0;seed<35;seed++){
   const old={assignments:Object.fromEntries(ids.map((id,i)=>[id,rows[(seed*(i+1)+i)%rows.length]]))};
   const p=reconcile({accounts:ids,cities:cs,limit:3,previous:old});invariant(p);let best=Infinity;
   for(const a of rows)for(const b of rows)for(const c of rows)for(const d of rows)for(const e of rows){const candidate=[a,b,c,d,e];
-   if(!p.cities.every(city=>{const n=candidate.filter(r=>r.includes(city.id)).length;return n>=city.lower&&n<=city.upper}))continue;
+   if(!p.cities.every(city=>candidate.filter(r=>r.includes(city.id)).length===city.target))continue;
    const cost=candidate.reduce((sum,r,i)=>sum+r.filter(city=>!old.assignments[ids[i]].includes(city)).length,0);best=Math.min(best,cost);
   }
   assert.equal(p.changes.length,best);
