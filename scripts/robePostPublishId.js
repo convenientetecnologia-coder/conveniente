@@ -4,20 +4,20 @@
  * ROBE pós-publicação / overlay humano — verificação de documento Marketplace (id.png).
  *
  * Contrato forense:
- * - Default: ID - nao (nem foto nem celular feitos hoje, America/Sao_Paulo).
- * - Foto concluida marca so robeIdDocDoneDay (ID - sim).
+ * - Documento enviado permanece pendente com data, sem reset na meia-noite.
+ * - Pausa Robe 24h; postagem de teste e conferência posterior decidem liberação.
  * - Celular concluido marca so robeIdPhoneDoneDay (ID celular sim).
- * - Os dois pulam a verificacao no mesmo dia. Na meia-noite de SP os dois voltam a ID - nao.
+ * - Celular mantém sua regra diária. Documento usa marketplaceIdentityState.
  * - ID - nao: cada postagem olha acao necessaria de hoje. Sem acao, nao marca e tenta de novo no proximo post.
- * - runHumanVerifyId NUNCA marca a flag.
+ * - Humano e automático registram documento enviado, sem confundir envio e liberação.
  * - Falha/timeout NUNCA invalida publish_ok (caller engole erros).
- * - Auto: se ID - sim → encerra na hora (sem selling/scan).
+ * - Durante as 24h após envio, automático não repete o wizard.
  * - pageHandle: aba fechada != navegacao. Redirect create→selling nao e page_gone.
  * - Auto: se ID - nao → olha banner no TOPO do selling (sem scroll-hunt);
  *   tem ação → só segue se "Anunciado em" for HOJE (America/Sao_Paulo);
  *   anúncio de dia anterior → skip (falso positivo / já tratado ontem);
  *   sem banner → skip rápido e fecha o fluxo.
- * - Humano (Verificar ID): pode abrir qualquer ação (firstAny); NÃO marca flag.
+ * - Humano (Verificar ID): mantém o fluxo existente; envio confirmado inicia a pausa.
  */
 
 const fs = require('fs');
@@ -359,8 +359,9 @@ async function readIdDays(nome) {
 }
 
 async function isDoneToday(nome, now = Date.now()) {
-  const days = await readIdDays(nome);
-  return classifyIdToday(days.docDay, days.phoneDay, now) !== 'none';
+  const man=await manifestStore.read(nome),identity=require('./marketplaceIdentityState').state(man||{},now);
+  if(identity.pending)return now<identity.holdUntil;
+  return isDoneTodayFromDay(man?.accountFlags?.robeIdPhoneDoneDay,now);
 }
 
 async function markDoneToday(nome, { via = 'doc' } = {}) {
@@ -379,6 +380,7 @@ async function markDoneToday(nome, { via = 'doc' } = {}) {
     } else {
       m.accountFlags.robeIdDocDoneDay = day;
       m.accountFlags.robeIdDocDoneAt = now;
+      require('./marketplaceIdentityState').submitted(m,{now,day,source:'confirmed_document_submission'});
     }
     return m;
   });
@@ -3344,14 +3346,14 @@ async function runIdDocWithFallback(page, { idPath, deadlineAt, nome, source, mo
   return runIdDocWizard(page, { idPath, deadlineAt, nome, source, network: 'neorede' });
 }
 
-async function runRobeAutoId({ page, nome, titulo, deadlineAt } = {}) {
+async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
   // O marcador é consultado antes de abrir qualquer navegador/aba de identidade.
   if (await isDoneToday(nome)) return { ok: true, skipped: true, reason: 'already_done_today' };
   if (!require('./isolatedAccountFlow').context(page, 'id')) {
     try {
       const isolatedDeadline = Number(deadlineAt) || Date.now() + BUDGET_TOTAL_MS;
       return await require('./isolatedAccountFlow').run({ page, nome, kind: 'id', deadlineAt: isolatedDeadline },
-        isolatedPage => runRobeAutoId({ page: isolatedPage, nome, titulo, deadlineAt: isolatedDeadline }));
+        isolatedPage => runRobeAutoId({ page: isolatedPage, nome, titulo, city, deadlineAt: isolatedDeadline }));
     } catch (e) {
       const error = String(e.message || e);
       if(shouldMarkDocError({ok:false,error}))await setMarketplaceDocFlag(nome, { reason: error, text: error });
@@ -3401,17 +3403,45 @@ async function runRobeAutoId({ page, nome, titulo, deadlineAt } = {}) {
     await require('./accountSecurityGate').assertAllowed(page,nome);
     await require('./workAuthentication').assertAuthenticated(page,nome);
 
+    const identityPolicy=require('./marketplaceIdentityState');
+    let identity=identityPolicy.state(await manifestStore.read(nome)||{}),probeRequired=false,probeClearEvidence=null;
+    if(identity.pending&&identity.phase!=='action_required'){
+      if(!identity.probe){
+        await manifestStore.update(nome,m=>{const post=m.lastRobeSubmission||{};
+          const confirmedAt=Number(post.confirmedAt)||0;
+          if(confirmedAt>=identity.holdUntil&&confirmedAt<=Date.now()&&Date.now()-confirmedAt<30*60000)identityPolicy.rememberProbe(m,{listingId:post.listingId,title:titulo||post.title,city:city||post.city});return m;});
+        const savedProbe=identityPolicy.state(await manifestStore.read(nome)||{}).probe;
+        logEvt(nome,source,savedProbe?'identity_probe_recorded':'identity_probe_missing_listing_id',{reason:savedProbe?'wait_for_normal_next_post':'confirmed_listing_id_required',minimumAgeMs:identityPolicy.PROBE_MIN_AGE_MS});
+        return {ok:true,skipped:true,reason:savedProbe?'identity_probe_maturing':'identity_probe_unconfirmed',identityPending:true};
+      }
+      if(Date.now()-identity.probe.createdAt<identityPolicy.PROBE_MIN_AGE_MS)return {ok:true,skipped:true,reason:'identity_probe_maturing',identityPending:true};
+      const probe=await require('./marketplaceIdentityProbe').read(page,identity.probe,{maxMs:Math.min(60000,deadlineLeft(workDeadline))});
+      logEvt(nome,source,'identity_probe_result',{listingId:identity.probe.listingId,decision:probe.decision,source:probe.evidence?.source});
+      if(probe.decision==='clear'){
+        probeClearEvidence=probe.evidence;
+      }else if(probe.decision==='required'){
+        probeRequired=true;await manifestStore.update(nome,m=>identityPolicy.required(m,{city,source:'mature_probe_identity_required'}));
+      }else {
+        // A removed/unavailable old listing must not become a permanent lock.
+        // The current confirmed post becomes the next probe, never a release.
+        await manifestStore.update(nome,m=>{const post=m.lastRobeSubmission||{},at=Number(post.confirmedAt)||0;
+          if(at>=identity.holdUntil&&at<=Date.now()&&Date.now()-at<30*60000)identityPolicy.rememberProbe(m,{listingId:post.listingId,title:titulo||post.title,city:city||post.city,replace:true});return m;});
+        return {ok:true,skipped:true,reason:'identity_probe_unconfirmed',identityPending:true};
+      }
+    }
+
     // ID - nao: banner no topo. Sem scroll-hunt.
     const { openedOk, scan } = await tryOpenActionNeededAtTop(page, {
       nome,
       source,
-      mode: 'today',
-      preferTitle: titulo || '',
+      mode: probeRequired?'firstAny':'today',
+      preferTitle: probeRequired?identity.probe?.title||'':titulo||'',
       attempts: TOP_SCAN_ATTEMPTS_AUTO,
       deadlineAt: workDeadline
     });
 
     if (!openedOk && !(scan && scan.found)) {
+      if(probeClearEvidence)await manifestStore.update(nome,m=>identityPolicy.confirmClear(m,{listingId:identity.probe.listingId,source:probeClearEvidence.source}));
       const stale = scan && scan.reason === 'action_stale_not_today';
       logEvt(nome, source, stale ? 'action_stale_not_today' : 'no_action_needed_today', {
         durationMs: Date.now() - startedAt,
@@ -3437,6 +3467,8 @@ async function runRobeAutoId({ page, nome, titulo, deadlineAt } = {}) {
       return fail;
     }
 
+    await manifestStore.update(nome,m=>identityPolicy.required(m,{city,source:'identity_action_confirmed'}));
+
     await sleep(WAIT_STEP_MS);
 
     const wiz = await runIdDocWithFallback(page, {
@@ -3459,6 +3491,10 @@ async function runRobeAutoId({ page, nome, titulo, deadlineAt } = {}) {
     if (wiz && wiz.ok && wiz.marketplacePhoneVerified === true) {
       await clearMarketplacePhoneFlags(nome);
       const day = await markDoneToday(nome, { via: 'phone' });
+      await manifestStore.update(nome,m=>{
+        m.marketplaceIdentity=identity.pending?{...identity,phase:'awaiting_review'}:{state:'clear',clearedAt:Date.now(),clearEvidence:{source:'phone_verification_confirmed'}};
+        return m;
+      });
       logEvt(nome, source, 'marked_phone_sim', {
         day,
         durationMs: Date.now() - startedAt
@@ -3631,15 +3667,16 @@ async function runHumanVerifyId({ page, nome, deadlineAt } = {}) {
       mode: 'human'
     });
 
-    // CONTRATO: humano NUNCA marca robeIdDocDoneDay
-    logEvt(nome, source, wiz && wiz.ok ? 'human_wizard_ok_no_mark' : 'human_wizard_fail', {
+    // Envio humano confirmado também inicia o estado pendente e as 24h.
+    logEvt(nome, source, wiz && wiz.ok ? 'human_wizard_submission_confirmed' : 'human_wizard_fail', {
       error: wiz && wiz.error ? wiz.error : null,
       durationMs: Date.now() - startedAt,
-      markSim: false
+      markSim: !!(wiz?.ok&&!wiz.marketplacePhoneVerified)
     });
     if (wiz && wiz.ok) {
       await clearMarketplacePhoneFlags(nome);
-      return { ok: true, marked: false, identityFlowConfirmed: true };
+      if(wiz.marketplacePhoneVerified!==true)await markDoneToday(nome);
+      return { ok: true, marked: wiz.marketplacePhoneVerified!==true, identityFlowConfirmed: true };
     }
     const fail = { ok: false, error: (wiz && wiz.error) || 'wizard_failed', marked: false, marketplacePhoneError: !!(wiz && wiz.marketplacePhoneError), marketplacePhoneNoBalance: !!(wiz && wiz.marketplacePhoneNoBalance) };
     await recordIdFailure(page, nome, source, fail.error);

@@ -2112,12 +2112,12 @@ async function pickPostingSlotForRunV2(nome) {
     v2Tuning: (robeCfg && robeCfg.v2Tuning && typeof robeCfg.v2Tuning === 'object') ? robeCfg.v2Tuning : {}
   });
   if(workMode==='v5_accounts'){
-    const v5=require('./robeV5');let accounts=await v5.roster({fresh:true}),selected=null,expired=false;
-    const take=state=>{if(state.meta?.configSig!==expectedSig)return state;selected=v5.take(state,cfg,accounts,nome);expired=Number(state.planValidUntil||0)<=Date.now();state.queue=Object.values(state.v5.pools||{}).flatMap(p=>p.pending);return state;};
+    const v5=require('./robeV5');let accounts=await v5.roster({fresh:true}),recoveryCity=accounts.includes(nome)?null:await v5.recoveryCity(nome,cfg),selected=null,expired=false;
+    const take=state=>{if(state.meta?.configSig!==expectedSig)return state;selected=v5.take(state,cfg,accounts,nome,{recoveryCity});expired=Number(state.planValidUntil||0)<=Date.now();state.queue=Object.values(state.v5.pools||{}).flatMap(p=>p.pending);return state;};
     await withRobeV2QueueLock(take);
-    if(!selected){await scheduleRobeV2Regeneration({reason:'v5_plan_required',wait:true});accounts=await v5.roster({fresh:true});await withRobeV2QueueLock(take);}
+    if(!selected){await scheduleRobeV2Regeneration({reason:'v5_plan_required',wait:true});accounts=await v5.roster({fresh:true});recoveryCity=accounts.includes(nome)?null:await v5.recoveryCity(nome,cfg);await withRobeV2QueueLock(take);}
     if(!selected)throw Error('robe_v5_plan_unavailable');
-    try{provisionAudit.append({ts:Date.now(),event:'robe_v5_slot_selected',nome,city:selected.city,size:selected.size,scope:selected.scope,assignmentRevision:selected.v5AssignmentRevision});}catch{}
+    try{provisionAudit.append({ts:Date.now(),event:'robe_v5_slot_selected',nome,city:selected.city,size:selected.size,scope:selected.scope,assignmentRevision:selected.v5AssignmentRevision,identityRecovery:selected.v5IdentityRecovery});}catch{}
     if(expired||selected.v5CityCycleExhausted)scheduleRobeV2Regeneration({reason:selected.v5CityCycleExhausted?'v5_city_cycle_exhausted':'v5_plan_expired',wait:false}).catch(()=>{});
     return selected;
   }
@@ -4495,7 +4495,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
 
     // Cooldown: espera curto se faltar pouco; aborta sem mexer no cooldown se faltar muito
     const now = Date.now();
-    const leftMs = (manifest.robeCooldownUntil || 0) - now;
+    const leftMs = Math.max(manifest.robeCooldownUntil||0,require('./marketplaceIdentityState').holdUntil(manifest,now)) - now;
     if (leftMs > 0) {
       if (leftMs <= 5000) {
         await sleep(leftMs + 300);
@@ -5112,6 +5112,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
           page,
           nome,
           titulo,
+          city: cidadePerfil,
           deadlineAt: Date.now() + (robePostPublishId.BUDGET_TOTAL_MS || 420000)
         });
         postPublishIdResult = idRes && typeof idRes === 'object' ? idRes : null;
@@ -5218,6 +5219,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     // IMPORTANTE: Grava ultimaPostagemRobe via manifestStore
     await manifestStore.update(nome, m => {
       m.ultimaPostagemRobe = Date.now();
+      if(m.lastRobeSubmission){m.lastRobeSubmission.city=cidadePerfil;m.lastRobeSubmission.title=titulo;}
       return m;
     });
 
@@ -5336,7 +5338,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
           ? (2 + Math.floor(Math.random() * 3)) * 60 * 1000
           : (robePauseMsSafe > 0 ? robePauseMsSafe : ((25 + Math.floor(Math.random() * 26)) * 60 * 1000));
       await manifestStore.update(nome, m => {
-        m.robeCooldownUntil = Date.now() + pause;
+        m.robeCooldownUntil = Math.max(Date.now()+pause,require('./marketplaceIdentityState').holdUntil(m));
         return m;
       });
       cooldownApplied = true;
@@ -5407,7 +5409,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         if (!abortedByCooldown && !cooldownApplied && !limitPostingHit) {
           const pause = robePauseMsSafe > 0 ? robePauseMsSafe : ((25 + Math.floor(Math.random() * 26)) * 60 * 1000);
           await manifestStore.update(nome, m => {
-            m.robeCooldownUntil = Date.now() + pause;
+            m.robeCooldownUntil = Math.max(Date.now()+pause,require('./marketplaceIdentityState').holdUntil(m));
             return m;
           });
         }

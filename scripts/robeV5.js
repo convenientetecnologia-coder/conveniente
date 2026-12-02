@@ -25,7 +25,7 @@ async function roster({fresh=false}={}){
   const id=String(p?.nome||'');if(!id)return null;
   try{const m=await require('./manifestStore').read(id);if(!m)return known[id]?id:null;
    const f=m.accountFlags||{},want=desired.perfis?.[id];
-   if(require('./terminalAccountPolicy').reason(f)||f.loginRequired===true||want?.provisioningPending===true)return null;
+   if(require('./terminalAccountPolicy').reason(f)||f.loginRequired===true||want?.provisioningPending===true||require('./marketplaceIdentityState').state(m).pending)return null;
    return id;
   }catch{return known[id]?id:null}
  }));
@@ -57,8 +57,18 @@ function installBlock(state,block){
  }
  state.v5={...old,pools,blockAt:block.planGeneratedAt};
 }
-function take(state,cfg,accounts,nome){
- const plan=reconcile(state,cfg,accounts),allowed=plan.assignments[nome];
+async function recoveryCity(nome,cfg){
+ const man=await require('./manifestStore').read(nome),f=man?.accountFlags||{};
+ const store=require('./fileStore'),want=store.readJsonSafe(store.desiredPath,{perfis:{}}).perfis?.[nome];
+ const identity=require('./marketplaceIdentityState').state(man||{});
+ if(!man||!store.loadPerfisJson().some(p=>p.nome===nome)||!identity.pending||identity.holdUntil>Date.now()||require('./terminalAccountPolicy').reason(f)||f.loginRequired===true||want?.provisioningPending)return null;
+ const cities=cityPlan(readState(),cfg),valid=new Set(cities.map(c=>c.id));
+ const remembered=readState().v5?.plan?.remembered?.[nome]||[];
+ return [identity.city,man.lastRobeSubmission?.city,...remembered,...cities.slice().sort((a,b)=>b.weight-a.weight).map(c=>c.id)].map(planner.key).find(id=>valid.has(id))||null;
+}
+function take(state,cfg,accounts,nome,{recoveryCity:probeCity=null}={}){
+ const plan=reconcile(state,cfg,accounts),recovery=!!probeCity&&!plan.assignments[nome]?.length;
+ const allowed=recovery&&plan.cities.some(c=>c.id===probeCity)?[probeCity]:plan.assignments[nome];
  if(!allowed?.length)throw Error('robe_v5_account_not_eligible');
  const cities=new Map(plan.cities.map(c=>[c.id,c]));
  const available=allowed.filter(id=>state.v5.pools?.[id]?.template?.length);
@@ -75,7 +85,7 @@ function take(state,cfg,accounts,nome){
  const pool=state.v5.pools[id];
  if(!pool.pending.length){pool.pending=pool.template.slice();pool.cycles++;}
  const slot=pool.pending.shift();state.consumedTotal=(state.consumedTotal||0)+1;
- return {...slot,v5AssignmentRevision:plan.revision,v5CityCycleExhausted:pool.pending.length===0};
+ return {...slot,v5AssignmentRevision:plan.revision,v5CityCycleExhausted:pool.pending.length===0,v5IdentityRecovery:recovery};
 }
 function view(state,cfg,accounts){
  const plan=planner.reconcile({accounts,cities:cityPlan(state,cfg),previous:state.v5?.plan});
@@ -83,4 +93,4 @@ function view(state,cfg,accounts){
  return {...plan,assignments:Object.fromEntries(Object.entries(plan.assignments).map(([id,cities])=>[id,cities.map(c=>labels[c])])),persisted:plan.signature===state.v5?.plan?.signature,hasV4Plan:!!state.v5?.blockAt};
 }
 function readState(){try{return JSON.parse(fs.readFileSync(path.join(root,'robe_v2_queue.json'),'utf8'))}catch{return {}}}
-module.exports={startRebalancer,roster,cityPlan,reconcile,installBlock,take,view,readState};
+module.exports={startRebalancer,roster,recoveryCity,cityPlan,reconcile,installBlock,take,view,readState};

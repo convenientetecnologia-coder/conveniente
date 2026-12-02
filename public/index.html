@@ -3468,8 +3468,11 @@
         }
         // REMOVIDO (enterprise): “Robe: Limite atingido” duplicava o estado final "Limite excedido".
 
-        // ------- ID documento Marketplace (1x/dia; default nao) -------
-        if (p.robeIdPhoneDoneToday === true) {
+        // Documento pendente persiste até conferir a postagem de teste.
+        if(p.marketplaceIdentityPending===true){
+          const at=Number(p.marketplaceIdentitySubmittedAt)||0;
+          titleRow.append(buildPill((at?'ID - sim · '+new Date(at).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}):'ID necessário')+' · aguardando liberação','warn'));
+        } else if (p.robeIdPhoneDoneToday === true) {
           titleRow.append(buildPill('ID celular sim', 'good'));
         } else if (p.robeIdDocDoneToday === true) {
           titleRow.append(buildPill('ID - sim', 'good'));

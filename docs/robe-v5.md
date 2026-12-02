@@ -36,7 +36,17 @@ Exemplo de estabilidade: 18 contas/18 cidades usam 54 vínculos. Ao sair uma con
 
 ## Reajuste e elegibilidade
 
-Considera contas cadastradas com manifest legível, sem estado terminal pela política comum, sem login requerido e sem cadastro pendente. Inclui todas as categorias de impedimento disponíveis para limpeza automática, mesmo quando a exclusão não está marcada. Código por email, telefone e WhatsApp usam a mesma categoria. Não confunde Chrome fechado, Virtus offline, cooldown ou espera de proxy com conta impedida. Se uma leitura de manifest falha temporariamente, preserva uma participação anteriormente conhecida.
+Considera contas cadastradas com manifest legível, sem estado terminal pela política comum, sem login requerido, sem cadastro pendente e sem exigência de documento Marketplace pendente. Inclui todas as categorias de impedimento disponíveis para limpeza automática, mesmo quando a exclusão não está marcada. Código por email, telefone e WhatsApp usam a mesma categoria. Não confunde Chrome fechado, Virtus offline, cooldown ou espera de proxy com conta impedida. Se uma leitura de manifest falha temporariamente, preserva uma participação anteriormente conhecida.
+
+## Documento Marketplace pendente
+
+`marketplaceIdentity` separa o envio do documento da liberação. Um envio confirmado (automático ou humano) mantém `ID - sim` com a data, pausa novas postagens por 24 horas corridas e retira a conta da cobertura V5. Não encerra o navegador do Virtus nem exclui a conta. A virada do dia não libera cobertura. A migração usa o timestamp de envio já existente, sem iniciar 24 horas novas na instalação; um histórico sem prova de liberação exige uma conferência.
+
+Passadas as 24 horas, a conta faz uma postagem de teste usando uma cidade configurada, preferindo sua cidade anterior. Essa postagem de recuperação não conta na cobertura. Guarda o ID exato do anúncio; na próxima postagem normal, após o cooldown já configurado, confere o anúncio anterior com no mínimo 15 minutos de idade. Não mantém uma cadeira por 15 minutos nem cria um temporizador extra para isso.
+
+Uma exigência de identidade no anúncio de teste inicia o fluxo de ID novamente; se o envio for confirmado, começa outra pausa de 24 horas. Um card próprio carregado sem a exigência, ou dados positivos de anúncio próprio ativo, precisa ser confirmado em leituras consecutivas antes de liberar. Página ausente, incompleta, em análise, sem o anúncio exato, erro de conexão ou HTTP 200 isolado nunca liberam cobertura. Após conferir também que a postagem atual não apresenta nova ação, marca o estado liberado e o próximo cálculo V5 pode atribuir cidades à conta. Mantém o histórico do envio, sem reutilizá-lo como bloqueio depois de uma liberação confirmada.
+
+Se o anúncio de teste antigo não puder ser confirmado, a postagem atual confirmada passa a ser o próximo teste. Isso mantém a recuperação andando mesmo quando um anúncio anterior foi removido, sem confundir falta de evidência com liberação. Contas pendentes entram e saem do mesmo conjunto de aptas usado para cadastro, banimento e retorno; não existe contrato especial de empréstimo entre duas contas.
 
 O Index verifica o conjunto atual **a cada 5 segundos**, sem depender do dashboard, com nova leitura dos impedimentos. Cada escolha de postagem também relê o conjunto antes de atribuir uma localização; se aguardar a geração de um bloco, relê novamente depois da espera. Assim, entrada, retorno, remoção ou impedimento detectado provoca o reajuste no próximo ciclo, sem esperar uma postagem ou exclusão agendada. O próximo consumo/sincronização incorpora os pesos de um bloco novo. Uma ação já em execução não é redirecionada no meio; as proteções de segurança da própria ação continuam valendo.
 

@@ -9986,6 +9986,12 @@ async function normalizeCooldown(nome) {
       robeMeta[nome].pauseReason = man.robePauseReason || null;
     } catch {}
     if (!man) return 0;
+    const identityHold=require('./marketplaceIdentityState').holdUntil(man,now);
+    if(identityHold>now)return Math.ceil((identityHold-now)/1000);
+    if(man.robePauseReason==='identity_review'){
+      await manifestStore.update(nome,m=>{if(m.robePauseReason==='identity_review'&&require('./marketplaceIdentityState').holdUntil(m)<=Date.now()){delete m.robePauseReason;m.robeCooldownUntil=0;m.robeCooldownRemainingMs=0;}return m;});
+      return 0;
+    }
     const working = !!(ctrl && ctrl.browser && ctrl.trabalhando && !ctrl.configurando && !ctrl.humanControl);
     let until = Number(man.robeCooldownUntil || 0);
     let remaining = Number(man.robeCooldownRemainingMs || 0);
@@ -11434,6 +11440,8 @@ async function getRobeModuleFor(nome) {
 // Wrapper: startRobeDynamic (substitui hook global robeHelper.startRobe)
 async function startRobeDynamic(browser, nome, robePauseMs, workingNow, photoDeletePolicy = "after_all_working_posted") {
   if(isProfileHumanHeld(nome))return {ok:false,error:'profile_in_human_mode'};
+  const identityHold=require('./marketplaceIdentityState').holdUntil(await manifestStore.read(nome)||{});
+  if(identityHold>Date.now())return {ok:false,skipped:true,reason:'identity_review_24h',nextAt:identityHold};
   if(browser?.__ctVirtusProxy&&require('./proxyOpenBatch').holds())return {ok:false,blocked:true,error:'host_opening_batch'};
   const authFlags=await readAccountFlags(nome);
   if(authFlags?.loginRequired===true){
@@ -17866,7 +17874,8 @@ const robeIdPhoneDoneDay = man && man.accountFlags && man.accountFlags.robeIdPho
   ? String(man.accountFlags.robeIdPhoneDoneDay)
   : null;
 const idToday = robePostPublishId.idFlagsForToday(robeIdDocDoneDay, robeIdPhoneDoneDay);
-const robeIdDocDoneToday = idToday.robeIdDocDoneToday;
+const marketplaceIdentity=require('./marketplaceIdentityState').state(man||{});
+const robeIdDocDoneToday = marketplaceIdentity.pending;
 const robeIdPhoneDoneToday = idToday.robeIdPhoneDoneToday;
 const renovadosAt = man && man.accountFlags && man.accountFlags.renovadosAt
   ? Number(man.accountFlags.renovadosAt) || null
@@ -18111,6 +18120,11 @@ perfis.push({
   identityNextCheckAt,
   robeIdDocDoneDay,
   robeIdDocDoneToday,
+  marketplaceIdentityPending:marketplaceIdentity.pending,
+  marketplaceIdentityPhase:marketplaceIdentity.phase||null,
+  marketplaceIdentitySubmittedAt:marketplaceIdentity.submittedAt||null,
+  marketplaceIdentityHoldUntil:marketplaceIdentity.holdUntil||null,
+  marketplaceIdentityProbe:marketplaceIdentity.probe||null,
   robeIdPhoneDoneToday,
   renovadosLastCount: effectiveRenovadosLastCount,
   renovadosAt: effectiveRenovadosAt,

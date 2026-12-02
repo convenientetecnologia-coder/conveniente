@@ -67,7 +67,7 @@ test('renovação exige mutation de renovação concluída, sem erro e com dados
 });
 
 test('listagem diferencia anúncio ativo de duplicado, recusado ou pendente mesmo com is_live=true', async () => {
-  for (const flags of [{}, { is_duplicate: true }, { listing_is_rejected: true }, { is_pending: true }, { listing_status_indicator: { content: 'Esse classificado está sendo analisado.' } }]) {
+  for (const flags of [{}, { is_duplicate: true }, { listing_is_rejected: true }, { is_pending: true }, { mi_vh_idv_pending_review: true }, { listing_status_indicator: { content: 'Confirme sua identidade para publicar este e futuros classificados' } }, { listing_status_indicator: { content: 'Esse classificado está sendo analisado.' } }]) {
     const listing = { id: '12345678901', is_viewer_seller: true, is_live: true, ...flags };
     const page = { evaluate: async (fn, id) => vm.runInNewContext('(' + fn.toString() + ')(' + JSON.stringify(id) + ')', {
       location: { pathname: '/marketplace/you/selling' },

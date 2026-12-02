@@ -161,8 +161,8 @@ function buildServerCardAggs(status, opts = {}) {
     if (p.anuncioError === true) flagsAgg.anuncio_error++;
     if (p.marketplacePhoneNoBalance === true) flagsAgg.marketplace_phone_no_balance++;
     if (p.marketplacePhoneConfirm === true) flagsAgg.marketplace_phone_confirm++;
-    if (p.robeIdPhoneDoneToday === true) flagsAgg.id_celular_sim++;
-    else if (p.robeIdDocDoneToday === true) flagsAgg.id_sim++;
+    if (p.marketplaceIdentityPending === true || p.robeIdDocDoneToday === true) flagsAgg.id_sim++;
+    else if (p.robeIdPhoneDoneToday === true) flagsAgg.id_celular_sim++;
 
     // Canônico (= CT snapshot + renewMetrics.aggregateRenovadosFromPerfis): renovadosLastCount.
     const renovN = Math.floor(Number(p.renovadosLastCount || 0) || 0);

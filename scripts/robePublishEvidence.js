@@ -110,10 +110,12 @@ async function readSellerListingState(page, listingId) {
         const statusText = String(node.listing_status_indicator?.content || node.integrity_status_indicator?.content || '').slice(0, 500);
         const normalizedStatus = statusText.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
         const underReview = /sendo analisad|em analise|sob analise|em revisao|under review|being reviewed|pending review/.test(normalizedStatus);
+        const identityRequired = node.mi_vh_idv_pending_review===true || /confirm\w* (?:sua |your )?identidade|verify your identity|confirm your identity|acao necessaria|action required|documento de identidade/.test(normalizedStatus);
         const pending = node.is_pending === true || node.mi_vh_idv_pending_review === true || underReview;
         result = {
           found: true, listingId: id, ownListing: true, duplicate, rejected, pending, underReview,
-          active: node.is_live === true && !duplicate && !rejected && !pending && node.is_sold !== true,
+          identityRequired,
+          active: node.is_live === true && !duplicate && !rejected && !pending && !identityRequired && node.is_sold !== true,
           statusText,
           source: 'seller_listing_data'
         };

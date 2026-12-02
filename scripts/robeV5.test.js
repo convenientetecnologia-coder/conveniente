@@ -6,7 +6,7 @@ function fixture(){const cfg={robe:{cidadesExtrasGlobais:['A','B','C'],v5CitiesP
  v5.installBlock(state,{queue,planGeneratedAt:1});return{cfg,state,queue,accounts:['x','y','z']};}
 test('selected slots stay inside assigned cities and preserve complete V4 neighborhood/PMG payloads',()=>{
  const {cfg,state,queue,accounts}=fixture();
- for(let n=0;n<450;n++){const account=accounts[n%3],slot=v5.take(state,cfg,accounts,account);assert(state.v5.plan.assignments[account].includes(slot.city.toLowerCase()));const {v5AssignmentRevision,v5CityCycleExhausted,...payload}=slot;assert.deepEqual(payload,queue.find(s=>s.city===slot.city&&s.size===slot.size));}
+ for(let n=0;n<450;n++){const account=accounts[n%3],slot=v5.take(state,cfg,accounts,account);assert(state.v5.plan.assignments[account].includes(slot.city.toLowerCase()));const {v5AssignmentRevision,v5CityCycleExhausted,v5IdentityRecovery,...payload}=slot;assert.deepEqual(payload,queue.find(s=>s.city===slot.city&&s.size===slot.size));}
  for(const pool of Object.values(state.v5.pools)){assert(pool.pending.length<=pool.template.length);assert(pool.cycles>0);}
 });
 test('serialization/restart and pool refill never reassign cities or grow queues without bound',()=>{
@@ -35,6 +35,21 @@ test('multiple assigned cities use weighted rotation, independent of account coo
  assert.deepEqual(counts,{A:500,B:300,C:200});
  assert.deepEqual(state.queue,[{city:'not-assigned',size:'G'}]);
  for(const id of ['y','z'])assert(!state.v5.meters[id]);
+});
+test('identity recovery can post a probe without being counted as coverage, including zero healthy accounts',()=>{
+ const {cfg,state}=fixture();
+ const slot=v5.take(state,cfg,[],'pending',{recoveryCity:'a'});assert.equal(slot.city,'A');assert.equal(slot.v5IdentityRecovery,true);assert.equal(state.v5.plan.eligibleCount,0);assert.equal(state.v5.plan.assignments.pending,undefined);assert(state.v5.plan.cities.every(c=>c.accounts===0));
+ assert.throws(()=>v5.take(state,cfg,[],'pending'),/not_eligible/);assert.throws(()=>v5.take(state,cfg,[],'pending',{recoveryCity:'outside'}),/not_eligible/);
+});
+test('pending identity is excluded before midnight, after midnight and past 24h until a proved release',async()=>{
+ const {state:identity}=require('./marketplaceIdentityState'),module={exports:{}},manifests={pending:{accountFlags:{robeIdDocDoneAt:Date.now()-48*3600000}},clear:{accountFlags:{robeIdDocDoneAt:Date.now()-48*3600000},marketplaceIdentity:{state:'clear',clearedAt:Date.now()}},fresh:{accountFlags:{}}};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'robeV5.js'),'utf8'),{__dirname,module,exports:module.exports,require:name=>{
+  if(name==='./fileStore')return {desiredPath:'fixture',readJsonSafe:()=>({perfis:{}}),loadPerfisJson:()=>Object.keys(manifests).map(nome=>({nome}))};
+  if(name==='./manifestStore')return {read:async name=>manifests[name]};
+  return require(name);
+ },Date});
+ assert(identity(manifests.pending).pending);assert.deepEqual(Array.from(await module.exports.roster({fresh:true})),['clear','fresh']);
+ manifests.pending.marketplaceIdentity={state:'clear',clearedAt:Date.now()};assert.deepEqual(Array.from(await module.exports.roster({fresh:true})),['pending','clear','fresh']);
 });
 test('roster ignores proxy/offline/working state; excludes terminal, login and pending registration',async()=>{
  const profiles=['healthy-offline','healthy-working','ban','pending','login','missing'].map(nome=>({nome}));

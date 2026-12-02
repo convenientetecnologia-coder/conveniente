@@ -2443,7 +2443,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = []) {
 
     // Cooldown: espera curto se faltar pouco; aborta sem mexer no cooldown se faltar muito
     const now = Date.now();
-    const leftMs = (manifest.robeCooldownUntil || 0) - now;
+    const leftMs = Math.max(manifest.robeCooldownUntil||0,require('./marketplaceIdentityState').holdUntil(manifest,now)) - now;
     if (leftMs > 0) {
       if (leftMs <= 5000) {
         await sleep(leftMs + 300);
@@ -2843,6 +2843,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = []) {
           page,
           nome,
           titulo,
+          city: cidadePerfil,
           deadlineAt: Date.now() + (robePostPublishId.BUDGET_TOTAL_MS || 420000)
         });
         postPublishIdResult = idRes && typeof idRes === 'object' ? idRes : null;
@@ -2964,6 +2965,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = []) {
     // IMPORTANTE: Grava ultimaPostagemRobe via manifestStore
     await manifestStore.update(nome, m => {
       m.ultimaPostagemRobe = Date.now();
+      if(m.lastRobeSubmission){m.lastRobeSubmission.city=cidadePerfil;m.lastRobeSubmission.title=titulo;}
       return m;
     });
 
@@ -3054,7 +3056,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = []) {
         ? (2 + Math.floor(Math.random() * 3)) * 60 * 1000
         : (robePauseMsSafe > 0 ? robePauseMsSafe : ((25 + Math.floor(Math.random() * 26)) * 60 * 1000));
       await manifestStore.update(nome, m => {
-        m.robeCooldownUntil = Date.now() + pause;
+        m.robeCooldownUntil = Math.max(Date.now()+pause,require('./marketplaceIdentityState').holdUntil(m));
         return m;
       });
       cooldownApplied = true;
@@ -3113,7 +3115,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = []) {
         if (!abortedByCooldown && !cooldownApplied && !limitPostingHit) {
           const pause = robePauseMsSafe > 0 ? robePauseMsSafe : ((25 + Math.floor(Math.random() * 26)) * 60 * 1000);
           await manifestStore.update(nome, m => {
-            m.robeCooldownUntil = Date.now() + pause;
+            m.robeCooldownUntil = Math.max(Date.now()+pause,require('./marketplaceIdentityState').holdUntil(m));
             return m;
           });
         }

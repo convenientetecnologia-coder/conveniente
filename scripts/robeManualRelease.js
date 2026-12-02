@@ -101,6 +101,7 @@ function releaseRobeCooldownForOperator(manifest, {
       blockedReason: "limit_posting"
     };
   }
+  if(require('./marketplaceIdentityState').holdUntil(man,now)>now)return {manifest:man,released:false,blockedReason:'identity_review'};
 
   const releasedFromReason = String(man.robePauseReason || "").trim().toLowerCase() || null;
   markNewAccountPauseManualRelease(man, { nome, now, via });
