@@ -1,40 +1,53 @@
-# Robe V5 — distribuição persistente de cidades
+# Robe V5 — cidades automáticas e persistentes
 
-O V5 usa o gerador de localizações, bairros, reforços e P/M/G do V4. A diferença é a autorização persistente de cidades para cada conta. Não altera prompts, login, publicação, ID, renovação ou a fila de proxies. Um vínculo conta–cidade não é uma cadeira de proxy.
+O V5 mantém o gerador de localizações, bairros e P/M/G do V4. A diferença é a atribuição persistente de cidades por conta. Selecionar V5 ativa a política automática; não existe configuração de quantidade de cidades por conta. O antigo campo `robe.v5CitiesPerAccount` é ignorado e não é salvo novamente. Os modos anteriores e o modo padrão continuam disponíveis.
 
-## Prioridades e limites
+## Ordem das prioridades
 
-1. Cada cidade tem pelo menos 3 contas aptas quando o servidor possui 3 ou mais contas. Com 1 ou 2 contas, usa todas e informa que a redundância está abaixo da meta. Sem contas aptas não afirma cobertura.
-2. `robe.v5CitiesPerAccount` é o limite **desejado**, número inteiro positivo ou `all`. Padrão 3; selecionar V5 é optativo. Os modos anteriores e o modo padrão não mudam.
-3. O limite máximo efetivo sobe apenas para atender à cobertura mínima. Só as contas necessárias recebem cidades extras. Ao entrar ou retornar uma conta, o sistema volta ao desejado assim que houver capacidade.
-4. Dentro da capacidade, os pesos são as quantidades do bloco V4, sem usar percentuais arredondados. Os totais por cidade ficam entre piso e teto da cota proporcional contínua, limitada pelo mínimo de cobertura e pelo número de contas existentes. O arredondamento preserva a ordem dos pesos: uma cidade de peso maior não recebe menos contas que uma de peso menor. Na escolha das cotas inteiras, minimiza mudanças nos totais anteriores e depois a distância do arredondamento proporcional.
-5. Entre as soluções que atendem a essas cotas e limites, fluxo de custo mínimo minimiza os vínculos novos nas contas sobreviventes. Depois prefere contas com menor soma de pesos para receber cidades extras e preservar as cidades de maior peso nas contas atuais. Assim, no retorno ou entrada de uma conta, as cidades menores são as primeiras candidatas à transferência, se a cobertura permitir. O histórico da conta que retorna e uma chave determinística servem para desempatar as demais escolhas. Os custos usam inteiros `BigInt` para preservar a ordem dessas prioridades sem mistura por aproximação numérica. Uma pequena mudança dentro do mesmo intervalo de arredondamento não força trocas. A ordem dos vínculos mantidos no card é preservada.
+1. Cada cidade recebe pelo menos **3 contas distintas**. Com apenas 1 ou 2 contas aptas, todas cobrem todas as cidades e o painel informa a cobertura reduzida. Sem contas aptas, informa ausência de cobertura.
+2. Cada conta participa, usando o **menor número total de vínculos conta–cidade** que cumpre a cobertura. A carga em quantidade de cidades fica equilibrada: a diferença entre contas é no máximo uma cidade. O objetivo final é uma cidade por conta.
+3. Havendo contas além das três necessárias por cidade, os pesos do último bloco V4 distribuem esse excedente. Usa quantidades reais de localizações, não percentuais arredondados. As cotas contínuas são proporcionais aos pesos, limitadas ao mínimo de cobertura e ao total de contas. O arredondamento respeita a ordem dos pesos, minimiza mudanças nos totais anteriores e, depois, a distância da cota proporcional.
+4. Definidas as cotas inteiras e a carga equilibrada, o fluxo de custo mínimo preserva o maior número possível de vínculos nas contas sobreviventes. Depois prefere contas de menor soma de pesos para receber cidades extras e preserva as cidades maiores nas contas atuais. O histórico da conta que retorna e uma chave determinística desempatarão as demais escolhas. Os custos usam `BigInt` para não misturar essas prioridades por aproximação numérica. Vínculos mantidos preservam sua ordem no card.
 
-Para N contas, M cidades e limite desejado D (limitado a M):
+## Cálculo
 
-- R = min(3, N), cobertura mínima viável por cidade.
-- S = max(N × D, M × R), total de vínculos necessários.
-- K = ceil(S ÷ N), máximo efetivo de cidades por conta.
-- Cada conta recebe entre D e K cidades; não se cria N × K vínculos desnecessariamente quando o aumento foi automático.
+Para N contas aptas e M cidades, quando ambos são positivos:
 
-Exemplo: 18 contas, 18 cidades, D=3 → 54 vínculos, 3 por cidade. Se uma conta sai, continuam necessários 54 vínculos: 14 contas ficam com 3 cidades e somente 3 recebem uma quarta cidade. O teste verifica a carga mínima possível dessas três receptoras. No retorno, todas voltam a três cidades, preservando as cidades mais pesadas quando há escolha; não é necessário obrigar a conta que voltou a recuperar exatamente o mapa anterior.
+- R = min(3, N): cobertura mínima viável por cidade.
+- S = max(N, M × R): menor total de vínculos que cobre as cidades e inclui cada conta.
+- Cada conta recebe piso(S ÷ N) ou teto(S ÷ N) cidades.
 
-Quando todos os vínculos são consumidos pela cobertura mínima, não sobra capacidade para dar mais contas às cidades de maior peso. A tela explica essa limitação e sugere um limite maior. Ex.: 18 contas/18 cidades, D=3: todas as cidades têm 3 contas. Escolher D=4 permite distribuir 18 vínculos extras pelos pesos. A sugestão não altera o desejado silenciosamente.
+Exemplos para 20 cidades:
 
-## Elegibilidade e persistência
+| Contas aptas | Cidades por conta | Contas por cidade |
+| ---: | ---: | --- |
+| 1 ou 2 | 20 | Todas as contas disponíveis |
+| 3 | 20 | 3 |
+| 4 | 15 | 3 |
+| 7 | 8 ou 9 | 3 |
+| 20 | 3 | 3 |
+| 30 | 2 | 3 |
+| 60 | 1 | 3 |
+| 200 | 1 | Pelo menos 3, excedentes distribuídos pelos pesos |
 
-O conjunto considera contas cadastradas com manifest legível, sem estado terminal pela política comum, sem login requerido e sem cadastro pendente. Usa as flags persistidas; não remove contas apenas porque o Chrome está fechado, o Virtus está offline, existe cooldown ou a conta aguarda proxy. Falha transitória ao ler o manifest de uma conta previamente apta não equivale a banimento: preserva a participação conhecida.
+Quando S = M × R, todos os vínculos são necessários para a cobertura mínima. Nesse caso todas as cidades têm R contas: diferenciar as quantidades por peso exigiria aumentar as cidades por conta além do mínimo. O V5 conserva o mínimo e os pesos continuam orientando a frequência entre as cidades atribuídas. Não promete simultaneamente uma proporção de contas impossível e a menor quantidade de cidades por conta.
 
-O mapa, os históricos limitados, os créditos de seleção e os ciclos por cidade ficam em `dados/robe_v2_queue.json`, dentro de `v5`, usando o mesmo lock entre processos e escrita atômica do V4. Não se escreve diretamente em manifests. Reiniciar não muda a assinatura nem refaz as atribuições. A assinatura depende do conjunto de contas, cidades, pesos e limite desejado.
+Exemplo de estabilidade: 18 contas/18 cidades usam 54 vínculos. Ao sair uma conta, apenas três sobreviventes recebem uma quarta cidade. No retorno, todas voltam a três cidades; o cálculo prefere transferir as cidades menores quando a cobertura permite. Não obriga a conta que retorna a recuperar exatamente seu mapa anterior se isso piorar essas prioridades.
 
-O painel sincroniza alterações de elegibilidade e exibe as cidades nos cards. A geração de um bloco novo atualiza os pesos no próximo consumo/sincronização. As listas e a recomendação no modal são atualizadas durante sua abertura. Os controles preservam o desejado, mesmo ao mostrar um máximo efetivo temporário maior.
+## Reajuste e elegibilidade
 
-## Seleção da postagem
+Considera contas cadastradas com manifest legível, sem estado terminal pela política comum, sem login requerido e sem cadastro pendente. Inclui todas as categorias de impedimento disponíveis para limpeza automática, mesmo quando a exclusão não está marcada. Código por email, telefone e WhatsApp usam a mesma categoria. Não confunde Chrome fechado, Virtus offline, cooldown ou espera de proxy com conta impedida. Se uma leitura de manifest falha temporariamente, preserva uma participação anteriormente conhecida.
 
-Cada cidade tem um ciclo limitado contendo os slots P/M/G e bairros gerados pelo V4. A seleção fica restrita às cidades atribuídas à conta. A frequência entre essas cidades usa os pesos divididos pelo número de contas atribuídas, com créditos persistidos. Esgotar o ciclo de uma cidade repõe apenas aquele ciclo; não concatena blocos ilimitadamente nem descarta slots de outras cidades para encontrar um permitido.
+O Index verifica o conjunto atual **a cada 5 segundos**, sem depender do dashboard, com nova leitura dos impedimentos. Cada escolha de postagem também relê o conjunto antes de atribuir uma localização; se aguardar a geração de um bloco, relê novamente depois da espera. Assim, entrada, retorno, remoção ou impedimento detectado provoca o reajuste no próximo ciclo, sem esperar uma postagem ou exclusão agendada. O próximo consumo/sincronização incorpora os pesos de um bloco novo. Uma ação já em execução não é redirecionada no meio; as proteções de segurança da própria ação continuam valendo.
 
-Os pesos orientam a distribuição e a frequência; vínculos inteiros e contas com diferentes disponibilidades não permitem prometer um percentual exato de publicações concluídas. O card informa atribuições planejadas, não sucesso de postagem. O restante do fluxo continua exigindo as provas reais já existentes.
+O mapa, histórico limitado, créditos de seleção e ciclos por cidade persistem em `dados/robe_v2_queue.json`, dentro de `v5`, usando o mesmo lock entre processos e escrita atômica do V4. Não escreve em manifests. A assinatura depende das contas, cidades, pesos e versão da política. Reinícios e atualizações sem mudança desses dados preservam o mapa. O histórico inclui vínculos adicionados e removidos. O modal informa o cálculo automático e os cards mostram as cidades atribuídas.
+
+## Seleção de postagens e limites das métricas
+
+Cada cidade tem um ciclo limitado com os slots P/M/G e bairros do V4. A seleção só usa cidades atribuídas à conta. A frequência entre elas considera peso dividido pelo número de contas atribuídas, com créditos persistidos. Esgotar um ciclo repõe apenas esse ciclo, sem concatenar blocos ilimitadamente ou descartar os slots de outras cidades.
+
+Pesos orientam distribuição e frequência; cotas inteiras, vínculos estáveis e disponibilidades diferentes não garantem um percentual exato de publicações concluídas. O card mostra planejamento, não prova de postagem. O fluxo continua exigindo suas confirmações reais de publicação, ID e renovação; prompts e cadeiras de proxy não são alterados por esta política.
 
 ## Validação
 
-Os testes cobrem cobertura, limites automáticos, retorno, estabilidade dentro do arredondamento, quantidades inteiras, serialização/reinício, concorrência pelo picker real, ciclos limitados, elegibilidade e compatibilidade do FIFO V4. Um oráculo por enumeração compara o número de alterações com todas as soluções válidas de um cenário pequeno. Há simulações de pressão incluindo 100 contas e 15 cidades e mudanças sucessivas de pesos/população.
+Testes cobrem 200 contas/20 cidades com uma cidade por conta, cobertura com 1–7 contas, entrada e saída, todos os impedimentos, redução de cidades por conta, estabilidade, arredondamento monotônico, mudanças de pesos, serialização/reinício, concorrência do picker real, ciclos limitados e compatibilidade do FIFO V4. Um oráculo por enumeração compara mudanças com todas as soluções válidas em dois cenários pequenos. Há simulações sucessivas de pressão incluindo 100 contas/15 cidades. A interface é verificada em navegador isolado, sem alterar produção.

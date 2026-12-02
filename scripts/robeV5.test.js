@@ -34,11 +34,33 @@ test('roster ignores proxy/offline/working state; excludes terminal, login and p
  },Date});
  assert.deepEqual(Array.from(await module.exports.roster()),['healthy-offline','healthy-working']);
 });
-test('background rebalance runs without the dashboard, gates V4, and does not duplicate timers',async()=>{
+test('eligibility changes, terminal flags, new accounts and refreshed V4 weights rebalance automatically',async()=>{
+ const profileIds=Array.from({length:18},(_,i)=>'account-'+i),profiles=profileIds.map(nome=>({nome})),manifests=Object.fromEntries(profileIds.map(id=>[id,{accountFlags:{}}]));
+ const module={exports:{}};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'robeV5.js'),'utf8'),{__dirname,module,exports:module.exports,require:name=>{
+  if(name==='./fileStore')return {desiredPath:'fixture',readJsonSafe:()=>({perfis:{}}),loadPerfisJson:()=>profiles};
+  if(name==='./manifestStore')return {read:async name=>manifests[name]};
+  if(name==='node:fs')return {readFileSync:()=>'{"v5":{}}'};
+  return require(name);
+ },Date});
+ const service=module.exports,cfg={robe:{cidadesExtrasGlobais:profileIds.map((_,i)=>'City '+i)}};
+ const state={lastBlock:{rows:cfg.robe.cidadesExtrasGlobais.map((city,i)=>({city,count:i+1}))}};
+ const first=service.reconcile(state,cfg,await service.roster({fresh:true}));assert.equal(first.totalLinks,54);
+ for(const flag of ['banned','captchaCheckpoint','marketplaceDisabled','twoFactor','idVirtus','identityRequired','identitySubmitted','whatsappConfirm','accountCodePhone','accountCodeWhatsapp','accountCodeEmail']){
+  manifests[profileIds[17]].accountFlags={[flag]:true};
+  const live=await service.roster({fresh:true});assert.equal(live.length,17);assert(!live.includes(profileIds[17]));
+  const changed=service.reconcile(state,cfg,live);assert.equal(changed.effectiveLimit,4);assert(changed.cities.every(c=>c.accounts===3));
+  manifests[profileIds[17]].accountFlags={};const restored=service.reconcile(state,cfg,await service.roster({fresh:true}));assert.equal(restored.effectiveLimit,3);
+ }
+ profiles.push({nome:'new-account'});manifests['new-account']={accountFlags:{}};
+ const entered=service.reconcile(state,cfg,await service.roster({fresh:true}));assert.equal(entered.eligibleCount,19);assert.equal(entered.totalLinks,54);assert(entered.assignments['new-account'].length>=2);
+ state.lastBlock.rows[0].count=1000;const weighted=service.reconcile(state,cfg,await service.roster({fresh:true}));assert.notEqual(weighted.signature,entered.signature);assert(weighted.cities.every(c=>c.accounts===3));
+});
+test('background rebalance runs fresh without the dashboard, gates V4, and does not duplicate timers',async()=>{
  const module={exports:{}},cfg={robe:{workMode:'v4_bairros'}};let calls=0,tick,timers=0;
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'robeV5.js'),'utf8'),{__dirname,module,exports:module.exports,require:name=>{
   if(name==='./serverConfig')return {readServerConfigEffective:()=>cfg};
-  if(name==='./robe')return {syncRobeV5Assignments:async()=>{calls++}};
+  if(name==='./robe')return {syncRobeV5Assignments:async options=>{assert.equal(options.force,true);calls++}};
   return require(name);
  },Date});
  const setTimer=fn=>{timers++;tick=fn;return {unref(){}}};

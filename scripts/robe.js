@@ -2112,10 +2112,10 @@ async function pickPostingSlotForRunV2(nome) {
     v2Tuning: (robeCfg && robeCfg.v2Tuning && typeof robeCfg.v2Tuning === 'object') ? robeCfg.v2Tuning : {}
   });
   if(workMode==='v5_accounts'){
-    const v5=require('./robeV5'),accounts=await v5.roster();let selected=null,expired=false;
+    const v5=require('./robeV5');let accounts=await v5.roster({fresh:true}),selected=null,expired=false;
     const take=state=>{if(state.meta?.configSig!==expectedSig)return state;selected=v5.take(state,cfg,accounts,nome);expired=Number(state.planValidUntil||0)<=Date.now();state.queue=Object.values(state.v5.pools||{}).flatMap(p=>p.pending);return state;};
     await withRobeV2QueueLock(take);
-    if(!selected){await scheduleRobeV2Regeneration({reason:'v5_plan_required',wait:true});await withRobeV2QueueLock(take);}
+    if(!selected){await scheduleRobeV2Regeneration({reason:'v5_plan_required',wait:true});accounts=await v5.roster({fresh:true});await withRobeV2QueueLock(take);}
     if(!selected)throw Error('robe_v5_plan_unavailable');
     if(expired)scheduleRobeV2Regeneration({reason:'v5_plan_expired',wait:false}).catch(()=>{});
     return selected;
@@ -5449,10 +5449,10 @@ function robeQueueFilter(nome) {
 // --------------------------------------------------
 
 let v5SyncPromise=null,v5SyncAt=0,v5Snapshot=null;
-async function syncRobeV5Assignments(){
+async function syncRobeV5Assignments({force=false}={}){
  const cfg=serverConfig.readServerConfigEffective();if(cfg.robe?.workMode!=='v5_accounts')return null;
- if(v5SyncPromise)return v5SyncPromise;if(v5Snapshot&&Date.now()-v5SyncAt<3000)return v5Snapshot;
- v5SyncPromise=(async()=>{const v5=require('./robeV5'),accounts=await v5.roster();let state=readRobeV2QueueState();
+ if(v5SyncPromise)return v5SyncPromise;if(!force&&v5Snapshot&&Date.now()-v5SyncAt<3000)return v5Snapshot;
+ v5SyncPromise=(async()=>{const v5=require('./robeV5'),accounts=await v5.roster({fresh:force});let state=readRobeV2QueueState();
  const preview=v5.view(state,cfg,accounts);
  if(!preview.persisted)state=await withRobeV2QueueLock(s=>{v5.reconcile(s,cfg,accounts);return s});
  v5Snapshot=v5.view(state,cfg,accounts);v5SyncAt=Date.now();return v5Snapshot;

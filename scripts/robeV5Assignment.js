@@ -1,13 +1,14 @@
 'use strict';
 const crypto=require('node:crypto');
 const key=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
-function limits(n,m,requested=3){
+function limits(n,m){
  const minimumAccountsPerCity=Math.min(3,n);
- const minimum=n>0?Math.ceil(m*minimumAccountsPerCity/n):null;
- const desired=requested==='all'?m:Math.max(1,Math.floor(Number(requested)||3));
- const baseCitiesPerAccount=Math.min(m,desired),totalLinks=n&&m?Math.max(n*baseCitiesPerAccount,m*minimumAccountsPerCity):0;
+ // First cover every city; then use the fewest links that keep every account
+ // participating. Balanced floor/ceil row degrees minimize the maximum load.
+ const totalLinks=n&&m?Math.max(n,m*minimumAccountsPerCity):0;
+ const baseCitiesPerAccount=n&&m?Math.floor(totalLinks/n):0;
  const effectiveLimit=n&&m?Math.ceil(totalLinks/n):0;
- return {baseCitiesPerAccount,totalLinks,minimumAccountsPerCity,targetAccountsPerCity:3,coverageDegraded:n<3,minimumLimit:minimum,threeAccountCoverageLimit:n>=3?Math.ceil(3*m/n):null,recommendedLimit:n&&m?Math.min(m,Math.max(3,minimum)):null,requestedLimit:requested,effectiveLimit,autoRaised:!!minimum&&minimum>desired,validLimits:n?Array.from({length:m},(_,i)=>i+1).filter(k=>k>=minimum):[]};
+ return {mode:'automatic',baseCitiesPerAccount,totalLinks,minimumAccountsPerCity,targetAccountsPerCity:3,coverageDegraded:m>0&&n<3,effectiveLimit};
 }
 // Continuous proportional quotas constrained to min(3,N) through N accounts.
 function targets(weights,n,k,total=n*k){
@@ -82,34 +83,28 @@ function assign(accounts,cities,bounds,k,previous,total,base,existing){
  cities.forEach((c,j)=>{if(counts[c.id]<bounds[j].lower||counts[c.id]>bounds[j].upper)throw Error('robe_v5_quota_invariant')});
  return {assignments:result,counts};
 }
-function reconcile({accounts=[],cities=[],limit=3,previous=null}={}){
+function reconcile({accounts=[],cities=[],previous=null}={}){
  accounts=[...new Set(accounts.map(String).filter(Boolean))].sort();
  const seen=new Set();cities=cities.map(c=>({id:key(c.id||c.city),label:String(c.label||c.city||c.id),weight:Number.isFinite(Number(c.weight))?Math.max(1,Number(c.weight)):1})).filter(c=>c.id&&!seen.has(c.id)&&seen.add(c.id)).sort((a,b)=>a.id.localeCompare(b.id,'en'));
- const policy=limits(accounts.length,cities.length,limit);
- policy.coverageMinimumLimit=policy.minimumLimit;
+ const policy=limits(accounts.length,cities.length);
  policy.weightsDiffer=cities.some(c=>Math.abs(c.weight-cities[0].weight)>1e-9);
- // Three-account redundancy has priority. Extra weighted capacity is suggested,
- // not silently added when the configured limit already meets that guarantee.
- const suggested=accounts.length&&cities.length?Math.min(cities.length,Math.max(3,policy.minimumLimit)):0;
- const suggestedCoverage=cities.length?Math.min(3,accounts.length,Math.floor(accounts.length*suggested/cities.length)):0;
- policy.recommendedLimit=suggested||null;
- if(suggested&&policy.weightsDiffer&&suggestedCoverage===3&&suggested*accounts.length===3*cities.length&&suggested<cities.length)policy.recommendedLimit++;
  policy.weightCountsConstrained=accounts.length>0&&policy.weightsDiffer&&policy.totalLinks===cities.length*policy.minimumAccountsPerCity;
- const signature=crypto.createHash('sha256').update(JSON.stringify(['redundancy-monotone-load-v1',accounts,cities,limit])).digest('hex');
- if(previous?.version===1&&previous.signature===signature)return previous;
+ const signature=crypto.createHash('sha256').update(JSON.stringify(['automatic-balanced-monotone-v2',accounts,cities])).digest('hex');
+ if(previous?.version===2&&previous.signature===signature)return previous;
  const ideal=accounts.length&&cities.length?targets(cities.map(c=>c.weight),accounts.length,policy.effectiveLimit,policy.totalLinks):[];
  const bounds=ideal.map(v=>({lower:Math.floor(v),upper:Math.ceil(v)}));
  const memory=previous?.remembered||previous?.assignments||{};
  const oldCounts={};for(const id of accounts)for(const city of previous?.assignments?.[id]||[])oldCounts[city]=(oldCounts[city]||0)+1;
  const quotas=ideal.length?integerQuotas(cities,ideal,oldCounts,policy.totalLinks):[];
  const exactBounds=quotas.map(q=>({lower:q,upper:q}));
- const solution=ideal.length?assign(accounts,cities,exactBounds,policy.effectiveLimit,memory,policy.totalLinks,policy.baseCitiesPerAccount,previous?.assignments||{}):{assignments:{},counts:{}};
+ const solution=ideal.length?assign(accounts,cities,exactBounds,policy.effectiveLimit,memory,policy.totalLinks,policy.baseCitiesPerAccount,previous?.assignments||{}):{assignments:Object.fromEntries(accounts.map(id=>[id,[]])),counts:{}};
  // Preserve the order shown on the card; replacing Z never reshuffles X and Y.
  for(const id of accounts){const chosen=solution.assignments[id]||[];solution.assignments[id]=[...(memory[id]||[]).filter(c=>chosen.includes(c)),...chosen.filter(c=>!(memory[id]||[]).includes(c))]}
  const changes=accounts.flatMap(id=>{const before=memory[id]||[],after=solution.assignments[id]||[];return after.filter(c=>!before.includes(c)).map(city=>({account:id,city}))});
+ const removedLinks=Object.entries(previous?.assignments||{}).flatMap(([account,row])=>row.filter(city=>!(solution.assignments[account]||[]).includes(city)).map(city=>({account,city})));
  const remembered={...memory,...solution.assignments};
  // Bound history to accounts still present or the latest 1000 removed accounts.
  const active=new Set(accounts),removed=Object.keys(remembered).filter(a=>!active.has(a));for(const a of removed.slice(0,Math.max(0,removed.length-1000)))delete remembered[a];
- return {version:1,signature,...policy,eligibleCount:accounts.length,cityCount:cities.length,feasible:!!accounts.length&&!!cities.length,cities:cities.map((c,i)=>({...c,ideal:ideal[i]??0,lower:bounds[i]?.lower??0,upper:bounds[i]?.upper??0,target:quotas[i]??0,accounts:solution.counts[c.id]||0})),assignments:solution.assignments,remembered,changes,revision:(previous?.revision||0)+1};
+ return {version:2,signature,...policy,eligibleCount:accounts.length,cityCount:cities.length,feasible:!!accounts.length&&!!cities.length,cities:cities.map((c,i)=>({...c,ideal:ideal[i]??0,lower:bounds[i]?.lower??0,upper:bounds[i]?.upper??0,target:quotas[i]??0,accounts:solution.counts[c.id]||0})),assignments:solution.assignments,remembered,changes,removedLinks,revision:(previous?.revision||0)+1};
 }
 module.exports={key,limits,targets,reconcile};

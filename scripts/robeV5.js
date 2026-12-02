@@ -10,15 +10,15 @@ function startRebalancer({setTimer=setInterval}={}){
  rebalanceTimer=setTimer(async()=>{
   if(running)return;running=true;
   try{
-   if(require('./serverConfig').readServerConfigEffective().robe?.workMode==='v5_accounts')await require('./robe').syncRobeV5Assignments();
+   if(require('./serverConfig').readServerConfigEffective().robe?.workMode==='v5_accounts')await require('./robe').syncRobeV5Assignments({force:true});
    lastError=null;
   }catch(error){if(lastError!==error.message){lastError=error.message;require('./logger').warn('[ROBE][v5] rebalance_failed',{error:lastError});}}
   finally{running=false}
  },5000);
  rebalanceTimer.unref?.();return rebalanceTimer;
 }
-async function roster(){
- if(rosterCache&&Date.now()-rosterAt<3000)return rosterCache;
+async function roster({fresh=false}={}){
+ if(!fresh&&rosterCache&&Date.now()-rosterAt<3000)return rosterCache;
  const store=require('./fileStore'),desired=store.readJsonSafe(store.desiredPath,{perfis:{}});
  const profiles=store.loadPerfisJson(),known=readState().v5?.plan?.assignments||{};
  const rows=await Promise.all(profiles.map(async p=>{
@@ -37,12 +37,12 @@ function cityPlan(state,cfg){
 }
 function reconcile(state,cfg,accounts){
  const old=state.v5?.plan;
- const plan=planner.reconcile({accounts,cities:cityPlan(state,cfg),limit:cfg.robe?.v5CitiesPerAccount??3,previous:old});
+ const plan=planner.reconcile({accounts,cities:cityPlan(state,cfg),previous:old});
  if(plan!==old){
   state.v5={...state.v5,plan,changedAt:Date.now()};
-  if(plan.changes.length||old?.effectiveLimit!==plan.effectiveLimit){
+  if(plan.changes.length||plan.removedLinks.length||old?.effectiveLimit!==plan.effectiveLimit){
    const history=state.v5.history||[];
-   state.v5.history=[...history,{at:Date.now(),revision:plan.revision,desired:plan.requestedLimit,effective:plan.effectiveLimit,eligible:plan.eligibleCount,changes:plan.changes}].slice(-32);
+   state.v5.history=[...history,{at:Date.now(),revision:plan.revision,mode:plan.mode,minimum:plan.baseCitiesPerAccount,maximum:plan.effectiveLimit,eligible:plan.eligibleCount,changes:plan.changes,removedLinks:plan.removedLinks}].slice(-32);
   }
  }
  return plan;
@@ -78,7 +78,7 @@ function take(state,cfg,accounts,nome){
  return {...slot,v5AssignmentRevision:plan.revision};
 }
 function view(state,cfg,accounts){
- const plan=planner.reconcile({accounts,cities:cityPlan(state,cfg),limit:cfg.robe?.v5CitiesPerAccount??3,previous:state.v5?.plan});
+ const plan=planner.reconcile({accounts,cities:cityPlan(state,cfg),previous:state.v5?.plan});
  const labels=Object.fromEntries(plan.cities.map(c=>[c.id,c.label]));
  return {...plan,assignments:Object.fromEntries(Object.entries(plan.assignments).map(([id,cities])=>[id,cities.map(c=>labels[c])])),persisted:plan.signature===state.v5?.plan?.signature,hasV4Plan:!!state.v5?.blockAt};
 }

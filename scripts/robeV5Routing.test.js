@@ -10,7 +10,7 @@ function fixture(mode='v5_accounts'){
  let tail=Promise.resolve(),regens=0;
  const pick=vm.runInNewContext(source.slice(begin,end)+'\npickPostingSlotForRunV2',{
   serverConfig:{readServerConfigEffective:()=>cfg},getRobeQueueCountryId:()=> 'br',normalizeCityList:x=>x,cityNormKey:x=>x.toLowerCase(),
-  require:name=>{assert.equal(name,'./robeV5');return {...v5,roster:async()=>['x','y','z']}},
+  require:name=>{assert.equal(name,'./robeV5');return {...v5,roster:async options=>{assert.equal(options.fresh,true);return ['x','y','z']}}},
   withRobeV2QueueLock:fn=>{const next=tail.then(()=>fn(state));tail=next.catch(()=>{});return next},
   scheduleRobeV2Regeneration:async()=>{regens++},robeQueueItemToSlot:x=>x,clearRobeV2LastBlockState:()=>{},Date,
  });
@@ -26,10 +26,9 @@ test('actual V4 picker keeps its global FIFO unchanged',async()=>{
  const {state,pick}=fixture('v4_bairros');
  assert.equal((await pick('x')).city,'A');assert.equal((await pick('y')).city,'B');assert.equal(state.consumedTotal,2);assert.equal(state.v5,undefined);
 });
-test('settings normalize and validate V5, all, invalid values, without altering the default mode',()=>{
+test('V5 settings have no city limit; legacy values are ignored without altering the default mode',()=>{
  const config=require('./serverConfig');
- for(const limit of [1,2,3,4,5,'all']){const r=config.validateServerConfigPayload({robe:{workMode:'v5_accounts',v5CitiesPerAccount:limit}});assert.equal(r.ok,true);assert.equal(r.normalized.robe.workMode,'v5_accounts');assert.equal(r.normalized.robe.v5CitiesPerAccount,limit);}
- for(const bad of [0,-1,1.5,'oops',Infinity])assert.equal(config.validateServerConfigPayload({robe:{v5CitiesPerAccount:bad}}).ok,false);
+ for(const legacy of [1,3,'all',0,'obsolete']){const r=config.validateServerConfigPayload({robe:{workMode:'v5_accounts',v5CitiesPerAccount:legacy}});assert.equal(r.ok,true);assert.equal(r.normalized.robe.workMode,'v5_accounts');assert(!Object.hasOwn(r.normalized.robe,'v5CitiesPerAccount'));}
  assert.equal(config.buildNormalizedConfig({robe:{workMode:'v4_bairros'}}).robe.workMode,'v4_bairros');
  assert.equal(config.buildNormalizedConfig({}).robe.workMode,'v3_pmg');
 });

@@ -174,8 +174,8 @@ function classifyTerminalDelete(flags, opts = {}) {
     return { delete: true, category: 'banned', detail: String(f.bannedReason || 'banned').slice(0, 120) };
   }
 
-  if(f.whatsappConfirm===true||f.accountCodePhone===true||f.accountCodeWhatsapp===true){
-    return {delete:kinds.account_code,category:kinds.account_code?'account_code':'account_code_skipped',detail:kinds.account_code?'phone_or_whatsapp':'kind_disabled'};
+  if(f.whatsappConfirm===true||f.accountCodePhone===true||f.accountCodeWhatsapp===true||f.accountCodeEmail===true){
+    return {delete:kinds.account_code,category:kinds.account_code?'account_code':'account_code_skipped',detail:kinds.account_code?'phone_whatsapp_or_email':'kind_disabled'};
   }
   // 2) 2FA
   if (f.twoFactor === true) {

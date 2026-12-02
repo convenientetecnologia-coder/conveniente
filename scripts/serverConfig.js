@@ -195,7 +195,6 @@ const DEFAULTS = Object.freeze({
     cooldownMinMinutes: 60,
     cooldownMaxMinutes: 120,
     workMode: "v3_pmg",
-    v5CitiesPerAccount: 3,
     v4NeighborhoodDirectedPercent: 90,
     v4ExactNeighborhoodPercent: 90,
     v2Tuning: {
@@ -737,7 +736,6 @@ function buildNormalizedConfig(raw, { totalMemMB = getTotalMemMB(), source = "de
       cooldownMinMinutes,
       cooldownMaxMinutes,
       workMode,
-      v5CitiesPerAccount: robe.v5CitiesPerAccount === "all" ? "all" : Math.max(1, Math.floor(toNum(robe.v5CitiesPerAccount, 3))),
       v4NeighborhoodDirectedPercent,
       v4ExactNeighborhoodPercent,
       v2Tuning: {
@@ -969,7 +967,6 @@ function validateServerConfigPayload(payload) {
         errors.push("robe.workMode_invalido");
       }
     }
-    if (robe.v5CitiesPerAccount !== undefined && robe.v5CitiesPerAccount !== "all" && (!Number.isSafeInteger(Number(robe.v5CitiesPerAccount)) || Number(robe.v5CitiesPerAccount) < 1)) errors.push("robe.v5CitiesPerAccount_invalido");
     if (robe.v4NeighborhoodDirectedPercent !== undefined) {
       const n = Number(robe.v4NeighborhoodDirectedPercent);
       if (!Number.isFinite(n) || n < 0 || n > 100) {
@@ -1288,7 +1285,6 @@ function writeServerConfigAtomic({ payload, updatedBy = "unknown" } = {}) {
       cooldownMinMinutes: v.normalized.robe.cooldownMinMinutes,
       cooldownMaxMinutes: v.normalized.robe.cooldownMaxMinutes,
       workMode: v.normalized.robe.workMode,
-      v5CitiesPerAccount: v.normalized.robe.v5CitiesPerAccount,
       v4NeighborhoodDirectedPercent: v.normalized.robe.v4NeighborhoodDirectedPercent,
       v4ExactNeighborhoodPercent: v.normalized.robe.v4ExactNeighborhoodPercent,
       v2Tuning: v.normalized.robe.v2Tuning,
