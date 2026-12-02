@@ -1,0 +1,47 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('fs'),vm=require('vm'),path=require('path');
+const v5=require('./robeV5');
+function fixture(){const cfg={robe:{cidadesExtrasGlobais:['A','B','C'],v5CitiesPerAccount:2}},state={lastBlock:{rows:[{city:'A',count:5},{city:'B',count:3},{city:'C',count:2}]}};
+ const queue=['A','B','C'].flatMap(city=>['P','M','G'].map(size=>({city,size,scope:'directed',neighborhoodId:city+'-'+size,locationPool:[city+' bairro '+size]})));
+ v5.installBlock(state,{queue,planGeneratedAt:1});return{cfg,state,queue,accounts:['x','y','z']};}
+test('selected slots stay inside assigned cities and preserve complete V4 neighborhood/PMG payloads',()=>{
+ const {cfg,state,queue,accounts}=fixture();
+ for(let n=0;n<450;n++){const account=accounts[n%3],slot=v5.take(state,cfg,accounts,account);assert(state.v5.plan.assignments[account].includes(slot.city.toLowerCase()));const {v5AssignmentRevision,...payload}=slot;assert.deepEqual(payload,queue.find(s=>s.city===slot.city&&s.size===slot.size));}
+ for(const pool of Object.values(state.v5.pools)){assert(pool.pending.length<=pool.template.length);assert(pool.cycles>0);}
+});
+test('serialization/restart and pool refill never reassign cities or grow queues without bound',()=>{
+ const {cfg,state,queue,accounts}=fixture();v5.take(state,cfg,accounts,'x');const plan=JSON.stringify(state.v5.plan.assignments);
+ const restart=JSON.parse(JSON.stringify(state));for(let n=0;n<1000;n++)v5.take(restart,cfg,accounts,'x');
+ assert.equal(JSON.stringify(restart.v5.plan.assignments),plan);
+ assert(Object.values(restart.v5.pools).reduce((n,p)=>n+p.pending.length,0)<=queue.length);
+ v5.installBlock(restart,{queue,planGeneratedAt:2});assert.equal(JSON.stringify(restart.v5.plan.assignments),plan);
+ assert.throws(()=>v5.take(restart,cfg,accounts,'not-eligible'),/account_not_eligible/);
+});
+test('independent city cycle cannot strand an account when other cities still have unused slots',()=>{
+ const {cfg,state}=fixture(),accounts=['x','y','z','a','b','c','d','e','f'];cfg.robe.v5CitiesPerAccount=1;
+ state.lastBlock.rows.forEach(row=>row.count=1);
+ for(let n=0;n<100;n++)assert(v5.take(state,cfg,accounts,'x'));
+ assert.equal(state.v5.plan.assignments.x.length,1);
+});
+test('roster ignores proxy/offline/working state; excludes terminal, login and pending registration',async()=>{
+ const profiles=['healthy-offline','healthy-working','ban','pending','login','missing'].map(nome=>({nome}));
+ const module={exports:{}};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'robeV5.js'),'utf8'),{__dirname,module,exports:module.exports,require:name=>{
+  if(name==='./fileStore')return {desiredPath:'fixture',readJsonSafe:()=>({perfis:{pending:{provisioningPending:true}}}),loadPerfisJson:()=>profiles};
+  if(name==='./manifestStore')return {read:async name=>name==='missing'?null:{accountFlags:name==='ban'?{banned:true}:name==='login'?{loginRequired:true}:{}}};
+  if(name==='./terminalAccountPolicy')return {reason:f=>f.banned?'ban':null};
+  return require(name);
+ },Date});
+ assert.deepEqual(Array.from(await module.exports.roster()),['healthy-offline','healthy-working']);
+});
+test('background rebalance runs without the dashboard, gates V4, and does not duplicate timers',async()=>{
+ const module={exports:{}},cfg={robe:{workMode:'v4_bairros'}};let calls=0,tick,timers=0;
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'robeV5.js'),'utf8'),{__dirname,module,exports:module.exports,require:name=>{
+  if(name==='./serverConfig')return {readServerConfigEffective:()=>cfg};
+  if(name==='./robe')return {syncRobeV5Assignments:async()=>{calls++}};
+  return require(name);
+ },Date});
+ const setTimer=fn=>{timers++;tick=fn;return {unref(){}}};
+ module.exports.startRebalancer({setTimer});module.exports.startRebalancer({setTimer});assert.equal(timers,1);
+ await tick();assert.equal(calls,0);cfg.robe.workMode='v5_accounts';await tick();assert.equal(calls,1);
+});

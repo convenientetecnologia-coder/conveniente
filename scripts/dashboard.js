@@ -3806,7 +3806,7 @@ async function execSetServerLocations(cmd) {
 
   const startedAt = Date.now();
   const workMode = String(wr.saved && wr.saved.robe && wr.saved.robe.workMode || '').trim().toLowerCase();
-  const planApplies = workMode === 'v2_auto' || workMode === 'v3_pmg' || workMode === 'v4_bairros';
+  const planApplies = workMode === 'v2_auto' || workMode === 'v3_pmg' || workMode === 'v4_bairros' || workMode === 'v5_accounts';
   let plan = { ok: true, planApplies: false, planRebuilt: false, queueTotal: null, planValidUntil: null };
   if (planApplies) {
     plan = await __rebuildPostingPlanFromCt(savedCities, startedAt);

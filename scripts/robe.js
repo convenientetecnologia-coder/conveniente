@@ -1704,7 +1704,7 @@ async function generateRobeV2QueueBlock({ reason = 'scheduled' } = {}) {
   const countryId = getRobeQueueCountryId(cfg);
   const workMode = String(robeCfg.workMode || 'v1').trim().toLowerCase();
   const isV3 = workMode === 'v3_pmg';
-  const isV4 = workMode === 'v4_bairros';
+  const isV4 = workMode === 'v4_bairros' || workMode === 'v5_accounts';
   const v4NeighborhoodDirectedPercent = Math.max(
     0,
     Math.min(100, Math.floor(Number(robeCfg.v4NeighborhoodDirectedPercent != null ? robeCfg.v4NeighborhoodDirectedPercent : 90) || 90))
@@ -1723,6 +1723,7 @@ async function generateRobeV2QueueBlock({ reason = 'scheduled' } = {}) {
   const cities = normalizeCityList(cfg && cfg.robe && cfg.robe.cidadesExtrasGlobais);
   if (!cities.length) return { ok: false, error: 'robe_v2_no_global_cities' };
   const plan = calcRobeV2PlanTargetN(cfg);
+  if(workMode==='v5_accounts'){plan.totalProfiles=(await require('./robeV5').roster()).length;plan.targetN=Math.max(1,Math.ceil(1440/plan.avgCooldownMin*plan.totalProfiles));}
   const stats = await fetchRobeV2CityStatsFromCT(cities, {
     windowDays: tuning.statsWindowDays || 3,
     country: countryId,
@@ -1943,7 +1944,7 @@ async function generateRobeV2QueueBlock({ reason = 'scheduled' } = {}) {
       country: countryId,
       statsCountry: stats.country || countryId,
       citiesCount: cities.length,
-      queueMode: isV4 ? 'v4_bairros' : (isV3 ? 'v3_pmg' : 'v2_auto'),
+      queueMode: workMode === 'v5_accounts' ? 'v5_accounts' : (isV4 ? 'v4_bairros' : (isV3 ? 'v3_pmg' : 'v2_auto')),
       configSig: JSON.stringify({
         country: countryId,
         workMode: String(robeCfg.workMode || 'v1'),
@@ -2030,7 +2031,7 @@ async function scheduleRobeV2Regeneration({ reason = 'low_queue', wait = false }
           }
           const oldLen = Array.isArray(state.queue) ? state.queue.length : 0;
           const consumedTotal = Math.max(0, Number(state.consumedTotal || 0) || 0);
-          state.queue = (Array.isArray(state.queue) ? state.queue : []).concat(block.queue);
+          if(block.meta.queueMode==='v5_accounts'){require('./robeV5').installBlock(state,block);state.queue=Object.values(state.v5.pools).flatMap(p=>p.pending);}else state.queue = (Array.isArray(state.queue) ? state.queue : []).concat(block.queue);
           state.prefetchThreshold = Number(block.prefetchThreshold || state.prefetchThreshold || 20) || 20;
           state.planGeneratedAt = Number(block.planGeneratedAt || Date.now()) || Date.now();
           state.planValidUntil = Number(block.planValidUntil || (Date.now() + ROBE_V2_REGEN_COOLDOWN_MS)) || (Date.now() + ROBE_V2_REGEN_COOLDOWN_MS);
@@ -2051,7 +2052,7 @@ async function scheduleRobeV2Regeneration({ reason = 'low_queue', wait = false }
             rows: Array.isArray(block.meta && block.meta.rows) ? block.meta.rows : null
           };
           state.lastBlockQueueLen = Array.isArray(block.queue) ? block.queue.length : 0;
-          state.lastBlockStartAtConsumedTotal = consumedTotal + oldLen; // quando o primeiro item do novo bloco será consumido
+          state.lastBlockStartAtConsumedTotal = block.meta.queueMode==='v5_accounts' ? consumedTotal : consumedTotal + oldLen;
           return state;
         });
         return { ok: true };
@@ -2082,7 +2083,7 @@ async function scheduleRobeV2Regeneration({ reason = 'low_queue', wait = false }
   return { ok: true, queued: true };
 }
 
-async function pickPostingSlotForRunV2() {
+async function pickPostingSlotForRunV2(nome) {
   const cfg = serverConfig.readServerConfigEffective();
   const robeCfg = (cfg && cfg.robe) ? cfg.robe : {};
   const countryId = getRobeQueueCountryId(cfg);
@@ -2096,7 +2097,7 @@ async function pickPostingSlotForRunV2() {
     0,
     Math.min(100, Math.floor(Number(robeCfg.v4ExactNeighborhoodPercent != null ? robeCfg.v4ExactNeighborhoodPercent : 90) || 90))
   );
-  const v4ConfigSigExtra = workMode === 'v4_bairros'
+  const v4ConfigSigExtra = (workMode === 'v4_bairros' || workMode === 'v5_accounts')
     ? { v4NeighborhoodDirectedPercent, v4ExactNeighborhoodPercent }
     : {};
   const expectedSig = JSON.stringify({
@@ -2110,6 +2111,15 @@ async function pickPostingSlotForRunV2() {
     // senão cada consumo detecta "configMismatch", zera a fila e força regeneração.
     v2Tuning: (robeCfg && robeCfg.v2Tuning && typeof robeCfg.v2Tuning === 'object') ? robeCfg.v2Tuning : {}
   });
+  if(workMode==='v5_accounts'){
+    const v5=require('./robeV5'),accounts=await v5.roster();let selected=null,expired=false;
+    const take=state=>{if(state.meta?.configSig!==expectedSig)return state;selected=v5.take(state,cfg,accounts,nome);expired=Number(state.planValidUntil||0)<=Date.now();state.queue=Object.values(state.v5.pools||{}).flatMap(p=>p.pending);return state;};
+    await withRobeV2QueueLock(take);
+    if(!selected){await scheduleRobeV2Regeneration({reason:'v5_plan_required',wait:true});await withRobeV2QueueLock(take);}
+    if(!selected)throw Error('robe_v5_plan_unavailable');
+    if(expired)scheduleRobeV2Regeneration({reason:'v5_plan_expired',wait:false}).catch(()=>{});
+    return selected;
+  }
   let chosen = { city: '', size: null, scope: null, neighborhoodId: null, neighborhoodName: null, locationPool: null };
   let queueAfter = 0;
   let threshold = 20;
@@ -2162,8 +2172,8 @@ async function pickPostingSlotForRunV2() {
   return chosen;
 }
 
-async function pickPostingCityForRunV2() {
-  const slot = await pickPostingSlotForRunV2();
+async function pickPostingCityForRunV2(nome) {
+  const slot = await pickPostingSlotForRunV2(nome);
   const city = slot && slot.city ? String(slot.city).trim() : '';
   if (!city) return '';
   try {
@@ -2180,7 +2190,7 @@ async function robeV2WarmupNow({ reason = 'manual', force = false } = {}) {
     try {
       const cfg = serverConfig.readServerConfigEffective();
       const wm = String(cfg && cfg.robe && cfg.robe.workMode || '').trim().toLowerCase();
-      if ((wm === 'v3_pmg' || wm === 'v4_bairros') && fotos && typeof fotos.ensurePmgDirs === 'function') {
+      if ((wm === 'v3_pmg' || wm === 'v4_bairros' || wm === 'v5_accounts') && fotos && typeof fotos.ensurePmgDirs === 'function') {
         const ensured = fotos.ensurePmgDirs();
         try {
           logger.info('[ROBE][v3-v4] ensurePmgDirs no warmup', {
@@ -2963,8 +2973,8 @@ async function pickPostingCityForRun(nome) {
     const cfg = serverConfig.readServerConfigEffective();
     workMode = String(cfg && cfg.robe && cfg.robe.workMode || 'v1').trim().toLowerCase();
   } catch {}
-  if (workMode === 'v2_auto' || workMode === 'v3_pmg' || workMode === 'v4_bairros') {
-    const city = await pickPostingCityForRunV2();
+  if (workMode === 'v2_auto' || workMode === 'v3_pmg' || (workMode === 'v4_bairros' || workMode === 'v5_accounts')) {
+    const city = await pickPostingCityForRunV2(nome);
     if (!city) {
       throw new Error(
         workMode === 'v4_bairros'
@@ -4524,9 +4534,9 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       robeWorkModeEarly = String(cfgEarly && cfgEarly.robe && cfgEarly.robe.workMode || 'v1').trim().toLowerCase();
     } catch {}
     let postingSize = null;
-    if (robeWorkModeEarly === 'v3_pmg' || robeWorkModeEarly === 'v4_bairros') {
+    if (robeWorkModeEarly === 'v3_pmg' || robeWorkModeEarly === 'v4_bairros' || robeWorkModeEarly === 'v5_accounts') {
       try {
-        const slot = await pickPostingSlotForRunV2();
+        const slot = await pickPostingSlotForRunV2(nome);
         cidadePerfil = slot && slot.city ? String(slot.city) : null;
         postingSize = slot && slot.size ? String(slot.size).toUpperCase() : null;
         postingLocationScope = slot && slot.scope ? {
@@ -4961,7 +4971,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     } catch {}
     let cityPickErr = null;
     // V3/V4 já consumiram o slot no início (antes da foto) — não puxar de novo da fila.
-    if ((robeWorkMode !== 'v3_pmg' && robeWorkMode !== 'v4_bairros') || !cidadePerfil) {
+    if ((robeWorkMode !== 'v3_pmg' && robeWorkMode !== 'v4_bairros' && robeWorkMode !== 'v5_accounts') || !cidadePerfil) {
       try {
         cidadePerfil = await pickPostingCityForRun(nome);
       } catch (e) {
@@ -4973,7 +4983,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         });
       }
     }
-    if (!cidadePerfil && (robeWorkMode === 'v2_auto' || robeWorkMode === 'v3_pmg' || robeWorkMode === 'v4_bairros')) {
+    if (!cidadePerfil && (robeWorkMode === 'v2_auto' || robeWorkMode === 'v3_pmg' || robeWorkMode === 'v4_bairros' || robeWorkMode === 'v5_accounts')) {
       throw new Error(
         `${
           robeWorkMode === 'v4_bairros'
@@ -5438,7 +5448,18 @@ function robeQueueFilter(nome) {
 
 // --------------------------------------------------
 
+let v5SyncPromise=null,v5SyncAt=0,v5Snapshot=null;
+async function syncRobeV5Assignments(){
+ const cfg=serverConfig.readServerConfigEffective();if(cfg.robe?.workMode!=='v5_accounts')return null;
+ if(v5SyncPromise)return v5SyncPromise;if(v5Snapshot&&Date.now()-v5SyncAt<3000)return v5Snapshot;
+ v5SyncPromise=(async()=>{const v5=require('./robeV5'),accounts=await v5.roster();let state=readRobeV2QueueState();
+ const preview=v5.view(state,cfg,accounts);
+ if(!preview.persisted)state=await withRobeV2QueueLock(s=>{v5.reconcile(s,cfg,accounts);return s});
+ v5Snapshot=v5.view(state,cfg,accounts);v5SyncAt=Date.now();return v5Snapshot;
+ })();try{return await v5SyncPromise}finally{v5SyncPromise=null}
+}
 module.exports = {
+  syncRobeV5Assignments,
   startRobe,
   robeQueueFilter,
   robeV2WarmupNow,

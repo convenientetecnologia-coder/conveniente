@@ -263,6 +263,11 @@ module.exports = (app, workerClient, fileStore) => {
     }
   });
 
+  require('./robeV5').startRebalancer();
+  app.get('/api/robe/v5',async(req,res)=>{try{
+    const cfg=serverConfig.readServerConfigEffective(),v5=require('./robeV5'),accounts=await v5.roster();
+    const state=v5.readState();res.json({ok:true,plan:v5.view(state,cfg,accounts)});
+  }catch(error){res.status(503).json({ok:false,error:error.message})}});
   app.get('/api/server-config', (req, res) => {
     try {
       const totalMemMB = serverConfig.getTotalMemMB();
@@ -665,9 +670,9 @@ module.exports = (app, workerClient, fileStore) => {
       const tryWarmupV2 = async () => {
         try {
           if (!workerClient || typeof workerClient.sendWorkerCommand !== 'function') return null;
-          if (!effective || !effective.robe || !['v2_auto', 'v3_pmg', 'v4_bairros'].includes(String(effective.robe.workMode || ''))) return null;
+          if (!effective || !effective.robe || !['v2_auto', 'v3_pmg', 'v4_bairros', 'v5_accounts'].includes(String(effective.robe.workMode || ''))) return null;
           // V3/V4: cria pastas p/m/g imediatamente ao salvar (mesmo sem worker).
-          if (String(effective.robe.workMode) === 'v3_pmg' || String(effective.robe.workMode) === 'v4_bairros') {
+          if (String(effective.robe.workMode) === 'v3_pmg' || String(effective.robe.workMode) === 'v4_bairros' || String(effective.robe.workMode) === 'v5_accounts') {
             try {
               const fotosMod = require('./fotos.js');
               if (fotosMod && typeof fotosMod.ensurePmgDirs === 'function') {

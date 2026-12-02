@@ -910,7 +910,12 @@ function montarPayloadCompleto(rawStatus, erroMsg, warning) {
   const gateB = __readGateBStateSafe();
   // chats_respondidos de cada conta não entra na pintura. A tela não lê isso.
   const virtusMetrics = (__virtusMetricsCache && __virtusMetricsCache.value) || null;
+  let robeV5=null;
+  if(serverConfigEffective.robe?.workMode==='v5_accounts'){
+    try{robeV5=await require('./robe').syncRobeV5Assignments();for(const p of perfisFinalINST){p.robeV5Cities=robeV5.assignments[p.nome]||[];p.robeV5Limit={desired:robeV5.requestedLimit,effective:robeV5.effectiveLimit,autoRaised:robeV5.autoRaised};}}catch(error){robeV5={error:error.message};}
+  }
   res.json({
+    robeV5,
     perfis: perfisFinalINST,
     robes: overlayINST && overlayINST.robes ? overlayINST.robes : {},
     robeQueue: overlayINST && overlayINST.robeQueue ? overlayINST.robeQueue : [],

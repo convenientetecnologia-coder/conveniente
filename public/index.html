@@ -1491,6 +1491,7 @@
           <div class="form-row">
             <label>Robe — tipo de trabalho</label>
             <select id="srvRobeWorkMode">
+              <option value="v5_accounts">Robe V5 (cidades por conta + bairros + P/M/G)</option>
               <option value="v4_bairros">Robe V4 bairros (cidade + bairro + fotos P/M/G)</option>
               <option value="v3_pmg">Robe V3 PMG (cidades + fotos P/M/G)</option>
               <option value="v2_auto">Robe V2 automatizado</option>
@@ -1498,13 +1499,19 @@
             </select>
             <div class="muted" style="margin-top:6px;">Robe V1 usa cidade da conta + extras. Robe V2 usa cidades globais (Habitantes × Insight). Robe V3 = V2 + fotos em Desktop/fotos/p|m|g. Robe V4 mantém PMG e, quando a cidade tiver bairros mapeados, direciona por bairro com fallback por cidade inteira. Se a pasta do tamanho estiver vazia, usa a raiz e depois as outras pastas — só aborta sem nenhuma foto.</div>
           </div>
+          <div class="form-row" id="srvV5Fields" hidden>
+            <label>Robe V5 — Cidades por conta</label>
+            <select id="srvV5CitiesPerAccount"></select>
+            <div id="srvV5Summary" class="muted" style="margin-top:6px" role="status"></div>
+            <div class="muted" style="margin-top:6px">Prioridade: pelo menos 3 contas por cidade. Aumenta temporariamente as cidades por conta quando necessário e volta ao limite desejado assim que houver capacidade. Com menos de 3 contas aptas no servidor, usa todas e avisa a cobertura reduzida. Distribui os vínculos extras pelos pesos do V4, preservando os existentes. Contas apenas offline ou aguardando proxy continuam no cálculo.</div>
+          </div>
           <div class="form-row">
-            <label>Robe V4 — % dirigido por bairro</label>
+            <label>Robe V4/V5 — % dirigido por bairro</label>
             <input type="number" id="srvRobeV4DirectedPercent" min="0" max="100" step="1" />
             <div class="muted" style="margin-top:6px;">Padrão de fábrica: 90. Ex.: 100 = sem bloco universal; 80 = 80% dirigido por bairro e 20% para o restante da cidade, quando houver sobra fora dos bairros cobertos.</div>
           </div>
           <div class="form-row">
-            <label>Robe V4 — % do bloco dirigido para bairros exatos</label>
+            <label>Robe V4/V5 — % do bloco dirigido para bairros exatos</label>
             <input type="number" id="srvRobeV4ExactPercent" min="0" max="100" step="1" />
             <div class="muted" style="margin-top:6px;">Padrão de fábrica: 90. Usado só dentro do bloco dirigido. Ex.: 90 = 90% vai para bairros com localização própria e 10% vira fallback da cidade para bairros selecionados sem localização.</div>
           </div>
@@ -1690,6 +1697,37 @@
       let configHydrated = false;
       let globalCitiesAll = [];
       let globalCitiesSelected = [];
+      let v5Desired=3,v5Eligible=null,v5Weights=[];
+      const v5LimitEl=box.querySelector('#srvV5CitiesPerAccount'),v5Fields=box.querySelector('#srvV5Fields'),v5Summary=box.querySelector('#srvV5Summary');
+      function updateV5Options(){
+        v5Fields.hidden=workModeEl.value!=='v5_accounts';
+        v5Fields.style.display=v5Fields.hidden?'none':'';
+        const m=globalCitiesSelected.length,n=v5Eligible;
+        const weights=globalCitiesSelected.map(name=>v5Weights.find(c=>cityKey(c.label)===cityKey(name))?.weight||1),differ=weights.some(w=>Math.abs(w-weights[0])>1e-9);
+        const min=n>0?Math.ceil(m*Math.min(3,n)/n):null;
+        let recommended=n&&m?Math.min(m,Math.max(3,min)):0;
+        if(n>=3&&m&&differ&&recommended*n===3*m&&recommended<m)recommended++;
+        const desired=v5Desired==='all'?m:Number(v5Desired),effective=n&&m?Math.min(m,Math.max(desired,min)):0;
+        const totalLinks=n&&m?Math.max(n*Math.min(m,desired),m*Math.min(3,n)):0;
+        const coverage=n&&m?Math.min(3,n):0,selectMinimum=min;
+        v5LimitEl.replaceChildren();
+        const option=(value,text)=>{const o=document.createElement('option');o.value=String(value);o.textContent=text;v5LimitEl.append(o)};
+        if(n===null){option('pending','Consultando contas aptas…');v5LimitEl.disabled=true;v5Summary.textContent='Aguardando a contagem de contas aptas.';return}
+        if(!n||!m){option('pending',!n?'Nenhuma conta apta':'Selecione as cidades');v5LimitEl.disabled=true;v5Summary.textContent='É preciso ter cidades e pelo menos uma conta apta para distribuir.';return}
+        v5LimitEl.disabled=false;
+        if(min>desired)option('auto','Automático: '+effective+' (desejado: '+desired+')');
+        else if(effective<selectMinimum)option('current','Atual: '+effective+' (cobertura reduzida)');
+        const choices=new Set([1,2,3,4,5,effective,Number(v5Desired)]);
+        [...choices].filter(x=>Number.isInteger(x)&&x>=selectMinimum&&x<=m).sort((a,b)=>a-b).forEach(x=>option(x,x+' cidade'+(x===1?'':'s')));
+        option('all','Todas as '+m+' cidades');
+        v5LimitEl.value=min>desired?'auto':effective<selectMinimum?'current':String(v5Desired==='all'?'all':effective);
+        v5Summary.textContent=n+' contas aptas · '+m+' cidades · '+totalLinks+' vínculos conta–cidade. Sugestão: '+recommended+' cidades por conta. Limite desejado: '+(v5Desired==='all'?'todas':desired)+'; máximo efetivo: '+effective+'. Mínimo: '+coverage+' contas por cidade.'+(min>desired?' Aumento temporário apenas nas contas necessárias para garantir a cobertura prioritária.':'')+(coverage<3?' Não há 3 contas aptas no servidor; todas são usadas para manter cobertura.':'')+(differ&&totalLinks===m*coverage?' Não há vínculos extras para diferenciar a quantidade de contas pelos pesos; a frequência de postagem continua ponderada.':'');
+      }
+      v5LimitEl.addEventListener('change',()=>{if(['pending','auto','current'].includes(v5LimitEl.value))return;v5Desired=v5LimitEl.value==='all'?'all':Number(v5LimitEl.value);updateV5Options()});
+      workModeEl.addEventListener('change',updateV5Options);
+      globalCitiesWrapEl.addEventListener('change',()=>setTimeout(updateV5Options,0));
+      const refreshV5=()=>fetchJsonTimeout('/api/robe/v5',15000).then(r=>{if(r?.ok&&Number.isInteger(r.plan?.eligibleCount)){v5Eligible=r.plan.eligibleCount;v5Weights=r.plan.cities||[];updateV5Options()}}).catch(()=>{v5Summary.textContent='Não foi possível consultar as contas aptas. Tente abrir a configuração novamente.'});
+      refreshV5();const v5RefreshTimer=setInterval(()=>{if(!box.isConnected){clearInterval(v5RefreshTimer);return}if(workModeEl.value==='v5_accounts')refreshV5()},10000);
       let itemTitlesPacksAll = [];
       function setConfigHydrated(ok) {
         configHydrated = !!ok;
@@ -1784,6 +1822,7 @@
         globalCitiesSelected = uniqueCities(prevKept.concat(checkedNow));
       }
       function renderGlobalCities() {
+        updateV5Options();
         if (!globalCitiesWrapEl) return;
         const selectedSet = new Set(
           uniqueCities(globalCitiesSelected).map(v => v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR'))
@@ -1929,8 +1968,9 @@
           if(selfieInput&&!box.querySelector('#srvTcKindAccountCode')){const label=document.createElement('label');label.className='muted';label.style.cssText='display:flex;align-items:center;gap:8px';label.innerHTML='<input type="checkbox" id="srvTcKindAccountCode" /> Excluir codigo Zap/Tel/Email';selfieInput.closest('label').after(label);}
           setKind('#srvTcKindAccountCode', { key: 'account_code', fallback: false });
         }
+        v5Desired=robe.v5CitiesPerAccount??3;
         const wm = String(robe.workMode || 'v3_pmg');
-        workModeEl.value = (wm === 'v4_bairros' || wm === 'v3_pmg' || wm === 'v2_auto') ? wm : 'v1';
+        workModeEl.value = (wm === 'v5_accounts' || wm === 'v4_bairros' || wm === 'v3_pmg' || wm === 'v2_auto') ? wm : 'v1';
         if (v4DirectedPercentEl) {
           v4DirectedPercentEl.value = Number(robe.v4NeighborhoodDirectedPercent != null ? robe.v4NeighborhoodDirectedPercent : 90);
         }
@@ -1954,6 +1994,7 @@
         photoPolicyEl.value = String(robe.photoDeletePolicy || 'after_all_working_posted');
         if (publishWithProxyEl) publishWithProxyEl.value = robe.publishWithProxy === true ? '1' : '0';
         globalCitiesSelected = uniqueCities(robe.cidadesExtrasGlobais || []);
+        updateV5Options();
         pinSelectedToCatalog();
         if (memGovEnterEl) memGovEnterEl.value = Number(mem.governorEnterMb != null ? mem.governorEnterMb : 2048);
         if (memGovExitEl) memGovExitEl.value = Number(mem.governorExitMb != null ? mem.governorExitMb : 2048);
@@ -2340,9 +2381,10 @@
               cooldownMaxMinutes: cooldownMax,
               workMode: (() => {
                 const wm = String((workModeEl && workModeEl.value) || 'v3_pmg');
-                if (wm === 'v4_bairros' || wm === 'v3_pmg' || wm === 'v2_auto') return wm;
+                if (wm === 'v5_accounts' || wm === 'v4_bairros' || wm === 'v3_pmg' || wm === 'v2_auto') return wm;
                 return 'v1';
               })(),
+              v5CitiesPerAccount: v5Desired,
               v4NeighborhoodDirectedPercent: (() => {
                 const raw = Number((v4DirectedPercentEl && v4DirectedPercentEl.value) || 90);
                 if (!Number.isFinite(raw)) return 90;
@@ -3451,6 +3493,11 @@
         } else {
           titleRow.append(buildPill('ID - nao', 'info'));
         }
+        if (Array.isArray(p.robeV5Cities)) {
+          const cityPill=buildPill('Cidades: '+escapeHtml(p.robeV5Cities.join(' · ')||'sem atribuição'),'info');cityPill.style.whiteSpace='normal';titleRow.append(cityPill);
+          if(p.robeV5Limit?.autoRaised)titleRow.append(buildPill('V5: limite temporário '+Number(p.robeV5Limit.effective),'warn'));
+
+        }
         if (p.marketplacePhoneNoBalance === true) {
           const pill = buildPill('Celular MKT sem saldo', 'warn');
           pill.title = p.marketplacePhoneNoBalanceText || 'Textverified sem saldo para confirmar o celular do Marketplace';
@@ -4420,7 +4467,7 @@
           </div>
           <div style="border:1px solid var(--border); border-radius:10px; padding:10px; background:#0a1322;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px;">
-              <b>Sequência da fila (próximas postagens)</b>
+              <b id="robePostingsSequenceTitle">Sequência da fila (próximas postagens)</b>
               <div style="display:flex; gap:8px; align-items:center;">
                 <span class="muted" id="robePostingsQueueMeta" style="font-size:12px;">—</span>
                 <button class="btn" id="robePostingsLoadMore">Carregar mais</button>
@@ -4491,7 +4538,7 @@
           countsEl.innerHTML = `<div class="muted">Sem detalhes do último bloco (rows vazias).</div>`;
           return;
         }
-        const isV4 = currentWorkMode === 'v4_bairros' || String(lastBlock.queueMode || '') === 'v4_bairros'
+        const isV4 = currentWorkMode === 'v5_accounts' || String(lastBlock.queueMode || '') === 'v5_accounts' || currentWorkMode === 'v4_bairros' || String(lastBlock.queueMode || '') === 'v4_bairros'
           || rows.some(r => r && r.v4);
         const isV3 = !isV4 && (currentWorkMode === 'v3_pmg' || String(lastBlock.queueMode || '') === 'v3_pmg'
           || rows.some(r => r && (r.slots || r.pmg)));
@@ -4586,7 +4633,7 @@
 
           currentWorkMode = String(data.workMode || 'v1');
           if (titleEl) {
-            titleEl.textContent = currentWorkMode === 'v4_bairros'
+            titleEl.textContent = currentWorkMode === 'v5_accounts' ? 'Postagens (Robe V5)' : currentWorkMode === 'v4_bairros'
               ? 'Postagens (Robe V4)'
               : (currentWorkMode === 'v3_pmg'
                   ? 'Postagens (Robe V3)'
@@ -4606,11 +4653,15 @@
             pillTotal.innerHTML = `<span class="dot"></span>Total (último bloco): <b>${fmtInt(lb.queueLen || lb.targetN || 0)}</b>`;
             pillRemain.innerHTML = `<span class="dot"></span>Restantes (último bloco): <b>${fmtInt(lb.remaining || 0)}</b> (consumidas: ${fmtInt(lb.consumed || 0)})`;
           }
+          if(currentWorkMode==='v5_accounts')pillRemain.innerHTML=`<span class="dot"></span>Disponíveis nos ciclos das cidades: <b>${fmtInt(queueTotal)}</b>`;
+          const sequenceTitle=box.querySelector('#robePostingsSequenceTitle');
+          if(sequenceTitle)sequenceTitle.textContent=currentWorkMode==='v5_accounts'?'Localizações disponíveis por cidade; a seleção depende da conta':'Sequência da fila (próximas postagens)';
           renderCounts(lb);
 
           const items = Array.isArray(data.queue) ? data.queue : [];
           const head = items.length ? String(items[0] || '').trim() : '';
           pillQueue.innerHTML = `<span class="dot"></span>Fila atual: <b>${fmtInt(queueTotal)}</b>${head ? (` <span class="muted" style="margin-left:6px;">(topo: ${escapeHtml(head)})</span>`) : ''}`;
+          if(currentWorkMode==='v5_accounts')pillQueue.innerHTML=`<span class="dot"></span>Localizações disponíveis: <b>${fmtInt(queueTotal)}</b>`;
           appendQueue(items, pageOffset);
           pageOffset += items.length;
           const qp = (data && data.queuePage && typeof data.queuePage === 'object') ? data.queuePage : {};
