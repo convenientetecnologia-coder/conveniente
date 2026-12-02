@@ -2117,6 +2117,7 @@ async function pickPostingSlotForRunV2(nome) {
     await withRobeV2QueueLock(take);
     if(!selected){await scheduleRobeV2Regeneration({reason:'v5_plan_required',wait:true});accounts=await v5.roster({fresh:true});await withRobeV2QueueLock(take);}
     if(!selected)throw Error('robe_v5_plan_unavailable');
+    try{provisionAudit.append({ts:Date.now(),event:'robe_v5_slot_selected',nome,city:selected.city,size:selected.size,scope:selected.scope,assignmentRevision:selected.v5AssignmentRevision});}catch{}
     if(expired)scheduleRobeV2Regeneration({reason:'v5_plan_expired',wait:false}).catch(()=>{});
     return selected;
   }
@@ -4527,7 +4528,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     // Nova aba + patchPage (sem minimizar/off-screen)
     const coords = resolvePatchCoordsForProfile(nome, manifest || {});
     // Pré-seleciona foto antes de abrir/create para reduzir janela de degradação entre recovery e upload.
-    // V3/V4: consome slot {city,size,...} ANTES da foto (pasta Desktop/fotos/{p,m,g}).
+    // V3/V4/V5: consome slot {city,size,...} ANTES da foto (pasta Desktop/fotos/{p,m,g}).
     let robeWorkModeEarly = 'v1';
     try {
       const cfgEarly = serverConfig.readServerConfigEffective();
@@ -4546,11 +4547,12 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
           locationPool: Array.isArray(slot.locationPool) ? slot.locationPool.slice() : null
         } : null;
         if (!cidadePerfil || !postingSize) {
-          throw new Error(robeWorkModeEarly === 'v4_bairros' ? 'robe_v4_slot_unavailable' : 'robe_v3_slot_unavailable');
+          throw new Error(robeWorkModeEarly === 'v5_accounts' ? 'robe_v5_slot_unavailable' : robeWorkModeEarly === 'v4_bairros' ? 'robe_v4_slot_unavailable' : 'robe_v3_slot_unavailable');
         }
         stepLog.appendJSONL(nome, 'robe', {
           attempt: attId,
-          step: robeWorkModeEarly === 'v4_bairros' ? 'posting_slot_selected_v4' : 'posting_slot_selected_v3',
+          step: robeWorkModeEarly === 'v5_accounts' ? 'posting_slot_selected_v5' : robeWorkModeEarly === 'v4_bairros' ? 'posting_slot_selected_v4' : 'posting_slot_selected_v3',
+          assignmentRevision: slot?.v5AssignmentRevision ?? null,
           city: cidadePerfil,
           size: postingSize,
           scope: postingLocationScope ? postingLocationScope.scope : null,
@@ -4560,7 +4562,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       } catch (e) {
         const msg = (e && e.message) ? String(e.message) : String(e);
         stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'posting_slot_pick_failed', error: msg });
-        throw new Error(`${robeWorkModeEarly === 'v4_bairros' ? 'robe_v4_city_unavailable' : 'robe_v3_city_unavailable'}:${msg}`);
+        throw new Error(`${robeWorkModeEarly === 'v5_accounts' ? 'robe_v5_city_unavailable' : robeWorkModeEarly === 'v4_bairros' ? 'robe_v4_city_unavailable' : 'robe_v3_city_unavailable'}:${msg}`);
       }
     }
     const photoPickStartedAt = Date.now();

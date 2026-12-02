@@ -1122,8 +1122,8 @@ async function pickPostingPlanForRun(nome) {
     workMode = String(cfg && cfg.robe && cfg.robe.workMode || 'v1').trim().toLowerCase();
   } catch {}
   if (workMode === 'v2_auto' || workMode === 'v3_pmg' || workMode === 'v4_bairros' || workMode === 'v5_accounts') {
-    // Em V2/V3, a cidade vem da fila global do servidor (não do ciclo por conta).
-    // V3/V4: o tamanho da fila é ignorado aqui — robe veículos usa fotosveiculos por modelo.
+    // V2/V3/V4 usam a fila global. V5 usa somente os ciclos das cidades atribuídas.
+    // O tamanho do slot é ignorado aqui: veículos usa fotosveiculos por modelo.
     const robeMod = require('./robe.js');
     if (!robeMod || typeof robeMod.pickPostingSlotForRunV2 !== 'function') {
       throw new Error('robe_v2_picker_unavailable');
@@ -1132,7 +1132,7 @@ async function pickPostingPlanForRun(nome) {
     const city = slot && slot.city ? String(slot.city).trim() : '';
     if (!city) {
       throw new Error(
-        workMode === 'v4_bairros'
+        workMode === 'v5_accounts' ? 'robe_v5_city_unavailable' : workMode === 'v4_bairros'
           ? 'robe_v4_city_unavailable'
           : (workMode === 'v3_pmg' ? 'robe_v3_city_unavailable' : 'robe_v2_city_unavailable')
       );

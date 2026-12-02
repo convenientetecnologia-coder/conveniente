@@ -22,6 +22,19 @@ test('independent city cycle cannot strand an account when other cities still ha
  state.lastBlock.rows.forEach(row=>row.count=1);
  for(let n=0;n<100;n++)assert(v5.take(state,cfg,accounts,'x'));
  assert.equal(state.v5.plan.assignments.x.length,1);
+ const assigned=state.v5.plan.assignments.x[0];
+ for(const [id,pool]of Object.entries(state.v5.pools))if(id!==assigned)assert.equal(pool.pending.length,pool.template.length);
+ assert(state.v5.pools[assigned].cycles>0);
+});
+test('multiple assigned cities use weighted rotation, independent of account cooldown or the global FIFO',()=>{
+ const {cfg,state,accounts}=fixture(),counts={A:0,B:0,C:0};
+ // The account can return after any cooldown; neither time nor another city's
+ // position in the compatibility FIFO gates its independent pools.
+ state.queue=[{city:'not-assigned',size:'G'}];
+ for(let i=0;i<1000;i++){const slot=v5.take(state,cfg,accounts,'x');counts[slot.city]++;}
+ assert.deepEqual(counts,{A:500,B:300,C:200});
+ assert.deepEqual(state.queue,[{city:'not-assigned',size:'G'}]);
+ for(const id of ['y','z'])assert(!state.v5.meters[id]);
 });
 test('roster ignores proxy/offline/working state; excludes terminal, login and pending registration',async()=>{
  const profiles=['healthy-offline','healthy-working','ban','pending','login','missing'].map(nome=>({nome}));
