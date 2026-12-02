@@ -35,6 +35,15 @@ function cityPlan(state,cfg){
  const rows=state.lastBlock?.rows||state.meta?.rows||[],weights=new Map(rows.map(r=>[planner.key(r.city),Math.max(0,Number(r.count)||0)]));
  return (cfg.robe?.cidadesExtrasGlobais||[]).map(city=>({id:planner.key(city),label:city,weight:weights.get(planner.key(city))||1}));
 }
+function ensureCitySlots(calc){
+ if(!calc?.ok)return calc;
+ const rows=(calc.rows||[]).map(r=>({...r}));
+ for(const row of rows.filter(r=>!(r.count>0))){
+  const donor=rows.filter(r=>r.count>1).sort((a,b)=>b.count-a.count||b.weight-a.weight)[0];
+  if(donor)donor.count--;row.count=1;
+ }
+ return {...calc,rows,countsByCity:Object.fromEntries(rows.map(r=>[r.city,r.count]))};
+}
 function reconcile(state,cfg,accounts){
  const old=state.v5?.plan;
  const plan=planner.reconcile({accounts,cities:cityPlan(state,cfg),previous:old});
@@ -93,4 +102,4 @@ function view(state,cfg,accounts){
  return {...plan,assignments:Object.fromEntries(Object.entries(plan.assignments).map(([id,cities])=>[id,cities.map(c=>labels[c])])),persisted:plan.signature===state.v5?.plan?.signature,hasV4Plan:!!state.v5?.blockAt};
 }
 function readState(){try{return JSON.parse(fs.readFileSync(path.join(root,'robe_v2_queue.json'),'utf8'))}catch{return {}}}
-module.exports={startRebalancer,roster,recoveryCity,cityPlan,reconcile,installBlock,take,view,readState};
+module.exports={startRebalancer,roster,recoveryCity,ensureCitySlots,cityPlan,reconcile,installBlock,take,view,readState};

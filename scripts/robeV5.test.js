@@ -41,6 +41,12 @@ test('identity recovery can post a probe without being counted as coverage, incl
  const slot=v5.take(state,cfg,[],'pending',{recoveryCity:'a'});assert.equal(slot.city,'A');assert.equal(slot.v5IdentityRecovery,true);assert.equal(state.v5.plan.eligibleCount,0);assert.equal(state.v5.plan.assignments.pending,undefined);assert(state.v5.plan.cities.every(c=>c.accounts===0));
  assert.throws(()=>v5.take(state,cfg,[],'pending'),/not_eligible/);assert.throws(()=>v5.take(state,cfg,[],'pending',{recoveryCity:'outside'}),/not_eligible/);
 });
+test('V5 rounding keeps a slot in every configured city, even with zero healthy accounts',()=>{
+ for(const counts of [[18,0,0],[1,0,0],[1,1,1],[100,2,0,0]]){
+  const calc={ok:true,rows:counts.map((count,i)=>({city:'C'+i,count,weight:100-i})),countsByCity:{}},result=v5.ensureCitySlots(calc);
+  assert(result.rows.every(r=>r.count>=1));assert.equal(result.rows.reduce((s,r)=>s+r.count,0),Math.max(counts.length,counts.reduce((a,b)=>a+b,0)));assert.deepEqual(calc.rows.map(r=>r.count),counts);
+ }
+});
 test('pending identity is excluded before midnight, after midnight and past 24h until a proved release',async()=>{
  const {state:identity}=require('./marketplaceIdentityState'),module={exports:{}},manifests={pending:{accountFlags:{robeIdDocDoneAt:Date.now()-48*3600000}},clear:{accountFlags:{robeIdDocDoneAt:Date.now()-48*3600000},marketplaceIdentity:{state:'clear',clearedAt:Date.now()}},fresh:{accountFlags:{}}};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'robeV5.js'),'utf8'),{__dirname,module,exports:module.exports,require:name=>{

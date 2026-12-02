@@ -1723,7 +1723,7 @@ async function generateRobeV2QueueBlock({ reason = 'scheduled' } = {}) {
   const cities = normalizeCityList(cfg && cfg.robe && cfg.robe.cidadesExtrasGlobais);
   if (!cities.length) return { ok: false, error: 'robe_v2_no_global_cities' };
   const plan = calcRobeV2PlanTargetN(cfg);
-  if(workMode==='v5_accounts'){plan.totalProfiles=(await require('./robeV5').roster()).length;plan.targetN=Math.max(1,Math.ceil(1440/plan.avgCooldownMin*plan.totalProfiles));}
+  if(workMode==='v5_accounts'){plan.totalProfiles=(await require('./robeV5').roster()).length;plan.targetN=Math.max(cities.length,Math.ceil(1440/plan.avgCooldownMin*plan.totalProfiles));}
   const stats = await fetchRobeV2CityStatsFromCT(cities, {
     windowDays: tuning.statsWindowDays || 3,
     country: countryId,
@@ -1749,12 +1749,14 @@ async function generateRobeV2QueueBlock({ reason = 'scheduled' } = {}) {
   if (keyed === 0) degradedReasons.push('missing_keys_fallback');
   if (signal === 0) degradedReasons.push('no_signal_fallback');
   const degradedReason = degradedReasons.join('+') || null;
-  const calc = computeRobeV2Counts({ cities, statsByCity: statsByCity, targetN: plan.targetN, tuning });
+  let calc = computeRobeV2Counts({ cities, statsByCity: statsByCity, targetN: plan.targetN, tuning });
+  if(workMode==='v5_accounts')calc=require('./robeV5').ensureCitySlots(calc);
   if (!calc.ok) return { ok: false, error: calc.error || 'counts_calc_failed' };
   const statsByCityBase = (stats && stats.statsByCityBase && typeof stats.statsByCityBase === 'object')
     ? stats.statsByCityBase
     : statsByCity;
-  const calcBase = computeRobeV2Counts({ cities, statsByCity: statsByCityBase, targetN: plan.targetN, tuning });
+  let calcBase = computeRobeV2Counts({ cities, statsByCity: statsByCityBase, targetN: plan.targetN, tuning });
+  if(workMode==='v5_accounts')calcBase=require('./robeV5').ensureCitySlots(calcBase);
   if (!calcBase.ok) return { ok: false, error: calcBase.error || 'counts_base_failed' };
   const boostDeltaForCity = (city) => {
     const effN = Math.max(0, Number(calc.countsByCity && calc.countsByCity[city] || 0) || 0);
