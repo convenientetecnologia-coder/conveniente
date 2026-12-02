@@ -21,7 +21,7 @@ test('actual V5 picker serializes concurrent workers and only takes assigned V4 
  const {state,pick,audit,regens}=fixture();
  const result=await Promise.all(Array.from({length:60},(_,i)=>pick(['x','y','z'][i%3])));
  result.forEach((slot,i)=>{assert(state.v5.plan.assignments[['x','y','z'][i%3]].includes(slot.city.toLowerCase()));assert(['P','M','G'].includes(slot.size));assert(slot.neighborhoodId)});
- assert.equal(state.consumedTotal,60);assert.equal(regens(),0);
+ assert.equal(state.consumedTotal,60);assert(regens()>0);
  assert.equal(audit.length,60);audit.forEach((event,i)=>{assert.equal(event.event,'robe_v5_slot_selected');assert.equal(event.city,result[i].city);assert.equal(event.assignmentRevision,state.v5.plan.revision);});
 });
 test('actual V4 picker keeps its global FIFO unchanged',async()=>{
@@ -34,8 +34,15 @@ test('actual V5 picker refills only the assigned city while other city queues re
  const first=await pick('x'),city=first.city;
  state.queue=[{city:city==='A'?'B':'A',size:'G'}];
  for(let n=0;n<75;n++)assert.equal((await pick('x')).city,city);
- assert.equal(state.v5.plan.assignments.x.length,1);assert.equal(regens(),0);
+ assert.equal(state.v5.plan.assignments.x.length,1);assert(regens()>0);
  for(const [id,pool]of Object.entries(state.v5.pools))if(id!==city.toLowerCase())assert.equal(pool.pending.length,pool.template.length);
+});
+test('exhausting one city requests a new block immediately without waiting for other cities',async()=>{
+ const {state,pick,regens}=fixture('v5_accounts',['x','y','z','a','b','c','d','e','f']);state.lastBlock.rows.forEach(row=>row.count=1);
+ const first=await pick('x');assert.equal(first.v5CityCycleExhausted,false);assert.equal(regens(),0);
+ await pick('x');const last=await pick('x');assert.equal(last.v5CityCycleExhausted,true);assert.equal(regens(),1);
+ const next=await pick('x');assert.equal(next.city,first.city);assert.equal(next.v5CityCycleExhausted,false);assert.equal(regens(),1);
+ for(const [id,pool]of Object.entries(state.v5.pools))if(id!==first.city.toLowerCase())assert.equal(pool.pending.length,pool.template.length);
 });
 test('V5 settings have no city limit; legacy values are ignored without altering the default mode',()=>{
  const config=require('./serverConfig');

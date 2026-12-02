@@ -2118,7 +2118,7 @@ async function pickPostingSlotForRunV2(nome) {
     if(!selected){await scheduleRobeV2Regeneration({reason:'v5_plan_required',wait:true});accounts=await v5.roster({fresh:true});await withRobeV2QueueLock(take);}
     if(!selected)throw Error('robe_v5_plan_unavailable');
     try{provisionAudit.append({ts:Date.now(),event:'robe_v5_slot_selected',nome,city:selected.city,size:selected.size,scope:selected.scope,assignmentRevision:selected.v5AssignmentRevision});}catch{}
-    if(expired)scheduleRobeV2Regeneration({reason:'v5_plan_expired',wait:false}).catch(()=>{});
+    if(expired||selected.v5CityCycleExhausted)scheduleRobeV2Regeneration({reason:selected.v5CityCycleExhausted?'v5_city_cycle_exhausted':'v5_plan_expired',wait:false}).catch(()=>{});
     return selected;
   }
   let chosen = { city: '', size: null, scope: null, neighborhoodId: null, neighborhoodName: null, locationPool: null };

@@ -75,7 +75,7 @@ function take(state,cfg,accounts,nome){
  const pool=state.v5.pools[id];
  if(!pool.pending.length){pool.pending=pool.template.slice();pool.cycles++;}
  const slot=pool.pending.shift();state.consumedTotal=(state.consumedTotal||0)+1;
- return {...slot,v5AssignmentRevision:plan.revision};
+ return {...slot,v5AssignmentRevision:plan.revision,v5CityCycleExhausted:pool.pending.length===0};
 }
 function view(state,cfg,accounts){
  const plan=planner.reconcile({accounts,cities:cityPlan(state,cfg),previous:state.v5?.plan});

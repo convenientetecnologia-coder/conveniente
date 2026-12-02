@@ -6,7 +6,7 @@ function fixture(){const cfg={robe:{cidadesExtrasGlobais:['A','B','C'],v5CitiesP
  v5.installBlock(state,{queue,planGeneratedAt:1});return{cfg,state,queue,accounts:['x','y','z']};}
 test('selected slots stay inside assigned cities and preserve complete V4 neighborhood/PMG payloads',()=>{
  const {cfg,state,queue,accounts}=fixture();
- for(let n=0;n<450;n++){const account=accounts[n%3],slot=v5.take(state,cfg,accounts,account);assert(state.v5.plan.assignments[account].includes(slot.city.toLowerCase()));const {v5AssignmentRevision,...payload}=slot;assert.deepEqual(payload,queue.find(s=>s.city===slot.city&&s.size===slot.size));}
+ for(let n=0;n<450;n++){const account=accounts[n%3],slot=v5.take(state,cfg,accounts,account);assert(state.v5.plan.assignments[account].includes(slot.city.toLowerCase()));const {v5AssignmentRevision,v5CityCycleExhausted,...payload}=slot;assert.deepEqual(payload,queue.find(s=>s.city===slot.city&&s.size===slot.size));}
  for(const pool of Object.values(state.v5.pools)){assert(pool.pending.length<=pool.template.length);assert(pool.cycles>0);}
 });
 test('serialization/restart and pool refill never reassign cities or grow queues without bound',()=>{
