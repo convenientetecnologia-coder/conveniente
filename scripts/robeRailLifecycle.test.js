@@ -53,3 +53,14 @@ test('pedido antecipado de liberação mantém a cadeira enquanto o navegador m�
  const api=vm.runInNewContext('({'+source.slice(start,end)+'})',{proxyRequired:true,api:{backToDirect:async()=>calls.push('direct')},carrierOperation:{close:async()=>calls.push('release')},phoneUsed:false,require});
  await api.releaseProxy();assert.deepEqual(calls,[]);
 });
+test('failed ID does not block the next renewal stage on the same healthy publish chair',async()=>{
+ const start=source.indexOf('      async withStage(kind,action){'),end=source.indexOf('      proxyRequired,',start);
+ let snapshot={healthy:true,sent:true,result:'confirmed',stages:{publish:{state:'confirmed'}}};
+ const browser={__ctIsolatedFlow:{kind:'publish'}},context={purpose:'publish',cycleBusy:false,carrierOperation:{snapshot:()=>snapshot},browser,activePurpose:'publish',evidence:null,clickTraffic:null,proxyRequired:true,stepLog:{appendJSONL(){}},nome:'fixture',Date,Error};
+ const api=vm.runInNewContext('({'+source.slice(start,end)+'})',context);
+ context.api=api;
+ await assert.rejects(api.withStage('id',async()=>{snapshot={...snapshot,result:'unknown',stages:{...snapshot.stages,identity:{state:'unknown'}}};throw Error('ID timed out')}),/ID timed out/);
+ let ran=false;await api.withStage('renew',async()=>{ran=true;assert.equal(browser.__ctIsolatedFlow.kind,'renew')});assert(ran);assert.equal(browser.__ctIsolatedFlow.kind,'publish');
+ snapshot={...snapshot,healthy:false};await assert.rejects(api.withStage('virtus',()=>assert.fail('unhealthy action')),/transport_not_healthy/);
+ snapshot={healthy:true,sent:true,result:'unknown',stages:{}};await assert.rejects(api.withStage('id',()=>assert.fail('no listing')),/publication_unconfirmed/);
+});

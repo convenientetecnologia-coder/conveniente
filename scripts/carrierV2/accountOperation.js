@@ -18,7 +18,8 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
   if(type==='virtus'){const probe=new Client(config);const cap=await probe.capabilities(signal);if(cap.virtusTurns!==true)throw Error('virtus_executor_upgrade_required');if(cap.rotation?.version!==1)throw Error('virtus_rotation_upgrade_required');}
   if(type==='provision'&&(await new Client(config).capabilities(signal)).accountProvision!==true)throw Error('cadastro_proxy_executor_upgrade_required');
   const old=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):null;
-  if(old?.phase==='release_requested'){
+  const businessAttempt=['publish','renew','identity'].includes(type);
+  if(old?.phase==='release_requested'&&!(businessAttempt&&old.sent&&old.result!=='confirmed')){
    const previous=new Client({...config,edgeGeneration:old.edgeGeneration});
    for(;;){
     signal?.throwIfAborted();
@@ -30,6 +31,16 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
   }
   if(observationRecovery&&(type!=='virtus'||!['warm','observe','engaged','reply'].includes(intent)))throw Error('cp2_observation_recovery_scope_invalid');
   if(old?.sent&&old.result!=='confirmed'){
+   if(businessAttempt){
+    // closed is persisted only after a release receipt or exact closure proof.
+    // It remains sufficient when the authority later compacts old history.
+    if(old.phase!=='closed'){
+     const previous=new Client({...config,edgeGeneration:old.edgeGeneration});
+     const status=await require('./operationStatus').read(previous,old,signal);
+     await require('./businessAttemptRecovery').reconcile({client:previous,old,status,signal,onWait});
+     old.phase='closed';write(file,old);
+    }
+   }else{
    const isolatedVirtus=type==='virtus'&&messageIsolation===true;
    const authenticationRetry=type==='provision'&&authenticationRecovery===true;
    const durableBarrier=type==='virtus'&&!isolatedVirtus?(Ledger||require('../virtusDeliveryLedger')).accountBlocked(nome):false;
@@ -38,6 +49,7 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
    const previous=new Client({...config,edgeGeneration:old.edgeGeneration});let terminal=await require('./operationStatus').read(previous,old,signal);
    if(authenticationRetry)terminal=await require('./authenticationTransportRecovery').reconcile({client:previous,old,status:terminal,signal});
    if(!['released','canceled','expired','unknown','failed'].includes(terminal.state))throw Error('cp2_uncertain_transport_not_closed');
+   }
   }
   let resumeUnaccepted=false;
   if(old&&old.phase!=='closed'){
@@ -72,7 +84,7 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
   return {
    operationId:row.operationId,hop:{host:'127.0.0.1',port:route.port,user:'',pass:''},
    async possibleSideEffect(stage){if(observationRecovery)throw Error("cp2_readonly_effect_refused");if(row.sent&&!stage)return;if(op.heartbeatError||op.transportError)throw Error('cp2_transport_not_healthy');if(stage&&!require('./operationStages').begin(row,stage))return;row.sent=true;row.result='unknown';persist();await client.possibleSideEffect(op)},
-   confirm(stage){if(stage&&row.type!=='publish')stage=undefined;require('./operationStages').confirm(row,Date.now(),stage);op.result='confirmed';persist()},
+   confirm(stage){if(stage&&row.type!=='publish')stage=undefined;require('./operationStages').confirm(row,Date.now(),stage);op.result=row.result;persist()},
    async close(){if(closed)return;closed=true;try{const receipt=await client.release(op,row.result);row.phase=receipt?.releaseAccepted===true?'release_requested':'closed';persist()}finally{unlock()}},
    async retryRelease(){const receipt=await client.release(op,row.result);row.phase=receipt?.releaseAccepted===true?'release_requested':'closed';persist();return receipt},
    async reconcileClosed(){

@@ -579,7 +579,8 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
       async withStage(kind,action){
         if(purpose!=='publish'||!['id','renew','virtus'].includes(kind)||cycleBusy)throw Error('account_cycle_stage_busy');
         const state=carrierOperation?.snapshot();
-        if(state&&(state.healthy===false||state.sent&&state.result!=='confirmed'))throw Error('account_cycle_previous_stage_unconfirmed');
+        if(state?.healthy===false)throw Error('account_cycle_transport_not_healthy');
+        if(state?.sent&&state.result!=='confirmed'&&state.stages?.publish?.state!=='confirmed')throw Error('account_cycle_publication_unconfirmed');
         const limit=state?.absoluteDeadline?state.absoluteDeadline*1000:Date.now()+1200000;
         if(limit-Date.now()<30000)throw Error('account_cycle_budget_exhausted');
         cycleBusy=true;const previous=browser.__ctIsolatedFlow;
@@ -593,7 +594,7 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
         if(!carrierOperation||activePurpose!=='virtus'||destroyed)throw Error('account_cycle_borrow_not_allowed');
         return {accountId:nome,operationId:carrierOperation.operationId,hop:carrierOperation.hop,
           snapshot:()=>({...carrierOperation.snapshot(),healthy:!destroyed&&carrierOperation.snapshot().healthy}),
-          possibleSideEffect:()=>carrierOperation.possibleSideEffect('virtus'),confirm:()=>carrierOperation.confirm(),close:async()=>{}};
+          possibleSideEffect:()=>carrierOperation.possibleSideEffect('virtus'),confirm:()=>carrierOperation.confirm('virtus'),close:async()=>{}};
       },
       async checkVirtus(session){
         if(!carrierOperation)return {ok:true,skipped:true,reason:'shared_lease_unavailable'};
@@ -635,7 +636,7 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
         } : null;
         const confirmed = activePurpose === 'renew' ? snap.operationConfirmed === true : snap.creationConfirmed === true;
         const result = { ok: snap.transportOk === true && confirmed, ...snap, purpose:activePurpose, traffic: total, afterClick, provider: 'phone' };
-        if(result.ok&&carrierOperation)await carrierOperation.confirm();
+        if(result.ok&&carrierOperation)await carrierOperation.confirm(activePurpose==='id'?'identity':activePurpose);
         stepLog.appendJSONL(nome || 'system', 'robe', { step: 'robe_rail_publish_transport', ...result });
         return result;
       },

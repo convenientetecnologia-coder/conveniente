@@ -113,7 +113,7 @@ test('renovação conecta só após localizar botão real e relê posição ante
     safeEvaluate: async () => { calls.push('find'); return { ok: true, x: 12, y: 20 }; },
     humanPause: async () => {}, randInt: () => 1
   });
-  const page = { evaluate: async () => {}, mouse: { move: async () => {}, click: async () => calls.push('click') } };
+  const page = { evaluate: async () => '[role="dialog"]', mouse: { move: async () => {}, click: async () => calls.push('click') } };
   const result = await fn(page, { beforeClick: async () => calls.push('proxy'), onClick: async () => calls.push('baseline') });
   assert.equal(result.ok, true);
   assert.deepEqual(calls, ['find', 'proxy', 'find', 'baseline', 'click']);

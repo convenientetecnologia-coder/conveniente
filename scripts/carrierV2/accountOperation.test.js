@@ -38,18 +38,46 @@ test('one publish lease retains independent uncertainty for a later identity sta
   await operation.possibleSideEffect();operation.confirm();
   await operation.possibleSideEffect('identity');
   const state=operation.snapshot();assert.equal(state.result,'unknown');assert.equal(state.stages.publish.state,'confirmed');assert.equal(state.stages.identity.state,'unknown');
-  await assert.rejects(operation.possibleSideEffect('renew'),/previous_stage_unconfirmed/);
+  await operation.possibleSideEffect('renew');operation.confirm('renew');
+  assert.equal(operation.snapshot().stages.identity.state,'unknown');
+  assert.equal(operation.snapshot().stages.renew.state,'confirmed');
+  assert.equal(operation.snapshot().result,'unknown');
   await operation.close();assert.equal(f.events.filter(x=>x==='acquire').length,1);assert.equal(f.events.at(-1),'release:unknown');
  }finally{fs.rmSync(f.root,{recursive:true,force:true})}
 });
 test('operação persistida antes do envio; confirmação real fecha e permite execução seguinte',async()=>{
  const f=fixture();try{const h=await begin({nome:'fixture',purpose:'publish',...f});assert.equal(h.hop.port,40000);await h.possibleSideEffect();h.confirm();await h.close();assert.deepEqual(f.events,['acquire','route','possible','release:confirmed']);const next=await begin({nome:'fixture',purpose:'publish',...f});assert.notEqual(h.operationId,next.operationId);await next.close();assert.ok(fs.readdirSync(f.root).some(n=>n.endsWith('.history')))}finally{fs.rmSync(f.root,{recursive:true,force:true})}
 });
-test('unknown após fechamento impede repetir negócio; outra conta segue independente',async()=>{
- const f=fixture();try{const h=await begin({nome:'fixture',purpose:'id',...f});await h.possibleSideEffect();await h.close();await assert.rejects(begin({nome:'fixture',purpose:'id',...f}),/unknown_requires_review/);assert.equal(f.events.filter(e=>e==='acquire').length,1);const other=await begin({nome:'another',purpose:'id',...f});await other.close()}finally{fs.rmSync(f.root,{recursive:true,force:true})}
+test('nova tentativa de negócio começa após fechamento e preserva o erro anterior',async()=>{
+ for(const purpose of ['publish','id','renew']){
+  const f=fixture();try{
+   const h=await begin({nome:'fixture',purpose,...f});await h.possibleSideEffect();await h.close();
+   const next=await begin({nome:'fixture',purpose,...f});assert.notEqual(next.operationId,h.operationId);
+   assert.equal(f.events.filter(e=>e==='acquire').length,2);assert.equal(f.events.filter(e=>e==='possible').length,1);
+   const archive=fs.readdirSync(f.root).find(n=>n.endsWith('.history')),old=JSON.parse(fs.readFileSync(path.join(f.root,archive)));
+   assert.equal(old.sent,true);assert.equal(old.result,'unknown');assert.equal(old.operationId,h.operationId);
+   await next.close();
+  }finally{fs.rmSync(f.root,{recursive:true,force:true})}
+ }
 });
 test('mesma conta/fluxo não ganha outra operação concorrente; preparo sem envio fecha not_started',async()=>{
  const f=fixture();try{const h=await begin({nome:'fixture',purpose:'renew',...f});await assert.rejects(begin({nome:'fixture',purpose:'renew',...f}),/operation_busy/);await h.close();assert.ok(f.events.includes('release:not_started'))}finally{fs.rmSync(f.root,{recursive:true,force:true})}
+});
+test('old closed business history does not require the authority to retain that operation forever',async()=>{
+ const f=fixture();class Client extends f.Client{async request(){throw Error('operation_not_found')}}
+ try{const first=await begin({nome:'fixture',purpose:'publish',...f,Client});await first.possibleSideEffect();await first.close();
+  const next=await begin({nome:'fixture',purpose:'publish',...f,Client});assert.notEqual(next.operationId,first.operationId);await next.close();
+ }finally{fs.rmSync(f.root,{recursive:true,force:true})}
+});
+test('uncertain abandoned publish is closed by exact identity and then gets a new attempt',async()=>{
+ const crypto=require('crypto'),f=fixture(),old={version:1,nome:'fixture',type:'publish',operationId:crypto.randomUUID(),edgeGeneration:crypto.randomUUID(),phase:'active',sent:true,result:'unknown',at:1};
+ const file=path.join(f.root,crypto.createHash('sha256').update('fixture\0publish').digest('hex')+'.json');fs.writeFileSync(file,JSON.stringify(old));let closed=false;
+ class Client extends f.Client{async request(){return {state:closed?'released':'active',leaseId:'previous',leaseGeneration:4,carrierGeneration:'generation'}}
+  async controlRequest(url,body){assert.equal(url,'/'+old.operationId+'/cancel');assert.equal(body.businessResult,'unknown');assert.equal(body.leaseId,'previous');closed=true;return{state:'released'}}
+  async acquire(request){assert(closed);assert.notEqual(request.operationId,old.operationId);return super.acquire(request)}
+ }
+ try{const next=await begin({nome:'fixture',purpose:'publish',...f,Client});assert.equal(JSON.parse(fs.readFileSync(file+'.'+old.operationId+'.history')).result,'unknown');await next.close()}
+ finally{fs.rmSync(f.root,{recursive:true,force:true})}
 });
 test('relógio exclui espera da fila e mantém isolamento entre fluxos',async()=>{
  await clock.run(async()=>{assert.equal(clock.effective(100),100);clock.addWait(500);assert.equal(clock.effective(100),600);await clock.run(async()=>assert.equal(clock.effective(100),100));assert.equal(clock.effective(100),600)});assert.equal(clock.effective(100),100);
