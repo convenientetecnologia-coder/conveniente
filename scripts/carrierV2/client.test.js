@@ -83,3 +83,19 @@ test('capabilities probe obeys the Index cancellation signal before any admissio
  const abort=new AbortController();const c=new OperationClient({baseUrl:'https://example.com/api/carrier-v2',serverId:uuid(),fetchImpl:async(url,options)=>{return new Promise((resolve,reject)=>{options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true})})}});
  const pending=c.capabilities(abort.signal);abort.abort(Error('proxy_acquisition_stalled'));await assert.rejects(pending,/proxy_acquisition_stalled/);assert.equal(c.operations.size,0);
 });
+
+test('canceling admission cannot wait forever on an unresponsive fetch or response body',async()=>{
+ const keepAlive=setInterval(()=>{},1000);
+ try{
+  for(const blockedBody of [false,true]){
+   const c=new OperationClient({baseUrl:'https://example.com/api/carrier-v2',serverId:uuid(),requestTimeoutMs:30,fetchImpl:async()=>blockedBody?{ok:true,json:()=>new Promise(()=>{})}:new Promise(()=>{})});
+   await assert.rejects(c.request('/fixture'),e=>e.name==='TimeoutError');
+   await assert.rejects(c.capabilities(),e=>e.name==='TimeoutError');
+  }
+ }finally{clearInterval(keepAlive)}
+});
+
+test('an explicit Index cancellation stops an HTTP body wait even when the body ignores abort',async()=>{
+ const abort=new AbortController(),c=new OperationClient({baseUrl:'https://example.com/api/carrier-v2',serverId:uuid(),fetchImpl:async()=>({ok:true,json:()=>new Promise(()=>{})})});
+ const task=c.request('/queued',undefined,abort.signal);await new Promise(setImmediate);abort.abort(Error('proxy_priority_yield'));await assert.rejects(task,/proxy_priority_yield/);
+});

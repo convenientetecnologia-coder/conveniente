@@ -51,16 +51,14 @@ async function create({nome,onState=()=>{},dependencies={}}){
     },2000);closedBrowserTimer.unref?.();
     const watch=page=>{
      if(page.__ctVirtusProxyObserved)return;page.__ctVirtusProxyObserved=true;
-     const pending=new Set();page.__ctVirtusPendingInbox=pending;
+     page.__ctVirtusInboxNetwork=require('./virtusInboxNetwork').observe(page);
      const relevant=request=>{try{const u=new URL(request.url());return /(^|\.)facebook\.com$|(^|\.)messenger\.com$/.test(u.hostname)&&/\/api\/graphql|\/ajax\/mercury|\/messaging|\/graphql/.test(u.pathname)}catch{return false}};
      page.on('request',request=>{
-      if(relevant(request))pending.add(request);
       try{if(request.isNavigationRequest()&&request.frame()===page.mainFrame()){
         lastDocumentNavigation={at:Date.now(),path:new URL(request.url()).pathname,reason:plannedNavigationReason||'browser_document_navigation'};
         documentNavigations++;onState(api.snapshot());
       }}catch{}
      });
-     page.on('requestfinished',request=>pending.delete(request));page.on('requestfailed',request=>pending.delete(request));
      page.on('response',res=>{try{const u=new URL(res.url());if(/(^|\.)facebook\.com$|(^|\.)messenger\.com$/.test(u.hostname)&&res.status()>=200&&res.status()<400&&!res.fromCache()&&!res.fromServiceWorker()){api.noteNetwork();if(relevant(res.request()))api.noteSyncNetwork()}}catch{}});
     };
     browser.pages().then(pages=>pages.forEach(watch)).catch(()=>{});
@@ -84,7 +82,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
    noteNetwork(){lastNetworkAt=Date.now()},
    noteSyncNetwork(){lastSyncNetworkAt=Date.now()},
    noteBootGate(result){lastBootGate={...result};onState(api.snapshot())},
-   visitNetwork(page){return {connectedAt,lastNetworkAt:lastSyncNetworkAt,pending:page?.__ctVirtusPendingInbox?.size||0}},
+   visitNetwork(page){return {connectedAt,lastNetworkAt:lastSyncNetworkAt,pending:page?.__ctVirtusPendingInbox?.size||0,pendingRequests:page?.__ctVirtusInboxNetwork?.()||[]}},
    setHealthCheck(fn){healthCheck=fn},
    noteInbox(result){lastInbox={...result,at:Date.now()};onState(api.snapshot())},
    snapshot(){return {...turn.snapshot(),bootstrapOutcome,lastNetworkAt,humanHeld,human:humanControl?.status()||null,pilot:accountPilot,lastInbox,startupFinished,documentNavigations,lastDocumentNavigation,lastBootGate,rotation:rotationPolicy,lastReplyTiming,activity:activity.snapshot(),pendingBurst:burst.length,observer:{registered:!!observerOptions,lastTickAt:observerLastTickAt,skipReason:observerSkipReason,guard:observerOptions?.describeGuard?.()||null}}},

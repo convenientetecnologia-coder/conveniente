@@ -1,6 +1,6 @@
 'use strict';
 function outsideInbox(url){
- try{const u=new URL(url);return /(^|\.)facebook\.com$/.test(u.hostname)&&/^\/(?:index\.php|home\.php)?\/?$/.test(u.pathname)}catch{return false}
+ try{const u=new URL(url);return /(^|\.)facebook\.com$/.test(u.hostname)&&/^\/(?:index\.php|home\.php|marketplace)?\/?$/.test(u.pathname)}catch{return false}
 }
 async function restore({page,healthCheck,onRecovery=()=>{}}){
  if(!outsideInbox(page.url()))return {navigated:false};

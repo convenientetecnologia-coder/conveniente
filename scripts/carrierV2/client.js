@@ -1,6 +1,13 @@
 'use strict';
 const crypto=require('node:crypto'),net=require('node:net'),{once}=require('node:events'),WebSocket=require('ws');
 const {CarrierSession}=require('./session');
+async function bounded(signal,timeoutMs,action){
+  const deadline=AbortSignal.timeout(timeoutMs),combined=signal?AbortSignal.any([signal,deadline]):deadline;
+  combined.throwIfAborted();let cancel;
+  const interrupted=new Promise((resolve,reject)=>{cancel=()=>reject(combined.reason||Error('operation_canceled'));combined.addEventListener('abort',cancel,{once:true})});
+  try{return await Promise.race([Promise.resolve().then(()=>action(combined)),interrupted])}
+  finally{combined.removeEventListener('abort',cancel)}
+}
 class OperationClient {
   constructor({baseUrl,serverId,token,edgeGeneration=crypto.randomUUID(),allowLoopbackTest=false,fetchImpl=fetch,requestTimeoutMs=90000,protocolTimeoutMs=60000,releaseReceipt=false}){
     const url=new URL(baseUrl);if(url.protocol!=='https:'&&!(allowLoopbackTest&&url.protocol==='http:'&&url.hostname==='127.0.0.1'))throw Error('cp2_tls_required');
@@ -13,13 +20,17 @@ class OperationClient {
   headers(){return {'content-type':'application/json','x-edge-generation':this.edgeGeneration,...(this.releaseReceipt?{'x-cp2-release-receipt':'1'}:{}),...(this.serverId?{'x-server-id':this.serverId}:{authorization:'Bearer '+this.token})}}
   async request(path,body,signal){
     const url=new URL(this.url);url.pathname=this.url.pathname.replace(/\/$/,'')+'/v2/operations'+path;
-    const response=await this.fetch(url,{method:body===undefined?'GET':'POST',headers:this.headers(),body:body===undefined?undefined:JSON.stringify(body),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(this.requestTimeoutMs)]):AbortSignal.timeout(this.requestTimeoutMs)});
-    const data=await response.json();if(!response.ok||data.ok!==true){const e=Error(data.error||'cp2_http_failure');e.retryable=!!data.retryable;e.nextPollAfterMs=data.nextPollAfterMs;throw e}return data;
+    return bounded(signal,this.requestTimeoutMs,async requestSignal=>{
+      const response=await this.fetch(url,{method:body===undefined?'GET':'POST',headers:this.headers(),body:body===undefined?undefined:JSON.stringify(body),signal:requestSignal});
+      const data=await response.json();if(!response.ok||data.ok!==true){const e=Error(data.error||'cp2_http_failure');e.retryable=!!data.retryable;e.nextPollAfterMs=data.nextPollAfterMs;throw e}return data;
+    });
   }
   async capabilities(signal){
     const url=new URL(this.url);url.pathname=this.url.pathname.replace(/\/$/,'')+'/capabilities';
-    const response=await this.fetch(url,{headers:this.headers(),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(this.requestTimeoutMs)]):AbortSignal.timeout(this.requestTimeoutMs)});const data=await response.json();
-    if(!response.ok||data.ok!==true)throw Error(data.error||'cp2_capabilities_unavailable');return data;
+    return bounded(signal,this.requestTimeoutMs,async requestSignal=>{
+      const response=await this.fetch(url,{headers:this.headers(),signal:requestSignal});const data=await response.json();
+      if(!response.ok||data.ok!==true)throw Error(data.error||'cp2_capabilities_unavailable');return data;
+    });
   }
   lease(row){return {leaseId:row.leaseId,leaseGeneration:row.leaseGeneration,carrierGeneration:row.carrierGeneration}}
   async acquire({operationId=crypto.randomUUID(),accountId,type,intent,operationSequence,serverAccountCount,hotUntil,eligiblePhoneIds,signal,onWait=()=>{},isReady=async()=>true}){
@@ -50,8 +61,9 @@ class OperationClient {
     }catch(error){
       // Cancel é idempotente. Se a resposta se perder, autoridade mantém capacidade
       // contada até fechar; nunca repetir uma ação de negócio para "recuperar".
-      if(status&&status.state!=='queued')try{await this.request('/'+operationId+'/cancel',{...this.lease(status),businessResult:status.state==='granted'?'not_started':'unknown'})}catch{}
-      else try{await this.request('/'+operationId+'/cancel-queued',{expectedState:'queued'})}catch{}
+      const cancelSignal=AbortSignal.timeout(Math.min(10000,this.requestTimeoutMs));
+      if(status&&status.state!=='queued')try{await this.request('/'+operationId+'/cancel',{...this.lease(status),businessResult:status.state==='granted'?'not_started':'unknown'},cancelSignal)}catch{}
+      else try{await this.request('/'+operationId+'/cancel-queued',{expectedState:'queued'},cancelSignal)}catch{}
       throw error;
     }
   }
