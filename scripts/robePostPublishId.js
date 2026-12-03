@@ -2187,6 +2187,7 @@ async function openActionNeededListing(page, { mode = 'today', preferTitle = '',
               found: false,
               reason: 'action_stale_not_today',
               staleCount,
+              ambiguousCount: uniq.filter(c=>!c.stale&&c.listedToday!==true).length,
               totalBanners: uniq.length,
               listedLabel: sample[0] || null,
               listedToday: false,
@@ -3349,6 +3350,16 @@ async function runIdDocWithFallback(page, { idPath, deadlineAt, nome, source, mo
 async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
   // O marcador é consultado antes de abrir qualquer navegador/aba de identidade.
   if (await isDoneToday(nome)) return { ok: true, skipped: true, reason: 'already_done_today' };
+  const recoveryPolicy=require('./marketplaceIdentityState'),recoveryMan=await manifestStore.read(nome)||{};
+  const recoveryState=recoveryPolicy.state(recoveryMan);
+  if(recoveryState.pending&&recoveryState.phase!=='action_required'){
+    if(!recoveryPolicy.recoveryPost(recoveryMan)){
+      await manifestStore.update(nome,m=>recoveryPolicy.rememberRecoveryPost(m));
+      logEvt(nome,'auto','identity_recovery_first_post',{reason:'wait_normal_post_cooldown'});
+      return {ok:true,skipped:true,reason:'identity_wait_next_post',identityPending:true};
+    }
+    if(!recoveryPolicy.readyToRecheck(recoveryMan))return {ok:true,skipped:true,reason:'identity_wait_next_post',identityPending:true};
+  }
   if (!require('./isolatedAccountFlow').context(page, 'id')) {
     try {
       const isolatedDeadline = Number(deadlineAt) || Date.now() + BUDGET_TOTAL_MS;
@@ -3404,56 +3415,34 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
     await require('./workAuthentication').assertAuthenticated(page,nome);
 
     const identityPolicy=require('./marketplaceIdentityState');
-    let identity=identityPolicy.state(await manifestStore.read(nome)||{}),probeRequired=false,probeClearEvidence=null;
-    if(identity.pending&&identity.phase!=='action_required'){
-      if(!identity.probe){
-        await manifestStore.update(nome,m=>{const post=m.lastRobeSubmission||{};
-          const confirmedAt=Number(post.confirmedAt)||0;
-          if(confirmedAt>=identity.holdUntil&&confirmedAt<=Date.now()&&Date.now()-confirmedAt<30*60000)identityPolicy.rememberProbe(m,{listingId:post.listingId,title:titulo||post.title,city:city||post.city});return m;});
-        const savedProbe=identityPolicy.state(await manifestStore.read(nome)||{}).probe;
-        logEvt(nome,source,savedProbe?'identity_probe_recorded':'identity_probe_missing_listing_id',{reason:savedProbe?'wait_for_normal_next_post':'confirmed_listing_id_required',minimumAgeMs:identityPolicy.PROBE_MIN_AGE_MS});
-        return {ok:true,skipped:true,reason:savedProbe?'identity_probe_maturing':'identity_probe_unconfirmed',identityPending:true};
-      }
-      if(Date.now()-identity.probe.createdAt<identityPolicy.PROBE_MIN_AGE_MS)return {ok:true,skipped:true,reason:'identity_probe_maturing',identityPending:true};
-      const probe=await require('./marketplaceIdentityProbe').read(page,identity.probe,{
+    const identityMan=await manifestStore.read(nome)||{},identity=identityPolicy.state(identityMan);
+    const rechecking=identity.pending&&identity.phase!=='action_required';
+    if(rechecking){
+      await scrollSellingToTop(page);
+      const ready=await require('./identitySellingReadiness').wait(page,{
         maxMs:Math.min(120000,deadlineLeft(workDeadline)),
-        assertHealthy:async()=>{const lane=require('./isolatedAccountFlow').context(page,'id');if(lane?.proxyRequired&&(!lane.rail.isProxyArmed||lane.rail.operationSnapshot?.()?.healthy===false))throw Error('mobile_transport_not_healthy');},
-        advance:()=>page.evaluate(require('./marketplaceIdentityProbe').advanceSellerFeed,identity.probe.listingId),
-        recover:async()=>{
-          assertBudget(workDeadline,'identity_probe_refresh');
-          await require('./connectLane').withHeavyNav({kind:'id_probe_refresh'},()=>page.reload({waitUntil:'domcontentloaded',timeout:Math.min(NAV_TIMEOUT_MS,deadlineLeft(workDeadline))}));
-        }
+        matchesDate:label=>classifyListedToday(label)===true,
+        assertHealthy:async()=>{const lane=require('./isolatedAccountFlow').context(page,'id');if(lane?.proxyRequired&&(!lane.rail.isProxyArmed||lane.rail.operationSnapshot?.()?.healthy===false))throw Error('mobile_transport_not_healthy');}
       });
-      const check={at:Date.now(),listingId:identity.probe.listingId,decision:probe.decision,reason:probe.reason||null,source:probe.evidence?.source||null,reloaded:probe.reloaded===true,reads:probe.reads||0,scrolls:probe.scrolls||0,elapsedMs:probe.elapsedMs||null,found:probe.evidence?.found===true,matchedLinks:probe.evidence?.matchedLinks??null,visibleListingLinks:probe.evidence?.visibleListingLinks??null};
-      logEvt(nome,source,'identity_probe_result',check);
-      await manifestStore.update(nome,m=>{const current=identityPolicy.state(m);if(current.pending&&current.probe?.listingId===check.listingId)m.marketplaceIdentity={...current,lastCheck:check};return m;});
-      if(probe.decision==='clear'){
-        probeClearEvidence=probe.evidence;
-      }else if(probe.decision==='required'){
-        probeRequired=true;await manifestStore.update(nome,m=>identityPolicy.required(m,{city,source:'mature_probe_identity_required'}));
-      }else {
-        // Keep the mature probe through loading/network uncertainty. Only a
-        // positively identified unusable listing warrants another test post.
-        if(probe.evidence?.found&&probe.evidence?.ownListing&&(probe.evidence.rejected||probe.evidence.duplicate)){
-          await manifestStore.update(nome,m=>{const post=m.lastRobeSubmission||{},at=Number(post.confirmedAt)||0;
-            if(at>=identity.holdUntil&&at<=Date.now()&&Date.now()-at<30*60000)identityPolicy.rememberProbe(m,{listingId:post.listingId,title:titulo||post.title,city:city||post.city,replace:true});return m;});
-        }
-        return {ok:true,skipped:true,reason:'identity_probe_unconfirmed',identityPending:true};
+      if(!ready.ready){
+        const check={at:Date.now(),decision:'technical_wait',source:'seller_date_scan',reason:ready.reason};
+        await manifestStore.update(nome,m=>{m.marketplaceIdentity={...identityPolicy.state(m),lastCheck:check};return m;});
+        logEvt(nome,source,'identity_date_check',check);
+        return {ok:true,skipped:true,reason:ready.reason,identityPending:true};
       }
     }
-
-    // ID - nao: banner no topo. Sem scroll-hunt.
-    const { openedOk, scan } = await tryOpenActionNeededAtTop(page, {
-      nome,
-      source,
-      mode: probeRequired?'firstAny':'today',
-      preferTitle: probeRequired?identity.probe?.title||'':titulo||'',
-      attempts: TOP_SCAN_ATTEMPTS_AUTO,
-      deadlineAt: workDeadline
+    // Reuse the established date-based identity action flow. No exact listing ID.
+    const {openedOk,scan}=await tryOpenActionNeededAtTop(page,{
+      nome,source,mode:'today',preferTitle:rechecking?'':titulo||'',
+      attempts:TOP_SCAN_ATTEMPTS_AUTO,deadlineAt:workDeadline
     });
-
+    if(scan?.found)await manifestStore.update(nome,m=>identityPolicy.required(m,{city,source:'identity_action_by_date'}));
     if (!openedOk && !(scan && scan.found)) {
-      if(probeClearEvidence)await manifestStore.update(nome,m=>identityPolicy.confirmClear(m,{listingId:identity.probe.listingId,source:probeClearEvidence.source}));
+      if(rechecking){
+        if(!['no_action_banner','action_stale_not_today'].includes(scan?.reason)||scan?.ambiguousCount>0)return {ok:true,skipped:true,reason:scan?.ambiguousCount?'identity_date_unconfirmed':scan?.reason||'identity_date_unconfirmed',identityPending:true};
+        await manifestStore.update(nome,m=>identityPolicy.confirmDateClear(m,{days:[todaySP()],listReady:true,noAction:true}));
+        logEvt(nome,source,'identity_date_cleared',{day:todaySP(),source:'seller_date_scan'});
+      }
       const stale = scan && scan.reason === 'action_stale_not_today';
       logEvt(nome, source, stale ? 'action_stale_not_today' : 'no_action_needed_today', {
         durationMs: Date.now() - startedAt,

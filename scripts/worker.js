@@ -18138,6 +18138,7 @@ perfis.push({
   marketplaceIdentitySubmittedAt:marketplaceIdentity.submittedAt||null,
   marketplaceIdentityHoldUntil:marketplaceIdentity.holdUntil||null,
   marketplaceIdentityProbe:marketplaceIdentity.probe||null,
+  marketplaceIdentityRecoveryPost:require('./marketplaceIdentityState').recoveryPost(man||{}),
   marketplaceIdentityLastCheck:marketplaceIdentity.lastCheck||null,
   robeIdPhoneDoneToday,
   renovadosLastCount: effectiveRenovadosLastCount,
