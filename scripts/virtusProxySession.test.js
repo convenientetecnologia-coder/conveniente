@@ -158,3 +158,19 @@ test('real worker nurse startup does not nest a second turn inside runtime initi
  const start=vm.runInNewContext('(function(){'+source.slice(a,b)+'return start})()',{ctrl:{browser:{}},nome:'test',autoMode:{},proxySession:session,Promise,startVirtusByEngine:()=>session.withRuntimeStartup(async()=>{session.noteInbox({ok:true,state:'marketplace_ready'});return 'initialized'})});
  const result=await Promise.race([start,new Promise((_,reject)=>setTimeout(()=>reject(Error('nested_turn_deadlock')),1000))]);assert.equal(result,'initialized');assert.ok(session.snapshot().lastCheckedAt>0);await session.close();
 });
+
+test('finishBoot inside the initializer retains the original chair through its final asynchronous browser work',async()=>{
+ const {session,calls}=await operationalFixture();await session.boot();let finish;
+ const gate=new Promise(resolve=>finish=resolve),runner={stop(){}};
+ const startup=session.withRuntimeStartup(async()=>{session.noteInbox({ok:true,state:'marketplace_ready'});session.finishBoot();await gate;assert.equal(session.snapshot().state,'online');assert.ok(session.turn.lease);return runner});
+ await new Promise(setImmediate);assert.equal(session.snapshot().startupFinished,false);assert.equal(calls.includes('release'),false);
+ finish();assert.equal(await startup,runner);await session.turn.tail;assert.equal(session.snapshot().startupFinished,true);assert.equal(calls.filter(c=>c==='release').length,1);await session.close();
+});
+
+test('overlapping first-start calls share one initializer and a failed initializer returns its chair as incomplete',async()=>{
+ const {session,calls}=await operationalFixture();await session.boot();let finish,attempts=0;
+ const gate=new Promise(resolve=>finish=resolve);const action=async()=>{attempts++;session.finishBoot();await gate;throw Error('initializer_failed')};
+ const first=session.withRuntimeStartup(action),second=session.withRuntimeStartup(action);await new Promise(setImmediate);assert.equal(attempts,1);finish();
+ await Promise.all([assert.rejects(first,/initializer_failed/),assert.rejects(second,/initializer_failed/)]);await session.turn.tail;
+ assert.equal(session.snapshot().lastInbox.ok,false);assert.equal(session.snapshot().lastInbox.reason,'initializer_failed');assert.equal(session.snapshot().lastTurn.checkConfirmed,undefined);assert.equal(calls.filter(c=>c==='release').length,1);await session.close();
+});

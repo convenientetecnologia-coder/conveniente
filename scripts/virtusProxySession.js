@@ -28,7 +28,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
   const bootGate=new Promise(resolve=>bootResolve=resolve);
   const ready=new Promise((resolve,reject)=>{bootReady=resolve;bootReject=reject});
   const boot=()=>{const task=turn.run('warm',async()=>{bootReady();await bootGate;return lastInbox||{ok:false,state:'incomplete',reason:'startup_inbox_unconfirmed'}});task.catch(bootReject);return ready};
-  let bootstrapOutcome=null;
+  let bootstrapOutcome=null,runtimeStartupPending=null,bootFinishRequested=false;
   let browser=null,timer=null,stopped=false,lastNetworkAt=0,lastSyncNetworkAt=0,connectedAt=Date.now(),observerBusy=false,observerOptions=null,observerLastTickAt=0,lastObserveAttemptAt=0,observerSkipReason=null,observerVersion=0,startupFinished=false,healthCheck=null,lastInbox=null,activeLease=null,expectedSend=null,outgoingEvidence=null,humanHeld=false,humanControl=null;
   const deliveryLedger=dependencies.deliveryLedger||require("./virtusDeliveryLedger");
   let closedBrowserTimer=null,recoveringClosedBrowser=false,nextTransportRecoveryAt=0,transportRecoveryDelay=2000;
@@ -65,11 +65,19 @@ async function create({nome,onState=()=>{},dependencies={}}){
     browser.on('targetcreated',target=>target.page().then(page=>{if(page)watch(page)}).catch(()=>{}));
     browser.once('disconnected',()=>{api.close().catch(()=>{})});
    },
-   finishBoot(){startupFinished=true;bootResolve()},
+   finishBoot(){bootFinishRequested=true;if(!runtimeStartupPending){startupFinished=true;bootResolve()}},
    async withRuntimeStartup(action){
     // First startup is already covered by boot(). A restarted runtime must
     // obtain a fresh turn before any navigation or inbox preparation.
-    if(!startupFinished&&turn.state==='online')return action();
+    if(runtimeStartupPending)return runtimeStartupPending;
+    if(!startupFinished&&turn.state==='online'){
+      // The runtime requests finishBoot before its final asynchronous setup.
+      // Retain the original chair until the entire initializer has settled.
+      runtimeStartupPending=Promise.resolve().then(action).catch(error=>{
+        api.noteInbox({ok:false,state:'incomplete',reason:String(error.message||error)});bootFinishRequested=true;throw error;
+      }).finally(()=>{runtimeStartupPending=null;if(bootFinishRequested){startupFinished=true;bootResolve()}});
+      return runtimeStartupPending;
+    }
     let runner;
     await api.run('warm',async()=>{lastInbox=null;runner=await action();return lastInbox||{ok:false,state:'incomplete',reason:'startup_inbox_unconfirmed'}},{startup:true});
     return runner;
