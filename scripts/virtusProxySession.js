@@ -134,6 +134,14 @@ async function create({nome,onState=()=>{},dependencies={}}){
           if(!state.ready)await documents.ensure({page,onRecovery:e=>api.noteInbox({ok:false,state:'recovering_browser_document',reason:e.reason})});
           if(lastNetworkAt<reconnectAt)throw Error('virtus_reconnect_not_confirmed');
         }
+        // A busy runtime queue can keep the passive observer from running.
+        // Repair its unverified inbox on this same healthy chair before the
+        // queued action proceeds, rather than waiting for an idle queue.
+        if(lastInbox?.ok!==true&&observerOptions&&!turnOptions?.preparesInbox){
+          const prepared=await observerOptions.prepareInbox();
+          api.noteInbox(prepared||{ok:false,state:'incomplete',reason:'inbox_preparation_unconfirmed'});
+          if(prepared?.ok!==true)return lastInbox;
+        }
         if(intent==='reply'&&healthCheck){const health=await healthCheck();if(!health.ok)throw Error('virtus_account_blocked:'+health.state)}
         return await action(lease);
       }finally{if(expectedSend?.delivery){deliveryLedger.markUncertain?.(expectedSend.delivery);expectedSend=null}visitIntent=null;activeLease=null;while(burst.length)burst.shift().reject(Error('virtus_visit_ended_before_reply'))}
@@ -205,7 +213,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
     if(stopped||humanHeld||!observerOptions)return {ok:true,skipped:true,reason:'virtus_not_available'};
     if(['online','releasing'].includes(turn.state)||turn.currentIntent==='reply'&&turn.state==='waiting')return {ok:true,skipped:true,reason:'virtus_already_has_turn'};
     const options=observerOptions;if(!await options.canObserve())return {ok:true,skipped:true,reason:'virtus_observer_guard'};turn.cancelWaitingObservation();lastObserveAttemptAt=Date.now();
-    return api.run('warm',()=>api.performVisit(options),{lease});
+    return api.run('warm',()=>api.performVisit(options),{lease,preparesInbox:true});
    },
    stopObserver(version){if(version!==undefined&&version!==observerVersion)return;observerOptions=null;(dependencies.clearObserverInterval||clearInterval)(timer);timer=null},
    startObserver({canObserve=()=>true,prepareInbox=async()=>{},describeGuard=()=>null}={}){
@@ -221,7 +229,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
       const revisitMs=dependencies.revisitMs??(needsStartupRepair?60000:Math.max(15000,Math.min(1800000,Number(target)||(activity.snapshot().engaged?15000:60000))));
       if(lastObserveAttemptAt&&Date.now()-lastObserveAttemptAt<revisitMs){observerSkipReason='revisit_interval';return}
       lastObserveAttemptAt=Date.now();observerBusy=true;
-      try{await api.run(needsStartupRepair?'warm':activity.snapshot().engaged?'engaged':'observe',()=>api.performVisit(options))}catch(error){if(error.message!=='virtus_observation_superseded_by_human')api.noteInbox({ok:false,state:'incomplete',reason:String(error.message||error),details:error.details||null});onState({...api.snapshot(),error:String(error.message||error)})}
+      try{await api.run(needsStartupRepair?'warm':activity.snapshot().engaged?'engaged':'observe',()=>api.performVisit(options),{preparesInbox:true})}catch(error){if(error.message!=='virtus_observation_superseded_by_human')api.noteInbox({ok:false,state:'incomplete',reason:String(error.message||error),details:error.details||null});onState({...api.snapshot(),error:String(error.message||error)})}
       finally{observerBusy=false}
     };
     timer=(dependencies.setObserverInterval||setInterval)(()=>tick().catch(error=>onState({...api.snapshot(),error:String(error.message||error)})),5000);timer.unref?.();return version;

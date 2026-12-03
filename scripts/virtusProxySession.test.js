@@ -20,6 +20,29 @@ async function operationalFixture(observerDependencies={}){
  const session=await create({nome:'test',dependencies:{onTrace:async()=>{},deliveryLedger:{accountBlocked:()=>false},...observerDependencies,allowPilot:true,confirmationTimeoutMs:20,config:{virtus:{proxyEnabled:true}},Client,cp2:{ensureConfig:async()=>{},readConfig:()=>({}),begin:async()=>({hop:{port:1},snapshot:()=>({healthy:true}),possibleSideEffect:async()=>calls.push('mark'),confirm:()=>calls.push('confirmed'),close:async()=>calls.push('release')})},rails:{createDirectSwitch:()=>rail,proveThroughRail:async()=>'{"ip":"fixture"}',readExit:x=>x}}});
  const page={url:()=> 'https://www.facebook.com/messages',on:()=>{},setOfflineMode:async offline=>{if(!offline)session.noteNetwork()},waitForFunction:async()=>{}};session.attach({pages:async()=>[page],on:()=>{},once:()=>{},isConnected:()=>true});return {session,calls,page};
 }
+
+test('queued work repairs a reconciled inbox on its own chair when the passive observer is busy',async()=>{
+ const {session,calls}=await operationalFixture({setObserverInterval:()=>({unref(){}}),clearObserverInterval(){}});let prepared=0,worked=0;
+ session.noteInbox({ok:false,state:'incomplete',reason:'transport_reconciled_requires_inbox_check'});
+ session.startObserver({canObserve:()=>false,prepareInbox:async()=>{assert.equal(session.snapshot().state,'online');prepared++;return {ok:true,state:'marketplace_ready'}}});
+ await session.run('observe',async()=>{assert.equal(session.snapshot().lastInbox.ok,true);worked++;return {ok:true}});
+ assert.equal(prepared,1);assert.equal(worked,1);assert.equal(calls.filter(x=>x==='connect').length,1);assert.equal(calls.filter(x=>x==='release').length,1);await session.close();
+});
+
+test('queued reply cannot proceed past an incomplete inbox and retries validation on the next chair',async()=>{
+ const {session}=await operationalFixture({setObserverInterval:()=>({unref(){}}),clearObserverInterval(){}});let prepared=0,worked=0;
+ session.noteInbox({ok:false,state:'incomplete',reason:'transport_reconciled_requires_inbox_check'});
+ session.startObserver({canObserve:()=>false,prepareInbox:async()=>{prepared++;return prepared===1?{ok:false,state:'incomplete',reason:'document_loading'}:{ok:true,state:'marketplace_ready'}}});
+ const action=async()=>{worked++;return {ok:true}};
+ assert.equal((await session.run('reply',action)).reason,'document_loading');assert.equal(worked,0);assert.equal(session.snapshot().lastInbox.ok,false);
+ assert.equal((await session.run('reply',action)).ok,true);assert.equal(prepared,2);assert.equal(worked,1);assert.equal(session.snapshot().lastInbox.ok,true);await session.close();
+});
+
+test('healthy inbox does not add another preparation to queued work',async()=>{
+ const {session}=await operationalFixture({setObserverInterval:()=>({unref(){}}),clearObserverInterval(){}});
+ session.noteInbox({ok:true,state:'marketplace_ready'});session.startObserver({canObserve:()=>false,prepareInbox:async()=>assert.fail('healthy inbox repeated')});
+ assert.equal(await session.run('observe',async()=>true),true);await session.close();
+});
 test('human queued cancellation releases the request and a new visit still works',async()=>{
  const {session,calls}=await operationalFixture();
  const original=session.turn.acquire;let requested;
