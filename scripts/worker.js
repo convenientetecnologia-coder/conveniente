@@ -2170,6 +2170,7 @@ function refuseOutsideCadastroMark(nome) {
 
 async function recordLoginFlow(nome,event){
  await manifestStore.update(nome,m=>(m?.accountFlags?.captchaCheckpoint===true||m?.accountFlags?.accountCodeEmail===true||m?.accountFlags?.accountCodePhone===true||m?.accountFlags?.accountCodeWhatsapp===true)?m:({...m,loginFlow:require('./loginFlowState').evolve(m?.loginFlow,event)}));
+ if(event?.error&&require('./stockProvisionRetry').isTransient(event.error))_cadastroCredentialRecoveryDone=false;
 }
 
 async function setLoginRequiredFlag(nome, { reason = '', source = '' } = {}) {

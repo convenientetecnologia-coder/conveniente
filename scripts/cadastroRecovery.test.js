@@ -87,3 +87,14 @@ test('ambiguous old checkpoint is inspected once by the new settling flow, witho
  assert.equal(eligible({...d.perfis.a,checkpointRecoveryVersion:0},{...m,accountFlags:{accountCodeEmail:true}}),false);
  assert.equal(eligible({...want,provisioningResult:{state:'blocked',error:'configure_blocked_checkpoint_captcha'}},m),false);
 });
+
+test('a fresh interrupted relogin without an old cadastro result gets recovery without erasing its real submission budget',async()=>{
+ const m={...manifest,stockAccountId:42,loginFlow:{at:200,stage:'incomplete',error:'configure_virtus_stop_timeout'},accountFlags:{loginRequired:true,loginReason:'hacked_review',loginAttemptCount:1,loginRemediateFailed:true,loginRemediateFailedReason:'login_remediate_failed'}};
+ let d={perfis:{a:{active:true,credentialRecoveryVersion:5}}};
+ assert.deepEqual(await recover({snapshot:structuredClone(d),read:async()=>m,update:async f=>{d=f(d)},now:()=>300}),['a']);
+ assert.equal(m.accountFlags.loginAttemptCount,1);
+ assert.equal(d.perfis.a.credentialRecoveryPreviousResult.error,'configure_virtus_stop_timeout');
+ d.perfis.a.provisioningPending=false;
+ assert.equal(eligible(d.perfis.a,m),false);
+ assert.equal(eligible({credentialRecoveryVersion:5},{...m,accountFlags:{...m.accountFlags,accountCodeEmail:true}}),false);
+});

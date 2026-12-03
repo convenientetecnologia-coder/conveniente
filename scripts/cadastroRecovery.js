@@ -7,7 +7,8 @@ function eligible(want,manifest){
  if(Number(want.credentialRecoveryVersion)>=5&&!freshTechnical&&!checkpointRecovery)return false;
  const flags=manifest?.accountFlags||{},technicalFlag=require('./loginTechnicalRecovery').eligible(flags)||(flags.loginRequired===true&&require('./stockProvisionRetry').isTransient(manifest?.loginTechnicalRecovery?.previousReason)&&manifest?.loginFlow?.stage!=='verified');
  const budgetFlag=flags.loginRequired===true&&flags.loginRemediateFailedReason==='login_attempt_budget'&&!['password_rejected','credentials_rejected'].includes(flow.stage);
- const result=want.provisioningResult||((technicalFlag||budgetFlag)?{state:'failed',error:flags.loginRemediateFailedReason}:null);
+ const interrupted=flags.loginRequired===true&&freshTechnical;
+ const result=want.provisioningResult||((technicalFlag||budgetFlag||interrupted)?{state:'failed',error:interrupted?flow.error:flags.loginRemediateFailedReason}:null);
  if(!result||!['blocked','failed'].includes(result.state))return false;
  if(['banned','captchaCheckpoint','idVirtus','identityRequired','identitySubmitted','twoFactor','whatsappConfirm','accountCodePhone','accountCodeWhatsapp','accountCodeEmail','marketplaceDisabled','appealSubmitted'].some(k=>flags[k]===true))return false;
  const attempts=Number(flags.loginAttemptCount||0);
@@ -30,7 +31,7 @@ async function recover({snapshot,read,update,allow=()=>true,audit=()=>{},now=Dat
   await update(d=>{const current=d.perfis?.[nome];
    if(!eligible(current,manifest)||JSON.stringify(current.provisioningResult)!==JSON.stringify(want.provisioningResult))return d;
    const {provisioningResult,...keep}=current;
-   d.perfis[nome]={...keep,active:false,virtus:'off',provisioningPending:true,provisioningAttempts:0,provisioningNextAt:now(),credentialRecoveryVersion:5,credentialRecoveryFlowAt:Number(manifest.loginFlow?.at||0),credentialRecoveryPreviousResult:provisioningResult||{state:'failed',error:manifest.accountFlags?.loginRemediateFailedReason}};
+   d.perfis[nome]={...keep,active:false,virtus:'off',provisioningPending:true,provisioningAttempts:0,provisioningNextAt:now(),credentialRecoveryVersion:5,credentialRecoveryFlowAt:Number(manifest.loginFlow?.at||0),credentialRecoveryPreviousResult:provisioningResult||{state:'failed',error:require('./stockProvisionRetry').isTransient(manifest.loginFlow?.error)?manifest.loginFlow.error:manifest.accountFlags?.loginRemediateFailedReason}};
    if(provisioningResult?.error==='configure_blocked_url_checkpoint')d.perfis[nome].checkpointRecoveryVersion=1;
    changed=true;return d;
   });

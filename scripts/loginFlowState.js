@@ -37,6 +37,7 @@ function summarize(profile) {
 
   if (flow.stage === 'verified' && !p.loginRequired && !p.loginRemediateFailed) return null;
   let key = flow.stage;
+  if(key==='incomplete'&&retry.isTransient(flow.error))key='technical_wait';
   if (flow.error === 'configure_blocked_url_checkpoint') key = 'security_review';
   if (!labels[key]) {
     if (p.loginRemediateFailed) key = retry.isTransient(p.loginRemediateFailedReason) ? 'technical_wait' : 'incomplete';

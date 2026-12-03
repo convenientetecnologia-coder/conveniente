@@ -30,3 +30,9 @@ test('a failed login measurement cannot block registration as invalid cookies',(
  assert.equal(require('./accountProvisioningState').restriction('still_login_required:probe_failed'),null);
  assert.equal(isTransient('still_login_required:login_form'),false);
 });
+
+test('stopping an unfinished Virtus runtime is technical, not a failed password',()=>{
+ assert.equal(isTransient('configure_virtus_stop_timeout'),true);
+ assert.equal(require('./accountProvisioningState').restriction('configure_virtus_stop_timeout'),null);
+ assert.equal(require('./loginFlowState').summarize({loginFlow:{stage:'incomplete',error:'configure_virtus_stop_timeout'}}).key,'technical_wait');
+});
