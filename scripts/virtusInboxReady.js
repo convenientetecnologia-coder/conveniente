@@ -16,9 +16,9 @@ async function wait({probe,network=()=>({}),clock=Date.now,sleep=ms=>new Promise
  const start=clock();let stableSince=null,lastSignature=null,last,lastNetwork;
  while(clock()-start<=timeoutMs){
   last=await probe();const net=network(),now=clock();const fresh=!net.connectedAt||net.lastNetworkAt>=net.connectedAt;
-  lastNetwork={freshNetwork:fresh,pendingRelevant:net.pending||0,pendingRequests:net.pendingRequests||[],connectionAgeMs:net.connectedAt?Math.max(0,now-net.connectedAt):null,lastNetworkAgeMs:net.lastNetworkAt?Math.max(0,now-net.lastNetworkAt):null};
+  lastNetwork={freshNetwork:fresh,pendingRelevant:net.pending||0,rawPending:net.rawPending??net.pending??0,pendingRequests:net.pendingRequests||[],ignoredRequests:net.ignoredRequests||[],completedMessagingAt:net.completedMessagingAt||0,connectionAgeMs:net.connectedAt?Math.max(0,now-net.connectedAt):null,lastNetworkAgeMs:net.lastNetworkAt?Math.max(0,now-net.lastNetworkAt):null};
   if(last.ready&&fresh&&!(net.pending>0)){if(last.signature!==lastSignature)stableSince=now;else if(stableSince===null)stableSince=now;lastSignature=last.signature;
-   if(now-start>=minimumMs&&now-stableSince>=stableMs)return {...last,waitedMs:now-start,freshNetwork:fresh,pendingRelevant:net.pending||0};
+   if(now-start>=minimumMs&&now-stableSince>=stableMs)return {...last,waitedMs:now-start,...lastNetwork};
   }else{stableSince=null;lastSignature=null}
   await sleep(pollMs);
  }

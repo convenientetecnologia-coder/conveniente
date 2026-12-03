@@ -20,3 +20,12 @@ test('cadastro, configuration and opening barrier stay distinct from rejected cr
  c.configurando=true;assert.equal(assess({ctrl:c}).reason,'configuring');
  assert.equal(assess({}).reason,'browser_closed');
 });
+
+test('old successful inbox cannot hide an hours-long blocked visit; a normal chair wait remains working',()=>{
+ const c=ctrl({ok:true,at:1000}),snapshot={lastInbox:{ok:true,at:1000},state:'waiting',lastTurn:{requestedAt:2000},rotation:{coldIntervalMs:400000}};
+ c.browser.__ctVirtusProxy.snapshot=()=>snapshot;
+ assert.equal(assess({ctrl:c,now:200000}).working,true);
+ assert.equal(assess({ctrl:c,now:2000000}).reason,'virtus_visit_stalled');
+ snapshot.lastInbox.at=1999000;assert.equal(assess({ctrl:c,now:2000000}).working,true);
+ snapshot.lastInbox.at=1000;snapshot.rotation.coldIntervalMs=1500000;assert.equal(assess({ctrl:c,now:2000000}).working,true);
+});

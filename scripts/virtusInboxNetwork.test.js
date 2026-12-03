@@ -8,3 +8,31 @@ test('pending diagnostics contain operation name and HTTP phase without cookies,
  page.emit('requestfinished',req);assert.deepEqual(read(),[]);assert.equal(page.__ctVirtusPendingInbox.size,0);
  assert.equal(describe({url:()=> 'https://example.com/api/graphql'}),null);
 });
+
+test('fresh finished messaging response permits persistent streams but never unresolved finite or unacknowledged queries',()=>{
+ let now=100;const page=new EventEmitter(),read=observe(page,{clock:()=>now});
+ const request=(name)=>({url:()=> 'https://www.facebook.com/api/graphql/',postData:()=> 'fb_api_req_friendly_name='+name});
+ const respond=(r,type='application/json',cached=false)=>page.emit('response',{request:()=>r,status:()=>200,headers:()=>({'content-type':type}),fromCache:()=>cached});
+ const stream=request('MWInboxLiveQuery'),background=request('CometNotificationsQuery'),unknown=request('UnknownQuery');
+ for(const r of [stream,background,unknown])page.emit('request',r);respond(stream,'multipart/mixed');respond(background);respond(unknown);
+ assert.equal(read.network(50).pending,3);
+ const completed=request('MWInboxInitialQuery');page.emit('request',completed);respond(completed);now=200;page.emit('requestfinished',completed);
+ assert.equal(read.network(50).pending,1);assert.equal(read.network(50).rawPending,3);assert.equal(page.__ctVirtusPendingInbox.size,3);
+ page.emit('requestfinished',unknown);assert.equal(read.network(50).pending,0);
+ assert.equal(read.network(201).pending,2);
+ const missingHeaders=request('MWInboxLiveQuery');page.emit('request',missingHeaders);assert.equal(read.network(50).pending,1);
+});
+
+test('cache, failed request or unrelated completed query never proves a fresh messaging sync',()=>{
+ const page=new EventEmitter(),read=observe(page,{clock:()=>100}),req=name=>({url:()=> 'https://www.facebook.com/api/graphql/',postData:()=> 'fb_api_req_friendly_name='+name});
+ const stream=req('MWInboxLiveQuery');page.emit('request',stream);page.emit('response',{request:()=>stream,status:()=>200,headers:()=>({'content-type':'multipart/mixed'})});
+ for(const [name,cached,failed]of [['MWInboxInitial',true,false],['MWInboxInitial',false,true],['CometNotificationsQuery',false,false]]){
+  const r=req(name);page.emit('request',r);page.emit('response',{request:()=>r,status:()=>200,headers:()=>({}),fromCache:()=>cached});page.emit(failed?'requestfailed':'requestfinished',r);assert.equal(read.network(50).pending,1);
+ }
+});
+
+test('finishing an old buffered response after reconnect is not a new messaging response',()=>{
+ let now=100;const page=new EventEmitter(),read=observe(page,{clock:()=>now}),req=()=>({url:()=> 'https://www.facebook.com/api/graphql/',postData:()=> 'fb_api_req_friendly_name=MWInboxQuery'});
+ const stream=req(),old=req();for(const r of [stream,old]){page.emit('request',r);page.emit('response',{request:()=>r,status:()=>200,headers:()=>({'content-type':'multipart/mixed'})})}
+ now=200;page.emit('requestfinished',old);assert.equal(read.network(150).pending,1);
+});

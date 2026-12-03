@@ -82,7 +82,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
    noteNetwork(){lastNetworkAt=Date.now()},
    noteSyncNetwork(){lastSyncNetworkAt=Date.now()},
    noteBootGate(result){lastBootGate={...result};onState(api.snapshot())},
-   visitNetwork(page){return {connectedAt,lastNetworkAt:lastSyncNetworkAt,pending:page?.__ctVirtusPendingInbox?.size||0,pendingRequests:page?.__ctVirtusInboxNetwork?.()||[]}},
+   visitNetwork(page){return {connectedAt,lastNetworkAt:lastSyncNetworkAt,...(page?.__ctVirtusInboxNetwork?.network(connectedAt)||{pending:page?.__ctVirtusPendingInbox?.size||0})}},
    setHealthCheck(fn){healthCheck=fn},
    noteInbox(result){lastInbox={...result,at:Date.now()};onState(api.snapshot())},
    snapshot(){return {...turn.snapshot(),bootstrapOutcome,lastNetworkAt,humanHeld,human:humanControl?.status()||null,pilot:accountPilot,lastInbox,startupFinished,documentNavigations,lastDocumentNavigation,lastBootGate,rotation:rotationPolicy,lastReplyTiming,activity:activity.snapshot(),pendingBurst:burst.length,observer:{registered:!!observerOptions,lastTickAt:observerLastTickAt,skipReason:observerSkipReason,guard:observerOptions?.describeGuard?.()||null}}},
@@ -213,7 +213,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
       const revisitMs=dependencies.revisitMs??(needsStartupRepair?60000:Math.max(15000,Math.min(1800000,Number(target)||(activity.snapshot().engaged?15000:60000))));
       if(lastObserveAttemptAt&&Date.now()-lastObserveAttemptAt<revisitMs){observerSkipReason='revisit_interval';return}
       lastObserveAttemptAt=Date.now();observerBusy=true;
-      try{await api.run(needsStartupRepair?'warm':activity.snapshot().engaged?'engaged':'observe',()=>api.performVisit(options))}catch(error){api.noteInbox({ok:false,state:'incomplete',reason:String(error.message||error),details:error.details||null});onState({...api.snapshot(),error:String(error.message||error)})}
+      try{await api.run(needsStartupRepair?'warm':activity.snapshot().engaged?'engaged':'observe',()=>api.performVisit(options))}catch(error){if(error.message!=='virtus_observation_superseded_by_human')api.noteInbox({ok:false,state:'incomplete',reason:String(error.message||error),details:error.details||null});onState({...api.snapshot(),error:String(error.message||error)})}
       finally{observerBusy=false}
     };
     timer=(dependencies.setObserverInterval||setInterval)(()=>tick().catch(error=>onState({...api.snapshot(),error:String(error.message||error)})),5000);timer.unref?.();return version;

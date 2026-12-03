@@ -48,6 +48,15 @@ test('incomplete startup uses opening priority instead of the cold visit queue',
  session.startObserver({prepareInbox:async()=>({ok:false,state:'incomplete',reason:'document_loading'})});await tick();assert.deepEqual(intents,['warm']);
  session.noteInbox({ok:false,state:'blocked',health:'login'});await tick();assert.deepEqual(intents,['warm','observe']);await session.close();
 });
+
+test('canceling an observation before its chair arrives preserves prior inbox evidence without inventing readiness',async()=>{
+ for(const evidence of [null,{ok:true,state:'marketplace_ready'},{ok:false,state:'incomplete',reason:'document_loading'}]){
+  let tick;const {session}=await operationalFixture({revisitMs:0,setObserverInterval:fn=>{tick=fn;return {unref(){}}},clearObserverInterval(){}});
+  if(evidence)session.noteInbox(evidence);const before=session.snapshot().lastInbox;
+  session.run=async()=>{throw Error('virtus_observation_superseded_by_human')};session.startObserver();await tick();
+  assert.deepEqual(session.snapshot().lastInbox,before);await session.close();
+ }
+});
 test('humano aguarda cadeira e a devolve somente ao retomar',async()=>{const {session,calls}=await operationalFixture();await session.enterHuman();assert.equal(session.snapshot().humanHeld,true);assert.equal(calls.includes('release'),false);await session.leaveHuman();assert.equal(calls.at(-1),'release');assert.equal(session.snapshot().humanHeld,false);await session.close()});
 test('composer vazio não confirma: exige eco com mensagem e conversa correspondentes',async()=>{const {session,calls}=await operationalFixture();await session.run('reply',async()=>{await session.beforeSend({threadKey:'thread',text:'Resposta de teste'});session.recordOutgoing({threadKey:'wrong',text:'Resposta de teste',messageId:'wrong',messageAt:Date.now()});session.recordOutgoing({threadKey:'thread',text:'outro texto',messageId:'wrong',messageAt:Date.now()});session.recordOutgoing({threadKey:'thread',text:'Resposta de teste',messageId:'server-id',messageAt:Date.now()});assert.equal((await session.confirmSend()).messageId,'server-id')});assert.equal(calls.filter(x=>x==='mark').length,1);assert.equal(calls.filter(x=>x==='confirmed').length,1);await session.close()});
 test('eco histórico ou sem id não aprova envio nem repete ação',async()=>{const {session,calls}=await operationalFixture();await assert.rejects(session.run('reply',async()=>{await session.beforeSend({threadKey:'t',text:'olá'});session.recordOutgoing({threadKey:'t',text:'olá',messageId:'historical',messageAt:Date.now()-60000});session.recordOutgoing({threadKey:'t',text:'olá',messageAt:Date.now()});await session.confirmSend()}),/server_ack_unconfirmed/);assert.equal(calls.includes('confirmed'),false);assert.equal(calls.filter(x=>x==='mark').length,1);assert.equal(calls.at(-1),'release');await session.close()});

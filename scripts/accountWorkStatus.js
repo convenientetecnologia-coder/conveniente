@@ -1,5 +1,5 @@
 'use strict';
-function assess({ctrl,want={},flags={},loginFlow,authenticatedAt=0,batchHeld=false}={}){
+function assess({ctrl,want={},flags={},loginFlow,authenticatedAt=0,batchHeld=false,now=Date.now()}={}){
  const session=ctrl?.browser?.__ctVirtusProxy,snapshot=session?.snapshot()||null;
  const inbox=snapshot?.lastInbox;
  const proofAt=Math.max(Number(authenticatedAt)||0,inbox?.ok===true?Number(inbox.at)||0:0);
@@ -12,6 +12,7 @@ function assess({ctrl,want={},flags={},loginFlow,authenticatedAt=0,batchHeld=fal
  else if(['banned','captchaCheckpoint','marketplaceDisabled','twoFactor','idVirtus','identityRequired','identitySubmitted','whatsappConfirm','accountCodePhone','accountCodeWhatsapp','accountCodeEmail'].some(k=>flags[k]===true))reason='account_restriction';
  else if(session&&batchHeld)reason='opening_batch';
  else if(session&&inbox?.ok!==true)reason=inbox?.reason||'inbox_not_verified';
+ else if(session&&snapshot.state==='waiting'&&snapshot.lastTurn?.requestedAt>0&&now-snapshot.lastTurn.requestedAt>Math.max(1800000,2*(Number(snapshot.rotation?.coldIntervalMs)||0))&&Math.max(Number(inbox?.at)||0,Number(snapshot.lastCheckedAt)||0)<=snapshot.lastTurn.requestedAt)reason='virtus_visit_stalled';
  else if(loginStatus)reason='login_unresolved';
  else if(!ctrl.trabalhando)reason='automation_stopped';
  return {working:reason===null,virtusOnline:reason===null&&!!ctrl?.virtus,reason,loginStatus};
