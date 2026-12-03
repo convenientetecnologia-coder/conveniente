@@ -327,24 +327,46 @@ async function createCluster() {
     }
   }
 
+  const cellConnectInFlight = new Map();
+  const cellReconnectTimers = new Map();
   function bindCellSocket(child, idx, sock) {
-    try { if (child.socket && child.socket !== sock) child.socket.destroy(); } catch {}
+    const current = children[idx] || child;
+    const old = new Set([child.socket, current.socket]);
+    const timer = cellReconnectTimers.get(idx);
+    if (timer) { clearTimeout(timer); cellReconnectTimers.delete(idx); }
     child.socket = sock;
+    current.socket = sock;
     try { sock.setNoDelay(true); } catch {}
     child.netSend = (obj) => writeJsonLine(sock, obj);
+    current.netSend = child.netSend;
     attachLineParser(sock, (msg) => handleCellInbound(child, idx, msg));
     sock.on('close', () => {
+      const owner = children[idx] || child;
+      // Replacing an old socket must never reconnect it over its successor.
+      if (owner.socket !== sock) return;
+      owner.socket = null;
       if (child.socket === sock) child.socket = null;
-      if (isShuttingDown || child.deadHandled) return;
-      if (cellRegistry.pidAlive(child.pid)) {
-        setTimeout(() => { connectCellSocket(child, idx).catch(() => {}); }, 400);
+      if (isShuttingDown || owner.deadHandled || cellReconnectTimers.has(idx)) return;
+      if (cellRegistry.pidAlive(owner.pid)) {
+        const retry = setTimeout(() => {
+          cellReconnectTimers.delete(idx);
+          const target = children[idx] || owner;
+          if (!isShuttingDown && !target.deadHandled && !target.socket) connectCellSocket(target, idx).catch(() => {});
+        }, 400);
+        cellReconnectTimers.set(idx, retry);
       }
     });
     sock.on('error', () => {});
+    for (const previous of old) try { if (previous && previous !== sock) previous.destroy(); } catch {}
   }
 
   function connectCellSocket(child, idx) {
-    return new Promise((resolve) => {
+    if (isShuttingDown) return Promise.resolve(false);
+    const current = children[idx] || child;
+    const sameProcess = child === current || !child.pid || !current.pid || Number(child.pid) === Number(current.pid);
+    if (sameProcess && current.socket && !current.socket.destroyed && !current.socket.connecting) return Promise.resolve(true);
+    if (cellConnectInFlight.has(idx)) return cellConnectInFlight.get(idx);
+    const attempt = new Promise((resolve) => {
       const port = Number(child.port);
       const sock = net.connect({ host: '127.0.0.1', port });
       const fail = () => {
@@ -352,6 +374,7 @@ async function createCluster() {
         resolve(false);
       };
       sock.once('connect', () => {
+        if (isShuttingDown) return fail();
         try { sock.setTimeout(0); } catch {}
         bindCellSocket(child, idx, sock);
         try {
@@ -362,6 +385,9 @@ async function createCluster() {
       sock.once('error', fail);
       sock.setTimeout(4000, fail);
     });
+    const pending = attempt.finally(() => { if (cellConnectInFlight.get(idx) === pending) cellConnectInFlight.delete(idx); });
+    cellConnectInFlight.set(idx, pending);
+    return pending;
   }
 
   function applyFreshCellTarget(target, fresh, idx) {
