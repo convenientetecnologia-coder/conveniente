@@ -1,5 +1,5 @@
 'use strict';
-const CAPTCHA_ERRORS=new Set(['captcha_checkpoint','checkpoint_captcha','captcha_after_cookie_continue_password']);
+const CAPTCHA_ERRORS=new Set(['captcha_checkpoint','checkpoint_captcha','captcha_after_cookie_continue_password','configure_blocked_checkpoint_captcha','configure_blocked_captcha_persona','configure_blocked_recaptcha_enterprise']);
 function captchaResult(want,manifest){
  const r=want?.provisioningResult;
  if(r?.state!=='blocked'||r.reason!=='captcha_checkpoint'||!CAPTCHA_ERRORS.has(r.error))return false;

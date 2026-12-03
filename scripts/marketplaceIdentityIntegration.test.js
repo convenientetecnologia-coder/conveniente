@@ -30,8 +30,9 @@ test('next normal post confirms only a mature probe, never requires an extra 15 
 test('required identity uses the prior probe even across day boundary then restarts 24h',async()=>{
  const f=fixture({probe:{listingId:'123456789',createdAt:1000+identity.HOLD_MS,title:'older listing'},decision:'required',action:true});await f.run();assert.deepEqual(f.calls,['firstAny','wizard']);assert(identity.state(f.man()).pending);assert.equal(f.man().marketplaceIdentity.submittedAt,f.now);assert.equal(f.man().marketplaceIdentity.probe,null);
 });
-test('missing evidence never releases pending coverage or claims cookies/login failed',async()=>{
- const f=fixture({probe:{listingId:'123456789',createdAt:1000+identity.HOLD_MS},decision:'unknown'}),r=await f.run();assert.equal(r.reason,'identity_probe_unconfirmed');assert(identity.state(f.man()).pending);assert.deepEqual(f.calls,[]);assert.equal(f.man().marketplaceIdentity.probe.listingId,'987654321');
+test('missing evidence preserves the mature probe and never releases coverage or claims cookies/login failed',async()=>{
+ const f=fixture({probe:{listingId:'123456789',createdAt:1000+identity.HOLD_MS},decision:'unknown'}),r=await f.run();assert.equal(r.reason,'identity_probe_unconfirmed');assert(identity.state(f.man()).pending);assert.deepEqual(f.calls,[]);assert.equal(f.man().marketplaceIdentity.probe.listingId,'123456789');
+ assert.equal(f.man().marketplaceIdentity.lastCheck.decision,'unknown');
 });
 test('an earlier publication cannot become the recovery probe before the hold expires',async()=>{
  const f=fixture();f.man().lastRobeSubmission.confirmedAt=999;const r=await f.run();assert.equal(r.reason,'identity_probe_unconfirmed');assert.equal(f.man().marketplaceIdentity.probe,null);

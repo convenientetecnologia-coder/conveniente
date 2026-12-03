@@ -17,3 +17,18 @@ test('passive seller data can confirm a live owned listing but cannot infer appr
  assert.equal((await read({},probe,f)).decision,'clear');
  const bad=fixture([{found:false}]);bad.readData=async()=>({found:true,ownListing:true,listingId:probe.listingId,status:200});assert.equal((await read({},probe,bad)).decision,'unknown');
 });
+
+test('SPA missing evidence refreshes once and waits for stable current seller evidence',async()=>{
+ const f=fixture([{found:false}]);let refreshed=0;f.maxMs=16000;
+ f.readData=async()=>refreshed?{found:true,ownListing:true,listingId:probe.listingId,active:true,source:'seller_listing_data'}:{found:false};
+ f.recover=async()=>refreshed++;
+ const result=await read({},probe,f);assert.equal(result.decision,'clear');assert.equal(refreshed,1);assert.equal(result.reloaded,true);
+});
+test('a current explicit ID requirement overrides an optimistic visible card',async()=>{
+ const f=fixture([card]);f.readData=async()=>({...card,identityRequired:true,source:'seller_listing_data'});
+ assert.equal((await read({},probe,f)).decision,'required');
+});
+test('unknown evidence reports its exact cause and never clears just because refresh completed',async()=>{
+ const f=fixture([{found:false,reason:'exact_seller_card_not_loaded',matchedLinks:0}]);f.maxMs=13000;let count=0;f.recover=async()=>count++;
+ const result=await read({},probe,f);assert.equal(count,1);assert.equal(result.decision,'unknown');assert.equal(result.reason,'exact_seller_card_not_loaded');
+});

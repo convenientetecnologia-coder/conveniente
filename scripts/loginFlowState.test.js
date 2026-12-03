@@ -13,6 +13,12 @@ test('continue entry survives password and verification stages',()=>{let a=flow.
 test('technical errors and generic legacy failures never imply rejected password',()=>{for(const error of ['kill_guard_until','login_form_not_found','login_result_unconfirmed'])assert.equal(flow.evolve(null,{error}).stage,'technical_wait');assert.equal(flow.summarize({loginRemediateFailed:true,loginRemediateFailedReason:'login_remediate_failed'}).key,'incomplete');assert.equal(flow.evolve(null,{error:'password_rejected'}).stage,'password_rejected')});
 test('hard restrictions take precedence and verified login clears its badge',()=>{for(const k of ['banned','captchaCheckpoint','twoFactor','identityRequired','marketplaceDisabled'])assert.equal(flow.summarize({[k]:true,loginRequired:true,loginFlow:{stage:'password'}}),null);assert.equal(flow.summarize({loginFlow:{stage:'verified'}}),null)});
 
+test('security UI and incomplete measurement never become a rejected or unfinished credential attempt',()=>{
+ assert.equal(flow.summarize({loginRequired:true,loginReason:'hacked_review',loginFlow:{stage:'verified'}}),null);
+ assert.equal(flow.summarize({loginFlow:{stage:'incomplete',error:'configure_blocked_url_checkpoint'}}).key,'security_review');
+ assert.equal(flow.evolve(null,{error:'still_login_required:probe_failed'}).stage,'technical_wait');
+});
+
 test('newer confirmed publication supersedes old login history, while current or newer gates remain visible', () => {
  const {summarize,authenticated}=require('./loginFlowState');
  const flow={stage:'incomplete',at:100,error:'login_not_completed'};

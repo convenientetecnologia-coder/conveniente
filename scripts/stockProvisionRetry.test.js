@@ -24,3 +24,9 @@ test('lost interaction lease is a technical deferral, not invalid credentials',(
  const retry=require('./stockProvisionRetry');for(const e of ['interaction_without_healthy_proxy_turn:cadastro','interaction_without_healthy_proxy_turn:virtus','mobile_transport_not_healthy','virtus_transport_lost_during_turn'])assert.equal(retry.isTransient(e),true,e);
  for(const e of ['still_login_required:login_form','invalid_cookie','checkpoint_captcha'])assert.equal(retry.isTransient(e),false,e);
 });
+
+test('a failed login measurement cannot block registration as invalid cookies',()=>{
+ assert.equal(isTransient('still_login_required:probe_failed'),true);
+ assert.equal(require('./accountProvisioningState').restriction('still_login_required:probe_failed'),null);
+ assert.equal(isTransient('still_login_required:login_form'),false);
+});

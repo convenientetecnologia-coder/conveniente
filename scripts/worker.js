@@ -13784,6 +13784,8 @@ const handlers = {
 
       const reasonPriority = (r) => {
         const s = String(r || '').toLowerCase();
+        if (s === 'url_checkpoint') return -1;
+        if (s === 'probe_failed') return -2;
         if (s.includes('two_factor') || s.includes('2fa')) return 6;
         if (s.includes('identity')) return 5;
         if (s.includes('captcha')) return 4;
@@ -13896,6 +13898,14 @@ const handlers = {
           best = scanned.best;
           bestPage = scanned.bestPage;
         } catch {}
+        if (require('./cadastroCheckpoint').ambiguous({best})) {
+          const settled = await require('./cadastroCheckpoint').settle({
+            initial: {best,bestPage}, scan: scanHardBlock,
+            assertHealthy: () => ctrl.browser.__ctCadastroProxy?.assertHealthy()
+          });
+          best=settled.best;bestPage=settled.bestPage;
+          provisionAudit.append({ts:Date.now(),event:'configure_checkpoint_surface_settled',nome,reason:best?.reason||'no_gate'});
+        }
         try {
           const pages = await ctrl.browser.pages().catch(() => []);
           for (const pg of (pages || []).slice(0, 8)) {
@@ -18125,6 +18135,7 @@ perfis.push({
   marketplaceIdentitySubmittedAt:marketplaceIdentity.submittedAt||null,
   marketplaceIdentityHoldUntil:marketplaceIdentity.holdUntil||null,
   marketplaceIdentityProbe:marketplaceIdentity.probe||null,
+  marketplaceIdentityLastCheck:marketplaceIdentity.lastCheck||null,
   robeIdPhoneDoneToday,
   renovadosLastCount: effectiveRenovadosLastCount,
   renovadosAt: effectiveRenovadosAt,

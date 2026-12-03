@@ -5,7 +5,8 @@ const labels = {
   continue: 'Login: continuar', continue_loading: 'Login: carregando após continuar', password: 'Login: senha', credentials: 'Login: e-mail e senha',
   verifying: 'Login: verificando', welcome_loading: 'Login: concluindo boas-vindas', technical_wait: 'Login: falha técnica',
   password_rejected: 'Login: senha rejeitada', credentials_rejected: 'Login: dados rejeitados',
-  missing_credentials: 'Login: dados ausentes', incomplete: 'Login: tentativa não concluída'
+  missing_credentials: 'Login: dados ausentes', incomplete: 'Login: tentativa não concluída',
+  security_review: 'Conta: verificação de segurança não identificada'
 };
 function evolve(previous, event, now = Date.now()) {
   const state = { ...(event.stage === 'queued' ? {} : previous || {}), version: 1, at: now };
@@ -28,7 +29,7 @@ function evolve(previous, event, now = Date.now()) {
 }
 function summarize(profile) {
   const p = profile || {}, reason = String(p.loginReason || '').toLowerCase();
-  if (p.accountCodeEmail || p.accountCodePhone || p.accountCodeWhatsapp || p.whatsappConfirm || p.banned || p.captchaCheckpoint || p.marketplaceDisabled || p.twoFactor || p.idVirtus || p.identityRequired || p.identitySubmitted || /captcha|checkpoint|identity|two_factor|2fa|consent/.test(reason)) return null;
+  if (p.accountCodeEmail || p.accountCodePhone || p.accountCodeWhatsapp || p.whatsappConfirm || p.banned || p.captchaCheckpoint || p.marketplaceDisabled || p.twoFactor || p.idVirtus || p.identityRequired || p.identitySubmitted || /captcha|checkpoint|identity|two_factor|2fa|consent|hacked_review|password_reset/.test(reason)) return null;
   const flow = p.loginFlow || {};
   const confirmedAt = Number(p.authenticatedAt || 0);
   const lastGateAt = Math.max(Number(flow.at || 0), Number(p.lastLoginRequiredAt || 0), Number(p.loginRemediateFailedAt || 0));
@@ -36,6 +37,7 @@ function summarize(profile) {
 
   if (flow.stage === 'verified' && !p.loginRequired && !p.loginRemediateFailed) return null;
   let key = flow.stage;
+  if (flow.error === 'configure_blocked_url_checkpoint') key = 'security_review';
   if (!labels[key]) {
     if (p.loginRemediateFailed) key = retry.isTransient(p.loginRemediateFailedReason) ? 'technical_wait' : 'incomplete';
     else if (/aymh|continuar|pre_screen/.test(reason)) key = 'continue';

@@ -76,3 +76,14 @@ test('technical anti-loop failures without a provisioning result get one bounded
  assert.equal(eligible({active:false},{...m,accountFlags:{...m.accountFlags,loginReason:'checkpoint_captcha',captchaCheckpoint:true}}),false);
  assert.equal(eligible({active:false},{...m,accountFlags:{...m.accountFlags,loginAttemptCount:3}}),false);
 });
+
+test('ambiguous old checkpoint is inspected once by the new settling flow, without retrying confirmed challenges',async()=>{
+ const m={...manifest,stockAccountId:42};
+ let d={perfis:{a:{credentialRecoveryVersion:5,provisioningResult:{state:'blocked',reason:'captcha_checkpoint',error:'configure_blocked_url_checkpoint',at:100}}}};
+ assert.deepEqual(await recover({snapshot:structuredClone(d),read:async()=>m,update:async f=>{d=f(d)},now:()=>200}),['a']);
+ assert.equal(d.perfis.a.checkpointRecoveryVersion,1);
+ d.perfis.a.provisioningPending=false;d.perfis.a.provisioningResult=d.perfis.a.credentialRecoveryPreviousResult;
+ assert.equal(eligible(d.perfis.a,m),false);
+ assert.equal(eligible({...d.perfis.a,checkpointRecoveryVersion:0},{...m,accountFlags:{accountCodeEmail:true}}),false);
+ assert.equal(eligible({...want,provisioningResult:{state:'blocked',error:'configure_blocked_checkpoint_captcha'}},m),false);
+});

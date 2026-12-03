@@ -3415,17 +3415,29 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
         return {ok:true,skipped:true,reason:savedProbe?'identity_probe_maturing':'identity_probe_unconfirmed',identityPending:true};
       }
       if(Date.now()-identity.probe.createdAt<identityPolicy.PROBE_MIN_AGE_MS)return {ok:true,skipped:true,reason:'identity_probe_maturing',identityPending:true};
-      const probe=await require('./marketplaceIdentityProbe').read(page,identity.probe,{maxMs:Math.min(60000,deadlineLeft(workDeadline))});
-      logEvt(nome,source,'identity_probe_result',{listingId:identity.probe.listingId,decision:probe.decision,source:probe.evidence?.source});
+      const probe=await require('./marketplaceIdentityProbe').read(page,identity.probe,{
+        maxMs:Math.min(120000,deadlineLeft(workDeadline)),
+        assertHealthy:async()=>{const lane=require('./isolatedAccountFlow').context(page,'id');if(lane?.proxyRequired&&(!lane.rail.isProxyArmed||lane.rail.operationSnapshot?.()?.healthy===false))throw Error('mobile_transport_not_healthy');},
+        advance:()=>page.evaluate(require('./marketplaceIdentityProbe').advanceSellerFeed,identity.probe.listingId),
+        recover:async()=>{
+          assertBudget(workDeadline,'identity_probe_refresh');
+          await require('./connectLane').withHeavyNav({kind:'id_probe_refresh'},()=>page.reload({waitUntil:'domcontentloaded',timeout:Math.min(NAV_TIMEOUT_MS,deadlineLeft(workDeadline))}));
+        }
+      });
+      const check={at:Date.now(),listingId:identity.probe.listingId,decision:probe.decision,reason:probe.reason||null,source:probe.evidence?.source||null,reloaded:probe.reloaded===true,reads:probe.reads||0,scrolls:probe.scrolls||0,elapsedMs:probe.elapsedMs||null,found:probe.evidence?.found===true,matchedLinks:probe.evidence?.matchedLinks??null,visibleListingLinks:probe.evidence?.visibleListingLinks??null};
+      logEvt(nome,source,'identity_probe_result',check);
+      await manifestStore.update(nome,m=>{const current=identityPolicy.state(m);if(current.pending&&current.probe?.listingId===check.listingId)m.marketplaceIdentity={...current,lastCheck:check};return m;});
       if(probe.decision==='clear'){
         probeClearEvidence=probe.evidence;
       }else if(probe.decision==='required'){
         probeRequired=true;await manifestStore.update(nome,m=>identityPolicy.required(m,{city,source:'mature_probe_identity_required'}));
       }else {
-        // A removed/unavailable old listing must not become a permanent lock.
-        // The current confirmed post becomes the next probe, never a release.
-        await manifestStore.update(nome,m=>{const post=m.lastRobeSubmission||{},at=Number(post.confirmedAt)||0;
-          if(at>=identity.holdUntil&&at<=Date.now()&&Date.now()-at<30*60000)identityPolicy.rememberProbe(m,{listingId:post.listingId,title:titulo||post.title,city:city||post.city,replace:true});return m;});
+        // Keep the mature probe through loading/network uncertainty. Only a
+        // positively identified unusable listing warrants another test post.
+        if(probe.evidence?.found&&probe.evidence?.ownListing&&(probe.evidence.rejected||probe.evidence.duplicate)){
+          await manifestStore.update(nome,m=>{const post=m.lastRobeSubmission||{},at=Number(post.confirmedAt)||0;
+            if(at>=identity.holdUntil&&at<=Date.now()&&Date.now()-at<30*60000)identityPolicy.rememberProbe(m,{listingId:post.listingId,title:titulo||post.title,city:city||post.city,replace:true});return m;});
+        }
         return {ok:true,skipped:true,reason:'identity_probe_unconfirmed',identityPending:true};
       }
     }
