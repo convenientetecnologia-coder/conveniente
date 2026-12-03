@@ -2169,10 +2169,11 @@ function refuseOutsideCadastroMark(nome) {
 }
 
 async function recordLoginFlow(nome,event){
- await manifestStore.update(nome,m=>(m?.accountFlags?.captchaCheckpoint===true||m?.accountFlags?.accountCodeEmail===true)?m:({...m,loginFlow:require('./loginFlowState').evolve(m?.loginFlow,event)}));
+ await manifestStore.update(nome,m=>(m?.accountFlags?.captchaCheckpoint===true||m?.accountFlags?.accountCodeEmail===true||m?.accountFlags?.accountCodePhone===true||m?.accountFlags?.accountCodeWhatsapp===true)?m:({...m,loginFlow:require('./loginFlowState').evolve(m?.loginFlow,event)}));
 }
 
 async function setLoginRequiredFlag(nome, { reason = '', source = '' } = {}) {
+  if(/^(?:account_security:)?account_code_/.test(String(reason)))return;
   if(require('./stockProvisionRetry').isTransient(reason))return;
   if (refuseOutsideCadastroMark(nome)) return;
   // Guardrail enterprise: identidade (selfie/vídeo) não deve virar "loginRequired" genérico.
@@ -2261,6 +2262,7 @@ async function setLoginRequiredFlag(nome, { reason = '', source = '' } = {}) {
 // Quando o fluxo automático tentou (cookies + login/senha) e falhou, marca persistente.
 // Regra enterprise: NÃO re-tentar automaticamente em loop; só "Retomar trabalho" libera nova tentativa.
 async function setLoginRemediateFailedFlag(nome, { reason = '', source = '', stage = '' } = {}) {
+  if(/^(?:account_security:)?account_code_/.test(String(reason)))return;
   if(require('./stockProvisionRetry').isTransient(reason))return;
   try {
     await manifestStore.update(nome, (man) => {
@@ -18063,7 +18065,7 @@ perfis.push({
   lastSwapAt: robeMeta[nome]?.lastSwapAt || null,
   lastSwapPeer: robeMeta[nome]?.lastSwapPeer || null,
   swapCooldown: typeof robeMeta[nome]?.swapCooldown === 'number' ? robeMeta[nome].swapCooldown : null,
-  whyNotOpen: robeMeta[nome]?.whyNotOpen || null,
+  whyNotOpen: (man?.accountFlags?.accountCodeEmail||man?.accountFlags?.accountCodePhone||man?.accountFlags?.accountCodeWhatsapp)?'account_code':robeMeta[nome]?.whyNotOpen || null,
   loginRequired,
   loginReason,
   loginSource,
