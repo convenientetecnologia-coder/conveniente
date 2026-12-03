@@ -36,3 +36,12 @@ test('finishing an old buffered response after reconnect is not a new messaging 
  const stream=req(),old=req();for(const r of [stream,old]){page.emit('request',r);page.emit('response',{request:()=>r,status:()=>200,headers:()=>({'content-type':'multipart/mixed'})})}
  now=200;page.emit('requestfinished',old);assert.equal(read.network(150).pending,1);
 });
+
+test('orphan request from a prior chair cannot block a fresh completed inbox sync forever',()=>{
+ let now=100;const page=new EventEmitter(),read=observe(page,{clock:()=>now}),req=name=>({url:()=> 'https://www.facebook.com/api/graphql/',postData:()=> 'fb_api_req_friendly_name='+name});
+ const orphan=req('MWChatViewerChatVisibilityHookQuery');page.emit('request',orphan);now=200;
+ assert.equal(read.network(150).pending,1);
+ const current=req('MWInboxInitialQuery');page.emit('request',current);page.emit('response',{request:()=>current,status:()=>200,headers:()=>({})});page.emit('requestfinished',current);
+ const state=read.network(150);assert.equal(state.pending,0);assert.equal(state.rawPending,1);assert.equal(state.ignoredRequests[0].reason,'previous_connection_request');
+ const waiting=req('MWInboxOtherQuery');page.emit('request',waiting);assert.equal(read.network(150).pending,1);
+});

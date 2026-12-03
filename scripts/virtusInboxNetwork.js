@@ -28,7 +28,8 @@ function observe(page,{clock=Date.now}={}){
    // caller's stable complete DOM permits an older acknowledged request, a
    // known background query or a persistent multipart messaging stream.
    // Unknown finite/in-flight queries and requests without headers still block.
-   if(freshCompleted&&acknowledged){
+   if(freshCompleted&&row.at<connectedAt&&row.responseAt===null)reason='previous_connection_request';
+   else if(freshCompleted&&acknowledged){
     if(row.responseAt<connectedAt)reason='previous_connection_response';
     else if(!messaging(row)&&/presence|notification|badge|heartbeat|typing|clientevent/i.test(row.name))reason='background_query';
     else if(messaging(row)&&/multipart\/mixed|text\/event-stream/i.test(row.contentType||''))reason='messaging_stream';
