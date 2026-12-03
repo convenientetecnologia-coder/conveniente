@@ -26,7 +26,15 @@ if ($Mode -eq 'Launch') {
     }
 }
 
-$receipt = @{requestId=[string]$RequestId;oldIndexPid=$IndexPid;startedAt=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();phase='starting'}
+$previousProofs = @()
+try {
+    $previous = Get-Content -LiteralPath $statusFile -Raw | ConvertFrom-Json
+    if ($previous.phase -eq 'index_restarted' -and [int]$previous.newIndexPid -eq $IndexPid) {
+        $previousProofs += @{phase='index_restarted';oldIndexPid=[int]$previous.oldIndexPid;newIndexPid=[int]$previous.newIndexPid;startedAt=[double]$previous.startedAt}
+        $previousProofs += @($previous.previousIndexRestarts | Select-Object -First 31)
+    }
+} catch {}
+$receipt = @{requestId=[string]$RequestId;oldIndexPid=$IndexPid;startedAt=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();phase='starting';previousIndexRestarts=$previousProofs}
 function Save-Receipt([string]$Phase) {
     $receipt.phase = $Phase
     $receipt.updatedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
