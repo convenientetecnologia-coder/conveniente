@@ -1,6 +1,8 @@
 'use strict';
 async function check(page,{browser=require('./browser'),clock=Date.now,securityCheck=null}={}){
  require('./interactionLease').assert(page);
+ const consent=await require('./virtusPrivacyConsent').resolve({page,clock,dismiss:()=>browser.ensureFbUiUnblocked(page,null,{allowGpt:false,maxRounds:1})});
+ if(consent.present&&!consent.resolved)return {ok:false,state:'privacy_consent',reason:consent.reason,details:consent.details};
  const meta=await require('./metaAccountArrivalNotice').dismiss(page);
  if(meta.present&&!meta.closed)return {ok:false,state:'meta_notice',reason:meta.reason||'close_unconfirmed'};
  const banned=await browser.detectAccountSuspended(page);if(banned.banned)return {ok:false,state:'banned',reason:banned.reason};

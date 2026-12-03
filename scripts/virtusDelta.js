@@ -8796,7 +8796,7 @@ async function proxyMarketplaceTarget(page){
 }
 async function prepareProxyInbox(page,healthCheck){
  try{require('./interactionLease').assert(page)}catch(error){return {ok:false,state:'incomplete',reason:error.message}};
- if(healthCheck){const health=await healthCheck(page);if(!health.ok)return {ok:false,state:'blocked',health:health.state,reason:health.reason};}
+ if(healthCheck){const health=await healthCheck(page);if(!health.ok)return {ok:false,state:'blocked',health:health.state,reason:health.reason,details:health.details||null};}
  try{
  const restored=await require('./virtusInboxRoute').restore({page,healthCheck,onRecovery:e=>logInfo('[virtusDelta][proxy_route_recovery] '+JSON.stringify(e))});
  if(restored.blocked)return {ok:false,state:'blocked',health:restored.blocked.state,reason:restored.blocked.reason};

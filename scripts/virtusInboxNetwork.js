@@ -24,11 +24,16 @@ function observe(page,{clock=Date.now}={}){
   for(const row of rows.values()){
    const acknowledged=row.responseAt!==null&&row.status>=200&&row.status<400&&!row.cached;
    let reason=null;
+   // These operations do not load conversation rows. A telemetry/promotion
+   // request left pending by a previous offline period must not impose
+   // network-idle on an otherwise complete inbox. Readiness still requires
+   // a stable DOM and fresh network evidence in virtusInboxReady.
+   if(auxiliary(row.name))reason='auxiliary_non_inbox_query';
    // No network-idle requirement: a finished current inbox response plus the
    // caller's stable complete DOM permits an older acknowledged request, a
    // known background query or a persistent multipart messaging stream.
    // Unknown finite/in-flight queries and requests without headers still block.
-   if(freshCompleted&&row.at<connectedAt&&row.responseAt===null)reason='previous_connection_request';
+   else if(freshCompleted&&row.at<connectedAt&&row.responseAt===null)reason='previous_connection_request';
    else if(freshCompleted&&acknowledged){
     if(row.responseAt<connectedAt)reason='previous_connection_response';
     else if(!messaging(row)&&/presence|notification|badge|heartbeat|typing|clientevent/i.test(row.name))reason='background_query';
@@ -40,4 +45,5 @@ function observe(page,{clock=Date.now}={}){
  };
  return snapshot;
 }
-module.exports={describe,observe};
+function auxiliary(name){return /^FBScreenTimeLogger_syncMutation$|^(?:MW|MAW).*QuickPromotion.*Query$|^usePseudoBlockedUserInterstitialF\d*Query$/.test(String(name||''))}
+module.exports={describe,observe,auxiliary};

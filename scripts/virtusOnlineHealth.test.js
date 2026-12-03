@@ -6,3 +6,10 @@ test('PIN existente usa handler uma vez e exige desaparecimento',async()=>{let p
 test('PIN não resolvido aplica cooldown sem repetir tentativa a cada turno',async()=>{const f=fixture({detectMessengerPinModal:async()=>({present:true,kind:'pin_input'})});assert.equal((await check(f.page,{...f,clock:()=>100000})).state,'pin');assert.equal((await check(f.page,{...f,clock:()=>101000})).state,'pin');assert.equal(f.actions(),1)});
 test('pedido de criar PIN não cria nem altera credenciais',async()=>{const f=fixture({detectMessengerPinModal:async()=>({present:true,kind:'create_pin'})});assert.equal((await check(f.page,f)).state,'pin');assert.equal(f.actions(),0)});
 test('falha de detecção impede declarar página pronta',async()=>{const f=fixture({detectCaptchaChallenge:async()=>({ok:false})});await assert.rejects(check(f.page,f),/probe_failed/)});
+
+test('privacy recovery still detects login/checkpoint after leaving the consent page',async()=>{
+ const f=fixture({detectLoginRequired:async()=>({loginRequired:true,reason:'checkpoint'})});let url='https://www.facebook.com/privacy/consent/lgpd_migrated/',clicked=0;
+ const evaluate=f.page.evaluate;f.page.url=()=>url;f.page.evaluate=async(fn,arg)=>fn.name==='inspect'?{signature:'privacy-first',loading:false,controls:[{label:'Confirmar',disabled:false}]}:evaluate(fn,arg);
+ f.browser.ensureFbUiUnblocked=async(_page,_nome,opts)=>{assert.equal(opts.allowGpt,false);assert.equal(opts.maxRounds,1);clicked++;url='https://www.facebook.com/checkpoint/';return {ok:false,kind:'unknown'}};
+ const out=await check(f.page,f);assert.equal(clicked,1);assert.equal(out.ok,false);assert.equal(out.state,'login');assert.equal(out.reason,'checkpoint');
+});
