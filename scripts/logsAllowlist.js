@@ -161,6 +161,7 @@ function logsAllowlist() {
       for (const stream of ['virtus_observe', 'virtus_reply', 'virtus_human', 'publish', 'identity', 'renew', 'provision']) {
         const hash = require('crypto').createHash('sha256').update(nome + '\0' + stream).digest('hex');
         allow[`carrier_journal_${sk}_${stream}`] = path.join(base, 'carrier_v2_operations', hash + '.json');
+        allow[`carrier_lock_${sk}_${stream}`] = path.join(base, 'carrier_v2_operations', hash + '.json.lock');
       }
       allow[`chats_respondidos_${sk}`] = path.join(perfisDir, nome, 'chats_respondidos.json');
     }
