@@ -111,7 +111,7 @@ class OperationClient {
       sockets.add(socket);socket.on('close',()=>sockets.delete(socket));socket.on('error',()=>{});
       if(closing||op.heartbeatError){socket.destroy();return}
       let flow;try{flow=session.open(op.binding)}catch{socket.destroy();return}flows.add(flow);flow.on('close',()=>flows.delete(flow));
-      flow.on('error',error=>{op.transportError=error.code||error.message;socket.destroy()});socket.on('close',()=>flow.destroy());
+      flow.on('error',error=>{require('./routeHealth').flowError(op,error,session);socket.destroy()});socket.on('close',()=>flow.destroy());
       flow.ready.then(()=>{if(socket.destroyed){flow.destroy();return}socket.pipe(flow).pipe(socket);socket.resume()}).catch(()=>socket.destroy());
     });
     server.listen(0,'127.0.0.1');await once(server,'listening');
@@ -119,6 +119,8 @@ class OperationClient {
       if(inflightHeartbeat||closing)return;inflightHeartbeat=true;
       try{await this.heartbeat(op)}catch(error){op.heartbeatError=error;await close()}finally{inflightHeartbeat=false}
     },heartbeatMs);timer.unref();
+    session.once('disconnected',({error}={})=>{if(closing)return;op.transportError=String(error?.code||error?.message||'carrier_disconnected');close().catch(()=>{});});
+    if(session.closed){op.transportError=String(session.failure?.message||'carrier_disconnected');await close();throw session.failure||Error(op.transportError);}
     op.route={port:server.address().port,host:'127.0.0.1',close,session};return op.route;
   }
   async release(op,result=op.result){

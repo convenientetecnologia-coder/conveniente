@@ -32,6 +32,18 @@ function fixture(){const root=fs.mkdtempSync(path.join(os.tmpdir(),'cp2-account-
  async request(){events.push('reconcile');return {state:'released'}}
  }return {root,events,config,Client}}
 
+test('resource failure diagnostics remain visible and durable without declaring a healthy route offline',async()=>{
+ const f=fixture();
+ class Client extends f.Client{async openRoute(op){require('./routeHealth').flowError(op,Error('upstream_closed_during_write'),{closed:false},123);return super.openRoute(op)}}
+ try{
+  const operation=await begin({nome:'fixture',purpose:'publish',...f,Client});
+  assert.equal(operation.snapshot().healthy,true);assert.equal(operation.snapshot().routeHealth.flowErrors,1);
+  await operation.close();
+  const file=fs.readdirSync(f.root).find(n=>n.endsWith('.json')),saved=JSON.parse(fs.readFileSync(path.join(f.root,file)));
+  assert.equal(saved.routeHealth.lastFlowError.code,'upstream_closed_during_write');assert.equal(saved.routeHealth.transportError,null);
+ }finally{fs.rmSync(f.root,{recursive:true,force:true})}
+});
+
 test('one publish lease retains independent uncertainty for a later identity stage',async()=>{
  const f=fixture();try{
   const operation=await begin({nome:'stage-fixture',purpose:'publish',...f});

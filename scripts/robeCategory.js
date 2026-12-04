@@ -23,8 +23,12 @@ async function select(page,{findCombo,applied,search=true,candidates=['Móveis',
  let labels=input?['Diversos']:[...candidates];
  if(!input)for(let i=labels.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[labels[i],labels[j]]=[labels[j],labels[i]]}
  if(input){await input.focus();const focused=await page.evaluate(()=>document.activeElement?.getAttribute('aria-label')==='Categoria'&&document.activeElement?.getAttribute('type')==='search');if(!focused)throw Error('robe_category_focus_unconfirmed');await page.keyboard.down('Control');await page.keyboard.press('A');await page.keyboard.up('Control');await page.keyboard.press('Backspace');await input.type('Diversos',{delay:60})}
- let target=null;
- if(!await wait(page,async()=>{const h=await page.evaluateHandle(optionNode,labels),el=h.asElement();if(!el){await h.dispose();return false}target=el;return true},{...options,timeoutMs:90000}))throw Error('robe_category_options_not_ready');
+ let target=null,reopened=false;const openedAt=clock();
+ if(!await wait(page,async()=>{const h=await page.evaluateHandle(optionNode,labels),el=h.asElement();if(!el){await h.dispose();
+  // A lost first click can leave a closed React combo. Reopen only when the
+  // control explicitly says closed; never toggle a menu that is still loading.
+  if(!input&&!reopened&&clock()-openedAt>=3000){const fresh=await findCombo();if(fresh&&await fresh.evaluate(e=>e.getAttribute('aria-expanded')==='false')){reopened=true;await fresh.click();}}
+  return false}target=el;return true},{...options,timeoutMs:90000}))throw Error('robe_category_options_not_ready');
  const value=await target.evaluate(el=>(el.innerText||el.textContent||'').trim());
  await target.click();await target.dispose();
  if(!await wait(page,async()=>{

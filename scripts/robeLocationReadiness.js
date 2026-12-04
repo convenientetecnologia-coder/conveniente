@@ -1,0 +1,34 @@
+'use strict';
+
+function probe() {
+  const visible = el => {
+    if (!el || el.closest('[aria-hidden="true"],[inert]')) return false;
+    const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+    return rect.width > 2 && rect.height > 2 && style.display !== 'none' && style.visibility !== 'hidden';
+  };
+  const input = [...document.querySelectorAll('input[aria-label="Localização"]')].find(visible);
+  const next = [...document.querySelectorAll('[role="button"],button')].find(el =>
+    visible(el) && /^(Avançar|Next|Publicar|Publish)$/.test((el.getAttribute('aria-label') || el.textContent || '').trim()) &&
+    el.getAttribute('aria-disabled') !== 'true' && !el.disabled
+  );
+  const busy = [...document.querySelectorAll('[role="progressbar"],[aria-busy="true"]')].some(visible);
+  const invalid = input?.getAttribute('aria-invalid') === 'true';
+  return {valid: !!input?.value.trim() && !invalid && !!next && !busy, invalid: !!invalid && !busy};
+}
+
+async function waitSelection(page, {timeoutMs = 60000, clock = Date.now, pause = ms => new Promise(r => setTimeout(r, ms))} = {}) {
+  const until = clock() + require('./interactionBudget').timeout(page, timeoutMs);
+  let validSince = null, invalidSince = null;
+  while (clock() < until) {
+    if (page.browser?.()?.__ctRobeRail?.operationSnapshot?.()?.healthy === false) throw Error('robe_location_proxy_unhealthy');
+    const state = await page.evaluate(probe);
+    validSince = state.valid ? validSince ?? clock() : null;
+    invalidSince = state.invalid ? invalidSince ?? clock() : null;
+    if (validSince !== null && clock() - validSince >= 500) return {ok: true};
+    if (invalidSince !== null && clock() - invalidSince >= 3000) return {ok: false, rejected: true};
+    await pause(500);
+  }
+  return {ok: false, rejected: false, error: 'robe_location_validation_not_ready'};
+}
+
+module.exports = {probe, waitSelection};

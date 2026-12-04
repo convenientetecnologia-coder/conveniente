@@ -12,7 +12,8 @@ function lock(file){const f=file+'.lock';if(locks.has(f))throw Error('cp2_accoun
 async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRecovery=false,messageIsolation=false,authenticationRecovery=false,signal,isReady=async()=>true,onWait=()=>{},config=readConfig(),Client=OperationClient,root=ROOT,Ledger=null}){
  if(!config)throw Error('cp2_not_enabled');const type={publish:'publish',renew:'renew',id:'identity',virtus:'virtus',provision:'provision'}[purpose];if(!type)throw Error('cp2_flow_not_supported');
  fs.mkdirSync(root,{recursive:true});const journalType=type==='virtus'?'virtus_'+(intent==='reply'?'reply':intent==='human'?'human':'observe'):type;const file=root===ROOT?location(nome,journalType):path.join(root,crypto.createHash('sha256').update(nome+'\0'+journalType).digest('hex')+'.json'),unlock=lock(file);let row,client,op,closed=false;
- const persist=()=>write(file,row);
+ const routeHealth=()=>({flowErrors:op?.flowErrors||0,lastFlowError:op?.lastFlowError||null,transportError:op?.transportError||null});
+ const persist=()=>{if(op)row.routeHealth=routeHealth();write(file,row)};
  try{
   if(type==='virtus'||type==='provision')onWait({state:'checking_capabilities'});
   if(type==='virtus'){const probe=new Client(config);const cap=await probe.capabilities(signal);if(cap.virtusTurns!==true)throw Error('virtus_executor_upgrade_required');if(cap.rotation?.version!==1)throw Error('virtus_rotation_upgrade_required');}
@@ -94,7 +95,7 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
     if(!['released','canceled','expired','unknown','failed'].includes(terminal.state))return false;
     row.phase='closed';persist();return true;
    },
-   snapshot(){return {operationId:row.operationId,type:row.type,phase:row.phase,sent:row.sent,result:row.result,stages:row.stageResults||null,healthy:!op.heartbeatError&&!op.transportError&&(!op.status.ack?.absoluteDeadline||Date.now()<op.status.ack.absoluteDeadline*1000),reconciliationOnly:observationRecovery===true,absoluteDeadline:op.status.ack?.absoluteDeadline||null,rotation:op.status.rotation||null}}
+   snapshot(){return {operationId:row.operationId,type:row.type,phase:row.phase,sent:row.sent,result:row.result,stages:row.stageResults||null,routeHealth:routeHealth(),healthy:!op.heartbeatError&&!op.transportError&&(!op.status.ack?.absoluteDeadline||Date.now()<op.status.ack.absoluteDeadline*1000),reconciliationOnly:observationRecovery===true,absoluteDeadline:op.status.ack?.absoluteDeadline||null,rotation:op.status.rotation||null}}
   };
  }catch(error){if(error.message==='operation_sequence_retired'&&row?.type==='virtus'&&row.sent===false&&!op){try{await require('./operationStatus').retired(client,row,signal);row.phase='closed';persist();error=Error('cp2_sequence_rebased')}catch(recoveryError){error=recoveryError}}if(op)try{await client.release(op,row?.result||'not_started')}catch{}unlock();throw error}
 }

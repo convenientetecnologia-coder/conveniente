@@ -3291,23 +3291,7 @@ async function ensureMaisDetalhesAberto(page, timeout = 8000) {
 
 // Validação de localização
 async function isLocalizacaoValida(page) {
-  return await page.evaluate(() => {
-    const inp = document.querySelector('input[aria-label="Localização"]');
-    if (!inp) return false;
-    const val = (inp.value || '').trim();
-    const invalid = inp.getAttribute('aria-invalid') === 'true';
-    // At this stage every required composer field has been filled. Typed text
-    // alone is not a committed location; the form must permit the next step.
-    const next = Array.from(document.querySelectorAll('[role="button"],button')).find(el => /^(Avançar|Next|Publicar|Publish)$/.test((el.getAttribute('aria-label') || el.textContent || '').trim()));
-    let ok = !!val && !invalid && !!next && next.getAttribute('aria-disabled') !== 'true' && !next.disabled;
-    try {
-      const label = inp.closest('label');
-      const siblingWrap = label ? label.nextElementSibling : null;
-      const okIcon = siblingWrap && siblingWrap.querySelector('i[aria-label*="válida"]');
-      if (okIcon && !invalid && next && next.getAttribute('aria-disabled') !== 'true' && !next.disabled) ok = true;
-    } catch {}
-    return ok;
-  });
+  return (await page.evaluate(require('./robeLocationReadiness').probe)).valid;
 }
 
 // ————————— FAST-LANE: readiness da página “Criar item” —————————
@@ -3370,20 +3354,21 @@ async function preencherLocalizacao(page, cidade, locationScope = null) {
     await inp.type(cand, { delay: jitter(ROBE_LOCATION_TYPE_DELAY_MIN_MS, ROBE_LOCATION_TYPE_DELAY_MAX_MS) });
     await sleep(jitter(600, 900));
 
-    for (let idx = 0; idx < 2; idx++) {
+    {
       // Mobile latency can exceed a fixed sleep. Select a real server suggestion.
       let suggestion;
       try {
-        suggestion = await page.waitForFunction(() => Array.from(document.querySelectorAll('[role="option"]')).find(el => (el.textContent || '').trim() && el.getClientRects().length > 0) || false, {timeout:10000});
+        const suggestionBudget = require('./interactionBudget').timeout(page,60000);
+        if (suggestionBudget <= 0) throw Error('interaction_deadline_elapsed');
+        suggestion = await page.waitForFunction(() => Array.from(document.querySelectorAll('[role="option"]')).find(el => (el.textContent || '').trim() && el.getClientRects().length > 0 && !el.closest('[aria-hidden="true"],[inert]')) || false, {timeout:suggestionBudget});
         const option = suggestion.asElement();
         if (!option) throw Error('location_suggestion_missing');
         await option.click();
-      } catch {
-        continue;
+      } catch (error) {
+        throw new Error('robe_location_suggestion_not_ready:' + String(error?.message || error).slice(0,100));
       } finally { await suggestion?.dispose().catch(() => {}); }
-      await sleep(jitter(350, 550));
-
-      if (await isLocalizacaoValida(page)) {
+      const selection = await require('./robeLocationReadiness').waitSelection(page);
+      if (selection.ok) {
         try { await dismissOpenListbox(page); } catch {}
         // sucesso! consome localização e retorna
         try {
@@ -3392,6 +3377,8 @@ async function preencherLocalizacao(page, cidade, locationScope = null) {
         } catch {}
         return cand;
       }
+      // Loading/transport uncertainty is not evidence of an invalid neighborhood.
+      if (!selection.rejected) throw new Error(selection.error);
     }
 
     // NÃO validou; consome localização, marca como inválida e passa:

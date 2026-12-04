@@ -6,6 +6,16 @@ test('slow control readiness waits instead of clicking prematurely; deadline and
  const bad={browser:()=>({__ctRobeRail:{operationSnapshot:()=>({healthy:false})}})};await assert.rejects(wait(bad,async()=>{throw Error('browser_must_not_be_touched')}),/proxy_unhealthy/);
  const expired={browser:()=>({__ctIsolatedFlow:{deadlineAt:Date.now()-1}})};assert.equal(await wait(expired,async()=>{throw Error('expired_must_not_click')}),false);
 });
+
+test('lost initial combo click is retried only when explicitly closed',async()=>{
+ const browser=await require('puppeteer').launch({headless:true,args:['--no-sandbox']});
+ try{
+  const page=await browser.newPage();
+  await page.setContent(`<button id="combo" role="combobox" aria-label="Categoria" aria-expanded="false">Categoria</button><script>window.clicks=0;document.querySelector('#combo').onclick=()=>{if(++clicks===1)return;const c=document.querySelector('#combo');c.setAttribute('aria-expanded','true');const o=document.createElement('button');o.setAttribute('role','option');o.textContent='Diversos';o.onclick=()=>{c.textContent='Diversos';c.setAttribute('aria-expanded','false');o.remove()};document.body.append(o)};</script>`);
+  const result=await require('./robeCategory').select(page,{search:false,findCombo:()=>page.$('#combo'),candidates:['Diversos'],applied:()=>page.$eval('#combo',e=>e.textContent==='Diversos')});
+  assert.equal(result.ok,true);assert.equal(await page.evaluate(()=>clicks),2);
+ }finally{await browser.close()}
+});
 test('real browser delayed options are selected by DOM without Tab, ArrowDown or premature Enter',async()=>{
  const puppeteer=require('puppeteer'),{select}=require('./robeCategory'),{ensure}=require('./robeComposeReady'),browser=await puppeteer.launch({headless:true,args:['--no-sandbox']});
  try{const page=await browser.newPage();await page.setContent(`<main role="main"><label>Categoria<input aria-label="Categoria" role="combobox" type="search"></label><label>Condição<button id="condition" role="combobox">Condição</button></label></main><script>window.keys=[];document.addEventListener('keydown',e=>keys.push(e.key));document.querySelector('input').oninput=()=>{setTimeout(()=>{const b=document.createElement('div');b.setAttribute('role','option');b.textContent='Diversos';b.onclick=()=>{document.querySelector('input').value='Diversos';b.remove();};document.querySelector('main').append(b)},1200)};document.querySelector('#condition').onclick=()=>setTimeout(()=>{const b=document.createElement('div');b.setAttribute('role','radio');b.textContent='Novo';b.onclick=()=>{document.querySelector('#condition').textContent='Condição Novo';b.remove()};document.querySelector('main').append(b)},1500);</script>`);

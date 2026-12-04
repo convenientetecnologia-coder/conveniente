@@ -2039,13 +2039,13 @@ function classifyListedToday(text, hintsIn) {
  * mode=today (auto): só cards com data de HOJE (ou preferTitle sem data conflitante).
  * mode=firstAny (humano): qualquer ação; ainda reporta listedToday.
  */
-async function openActionNeededListing(page, { mode = 'today', preferTitle = '', dryRun = false } = {}) {
+async function openActionNeededListing(page, { mode = 'today', preferTitle = '', dryRun = false, preferMore = false } = {}) {
   const prefer = String(preferTitle || '').trim();
   const hints = dateHintsSP();
 
   try {
     return await page.evaluate(
-      (modeIn, preferIn, hintsIn, actionSource, dryRunIn) => {
+      (modeIn, preferIn, hintsIn, actionSource, dryRunIn, preferMoreIn) => {
         const normLocal = (s) => {
           try {
             return String(s || '')
@@ -2243,7 +2243,7 @@ async function openActionNeededListing(page, { mode = 'today', preferTitle = '',
           if (preferN && al.includes(preferN)) return true;
           return al.includes('anunciado') || al.includes('listed');
         });
-        if (cardBtn) {
+        if (cardBtn && !preferMoreIn) {
           try {
             cardBtn.scrollIntoView({ block: 'center', inline: 'nearest' });
             cardBtn.click();
@@ -2258,7 +2258,7 @@ async function openActionNeededListing(page, { mode = 'today', preferTitle = '',
         }
 
         const itemLink = pick.root.querySelector('a[href*="/marketplace/item/"]');
-        if (itemLink) {
+        if (itemLink && !preferMoreIn) {
           try {
             itemLink.scrollIntoView({ block: 'center', inline: 'nearest' });
             itemLink.click();
@@ -2294,7 +2294,8 @@ async function openActionNeededListing(page, { mode = 'today', preferTitle = '',
       prefer,
       hints,
       MARKETPLACE_ACTION_RE.source,
-      dryRun
+      dryRun,
+      preferMore
     );
   } catch (e) {
     return { found: false, error: 'open_evaluate_failed:' + String((e && e.message) || e).slice(0, 120) };
@@ -2647,7 +2648,7 @@ async function tryOpenActionNeededAtTop(
       await sleep(5000);
     }
 
-    const prompt = await waitListingIdentityPrompt(page, { maxMs: 12000, deadlineAt });
+    const prompt = await waitListingIdentityPrompt(page, { maxMs: 60000, deadlineAt });
     if (prompt) {
       openedOk = true;
       break;
@@ -2656,23 +2657,14 @@ async function tryOpenActionNeededAtTop(
       logEvt(nome, source, 'open_no_prompt', { url: String(page.url() || '').slice(0, 180) });
     } catch {}
 
-    // Título pode ter aberto painel sem navegar — plano B: ⋮ → Ver classificado
-    if (scan.method === 'title_button') {
-      try {
-        await page.evaluate(() => {
-          const more = document.querySelector(
-            '[aria-label*="Mais opções"], [aria-label*="Mais opcoes"], [aria-label*="More options"]'
-          );
-          if (more) more.click();
-        });
-      } catch {}
-      await sleep(2500);
-      await clickVerClassificadoMenu(page);
-      await sleep(5000);
-      const prompt2 = await waitListingIdentityPrompt(page, { maxMs: 12000, deadlineAt });
-      if (prompt2) {
-        openedOk = true;
-        break;
+    // Some cards open a panel without the prompt. Use the selected dated
+    // card's own menu, never the first global menu (which may be another ad).
+    if (['title_button','listing_card','item_link'].includes(scan.method) && isSellingUrl(page.url()) && deadlineLeft(deadlineAt)>0) {
+      const fallback = await openActionNeededListing(page, {mode, preferTitle, preferMore:true});
+      logEvt(nome, source, 'open_menu_fallback', {method:fallback?.method, clicked:!!fallback?.clicked});
+      if (fallback?.needVerClassificado && await clickVerClassificadoMenu(page)) {
+        const prompt2 = await waitListingIdentityPrompt(page, { maxMs:60000, deadlineAt });
+        if (prompt2) { openedOk=true; break; }
       }
     }
     // O card foi clicado e o botão azul ainda não apareceu. Tenta o mesmo topo de novo.
