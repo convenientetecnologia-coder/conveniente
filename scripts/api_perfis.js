@@ -1609,8 +1609,12 @@ module.exports = (app, workerClient, fileStore) => {
     try {
       await resumeCellsForHuman(workerClient, 'start_work:' + String(nome || '').slice(0, 40));
     } catch {}
-    // Garante ativação do browser e início do Virtus imediatamente
-    const r1 = await workerClient.sendWorkerCommand('activate', { nome, operator: op }, { timeoutMs: 60000 }).catch(e => {
+    // Reabrir após o cadastro pode esperar uma cadeira do Virtus. O prazo da
+    // chamada acompanha essa espera, em vez de anunciar falha com o worker vivo.
+    const proxyStart = /^stock_provision(?::|$)/i.test(op) || serverConfig.readServerConfigEffective().virtus?.proxyEnabled === true;
+    const startDeadline = Date.now() + (proxyStart ? 25 * 60 * 1000 : 120000);
+    const commandTimeout = () => Math.max(1, Math.min(proxyStart ? 25 * 60 * 1000 : 60000, startDeadline - Date.now()));
+    const r1 = await workerClient.sendWorkerCommand('activate', { nome, operator: op }, { timeoutMs: commandTimeout() }).catch(e => {
       logger.error('Erro ao enviar activate p/ worker em start_work', { nome, error: e && e.message }, e);
       return null;
     });
@@ -1635,7 +1639,7 @@ module.exports = (app, workerClient, fileStore) => {
       }
       return res.json({ ok: false, error: activateErr });
     }
-    const r2 = await workerClient.sendWorkerCommand('start_work', { nome, operator: op }, { timeoutMs: 60000 }).catch(e => {
+    const r2 = await workerClient.sendWorkerCommand('start_work', { nome, operator: op }, { timeoutMs: commandTimeout() }).catch(e => {
       logger.error('Erro ao enviar start_work p/ worker', { nome, error: e && e.message }, e);
       return null;
     });

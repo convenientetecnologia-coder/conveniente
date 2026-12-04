@@ -2908,7 +2908,9 @@ async function execStockProvision(cmd) {
           } catch {}
         }
         await runStep('start_work', async () => {
-          const longTimeoutMs = Math.max(45_000, Math.min(4 * 60 * 1000, budgetLeftMs() + 20_000));
+          // The API owns a shared 25-minute admission/start budget for stock
+          // provision. Keep its HTTP caller alive until that result arrives.
+          const longTimeoutMs = 25 * 60 * 1000 + 30_000;
           const r8 = await httpJson(`/api/perfis/${encodeURIComponent(nome)}/start-work`, {
             method: 'POST',
             headers: { 'x-operator': lockOwner },
