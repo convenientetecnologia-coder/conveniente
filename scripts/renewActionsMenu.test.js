@@ -28,6 +28,14 @@ test('disabled option never becomes a successful renewal or a claimed zero eligi
 test('menu loading is awaited without toggling Actions twice',{timeout:10000},async()=>{
  const page=await fixture('Renovar no Marketplace',{delay:2000});try{assert.equal((await openAndChoose(page,{timeoutMs:8000})).ok,true);assert.equal(await page.evaluate(()=>window.opens),1)}finally{await page.close()}
 });
+test('React can replace an equivalent enabled option while the painted click target stays stable',{timeout:12000},async()=>{
+ const page=await fixture('Renovar no Marketplace');
+ try{
+  await page.evaluate(()=>{const timer=setInterval(()=>{const option=document.querySelector('#renew');if(!option)return;const clone=option.cloneNode(true);clone.onclick=option.onclick;option.replaceWith(clone)},100);setTimeout(()=>clearInterval(timer),9000)});
+  const result=await openAndChoose(page,{timeoutMs:8000});assert.equal(result.ok,true,JSON.stringify(result));
+  assert.deepEqual(await page.evaluate(()=>({opens:window.opens,renewed:window.renewed,wrong:!!window.wrong})),{opens:1,renewed:1,wrong:false});
+ }finally{await page.close()}
+});
 test('lost chair prevents opening Actions',async()=>{
  const page=await fixture('Renovar no Marketplace');browser.__ctIsolatedFlow={proxyRequired:true,rail:{isProxyArmed:true,operationSnapshot:()=>({healthy:false})}};
  try{await assert.rejects(openAndChoose(page,{timeoutMs:3000}),/interaction_without_healthy_proxy_turn/);assert.equal(await page.evaluate(()=>window.opens),0)}finally{delete browser.__ctIsolatedFlow;await page.close()}

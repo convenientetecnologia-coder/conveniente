@@ -31,9 +31,10 @@ async function openAndChoose(page,{timeoutMs=120000,deadlineAt=0,onAudit=()=>{},
   snapshot=await inspect(page);const target=snapshot.target;
   if(target){
    if(target.enabled){
-    const clicked=await controls.clickControl(page,[target.label],{exact:true,withinSelector:target.inMenu?'[role="menu"],[role="menuitem"]':null,timeoutMs:remaining()});
-    onAudit('renew_option_click',{label:target.label,ok:clicked.ok===true,menu:snapshot.menu});
-    return clicked.ok?{ok:true,menu:snapshot.menu}:{ok:false,error:'renew_option_not_clickable',menu:snapshot.menu};
+    const clicked=await controls.clickControl(page,[target.label],{exact:true,equivalentReplacements:true,withinSelector:target.inMenu?'[role="menu"],[role="menuitem"]':null,timeoutMs:remaining()});
+    const clickEvidence={reason:clicked.reason||null,detail:clicked.detail||null,error:clicked.error||null,waitedMs:clicked.waitedMs||null};
+    onAudit('renew_option_click',{label:target.label,ok:clicked.ok===true,menu:snapshot.menu,...clickEvidence});
+    return clicked.ok?{ok:true,menu:snapshot.menu}:{ok:false,error:'renew_option_not_clickable',menu:snapshot.menu,clickEvidence};
    }
   }
   await sleep(250);
