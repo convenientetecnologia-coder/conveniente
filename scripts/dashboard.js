@@ -4599,6 +4599,11 @@ async function applyCommands(cmds = []) {
         details=await execUpdateAndRestartFull(c);
         results.push({id:cmdId||null,type:cmdType,ok:details?.ok===true,accepted:details?.accepted===true,details,error:details?.error||null});
       }
+      else if(c.type==='marketplace_renew_batch'){
+        details=c.payload?.dryRun===true?require('./marketplaceRenewBatch').preview(c.payload):await require('./marketplaceRenewBatch').start(c.payload||{});
+        if(!details.dryRun)try{require('./serverConfigCtPush').requestPush('renew_batch');}catch{}
+        results.push({id:cmdId||null,type:cmdType,ok:details?.ok===true,error:details?.ok===true?null:'renew_batch_partial_failure',details});
+      }
       else if (c.type === 'infra_ping')       { results.push({ id: cmdId || null, type: cmdType, ok: true, details: { ok: true, pong: true, ts: Date.now() } }); }
       else { throw new Error('unknown_command:' + String(c.type)); }
       logger.info('[DASH][CMD] executado: ' + c.type);
@@ -4828,6 +4833,7 @@ const COMMAND_HANDLERS = Object.freeze({
   self_update: execSelfUpdate,
   update_and_reload: execUpdateAndReload,
   update_and_restart_full: execUpdateAndRestartFull,
+  marketplace_renew_batch: cmd=>cmd.payload?.dryRun===true?require('./marketplaceRenewBatch').preview(cmd.payload):require('./marketplaceRenewBatch').start(cmd.payload||{}),
   infra_ping: async () => ({ ok: true, pong: true, ts: Date.now() })
 });
 

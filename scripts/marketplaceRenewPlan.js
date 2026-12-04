@@ -263,6 +263,8 @@ async function shouldAutoRenewAfterPublish(nome, { nowMs = Date.now(), manifestH
   const manifest = manifestHint || await manifestStore.read(profileName).catch(() => null);
   const flags = (manifest && manifest.accountFlags) || {};
   const config = normalizeConfigSnapshot({ marketplaceRenew: configHint || readConfigSnapshot() });
+  const batch=require('./marketplaceRenewBatch').decision(manifest,nowMs);
+  if(batch&&(batch.batch.state==='pending'||!config.enabled))return batch;
   const { plan } = await getOrCreatePlanForToday(profileName, { nowMs, manifestHint: manifest, configHint: config });
   const doneDay = flags.marketplaceRenewDoneDay ? String(flags.marketplaceRenewDoneDay) : null;
   const doneToday = isDoneTodayFromDay(doneDay, nowMs);
@@ -325,13 +327,13 @@ async function replanAllProfiles({ nowMs = Date.now(), configHint = null, fileSt
   };
 }
 
-async function markDoneToday(nome, { count = 0, renewed = false, source = 'unknown', outcome = null, nowMs = Date.now() } = {}) {
+async function markDoneToday(nome, { count = 0, renewed = false, source = 'unknown', outcome = null, nowMs = Date.now(), batchId = null } = {}) {
   const profileName = String(nome || '').trim();
   if (!profileName) return { ok: false, error: 'nome_ausente' };
   const safeCount = Math.max(0, clampInt(count, 0, 5000, 0));
   const safeNowMs = Number(nowMs) || Date.now();
   const day = todaySaoPaulo(safeNowMs);
-  await manifestStore.update(profileName, (m) => {
+  const saved = await manifestStore.update(profileName, (m) => {
     m = m || {};
     m.accountFlags = m.accountFlags || {};
     m.accountFlags.marketplaceRenewDoneDay = day;
@@ -341,8 +343,10 @@ async function markDoneToday(nome, { count = 0, renewed = false, source = 'unkno
     m.accountFlags.marketplaceRenewOutcome = outcome || (renewed ? 'renewed' : 'completed_without_renewal');
     m.accountFlags.renovadosLastCount = safeCount;
     m.accountFlags.renovadosAt = renewed || safeCount > 0 ? safeNowMs : null;
+    if(batchId)require('./marketplaceRenewBatch').settle(m,batchId,{ok:true,count:safeCount,outcome,now:safeNowMs});
     return m;
   });
+  if(batchId&&(saved?.marketplaceRenewBatch?.batchId!==batchId||saved.marketplaceRenewBatch.state!=='completed'))throw Error('renew_batch_completion_not_saved');
   return { ok: true, day, count: safeCount };
 }
 
@@ -362,6 +366,13 @@ async function getStatusSnapshot(nome, { nowMs = Date.now(), manifestHint = null
   const lastCountRaw = Math.max(0, Number(flags.marketplaceRenewLastCount || 0) || 0);
   const lastCount = doneToday ? lastCountRaw : 0;
   const dueReached = config.enabled === true && plan.enabled === true ? isPlanDue(plan, nowMs) : false;
+  const batch=require('./marketplaceRenewBatch').decision(manifest,nowMs);
+  if(batch&&(batch.batch.state==='pending'||!config.enabled)){
+    const b=batch.batch;
+    return {marketplaceRenewEnabled:true,marketplaceRenewBatchId:b.batchId,marketplaceRenewBatchState:b.state,marketplaceRenewBatchExpiresAt:b.expiresAt,marketplaceRenewBatchAttempts:b.attempts,marketplaceRenewBatchError:b.lastError||null,
+      marketplaceRenewDueLabel:batch.plan.dueLabel,marketplaceRenewDueMinute:batch.plan.dueMin,marketplaceRenewDueReached:batch.shouldRun,marketplaceRenewScrollDays:b.scrollDays,marketplaceRenewPlanDate:b.date,
+      marketplaceRenewDoneDay:b.completedAt?todaySaoPaulo(b.completedAt):null,marketplaceRenewDoneAt:b.completedAt||null,marketplaceRenewDoneToday:b.state==='completed'&&todaySaoPaulo(b.completedAt)===todaySaoPaulo(nowMs),marketplaceRenewOutcome:b.outcome||null,marketplaceRenewLastCount:b.count||0};
+  }
   return {
     marketplaceRenewEnabled: config.enabled === true,
     marketplaceRenewDueLabel: config.enabled === true && plan.enabled === true ? String(plan.dueLabel || '') : null,

@@ -47,9 +47,10 @@ async function runRobeAutoRenew({
     ? Number(deadlineAt)
     : (startedAt + BUDGET_TOTAL_MS);
   let renewStarted = false;
+  let decision=null, batchFinished=false;
 
   try {
-    const decision = decisionHint || await marketplaceRenewPlan.shouldAutoRenewAfterPublish(profileName);
+    decision = decisionHint || await marketplaceRenewPlan.shouldAutoRenewAfterPublish(profileName);
     if (!decision || decision.shouldRun !== true) {
       audit(profileName, 'skip', {
         reason: (decision && decision.reason) || 'not_due',
@@ -119,9 +120,11 @@ async function runRobeAutoRenew({
           count: renewedCount,
           renewed: r.renewed === true || r.reason === 'renewed',
           outcome: r.reason,
+          batchId:decision.batchId||null,
           source: 'robe_post_publish_auto'
         });
-      } catch {}
+        batchFinished=true;
+      } catch(e) { if(decision.batchId)throw e; }
       audit(profileName, 'done', {
         renewedCount,
         reason: (r && r.reason) || 'renewed',
@@ -141,6 +144,7 @@ async function runRobeAutoRenew({
       error: (r && r.error) ? String(r.error).slice(0, 180) : 'renew_failed',
       durationMs: Date.now() - startedAt
     });
+    if(decision.batchId){await require('./marketplaceRenewBatch').recordResult(profileName,decision.batchId,{ok:false,outcome:r.reason,error:r.error});batchFinished=true;}
     return {
       ok: false,
       skipped: false,
@@ -151,6 +155,7 @@ async function runRobeAutoRenew({
     };
   } catch (e) {
     const msg = (e && e.message) ? String(e.message) : String(e);
+    if(decision?.batchId&&renewStarted&&!batchFinished)await require('./marketplaceRenewBatch').recordResult(profileName,decision.batchId,{ok:false,error:msg}).catch(()=>{});
     audit(profileName, 'exception', { error: msg.slice(0, 220), durationMs: Date.now() - startedAt });
     if (renewStarted && flowAlertFlags.shouldMarkRenewError({ ok: false, skipped: false, started: true, error: msg })) {
       try {

@@ -3515,7 +3515,12 @@
         }
 
         // ------- Renovação Marketplace (só se config ativada) -------
-        if (p.marketplaceRenewEnabled === true) {
+        if (p.marketplaceRenewBatchId) {
+          const states={pending:'Rodada de renovação: aguardando',completed:'Rodada de renovação: concluída',failed:'Rodada de renovação: falhou',expired:'Rodada de renovação: janela encerrada'};
+          const pill=buildPill(states[p.marketplaceRenewBatchState]||'Rodada de renovação',p.marketplaceRenewBatchState==='completed'?'good':p.marketplaceRenewBatchState==='failed'?'bad':'info');
+          pill.title='Rodada de '+p.marketplaceRenewPlanDate+' · horário '+p.marketplaceRenewDueLabel+' · buscar até '+p.marketplaceRenewScrollDays+' dias'+(p.marketplaceRenewBatchError?' · '+p.marketplaceRenewBatchError:'');
+          titleRow.append(pill);
+        } else if (p.marketplaceRenewEnabled === true) {
           if (p.marketplaceRenewDoneToday === true && p.marketplaceRenewOutcome === 'renew_final_unavailable_today') {
             const pill=buildPill('Renovação: sem aptos confirmados', 'info');
             pill.title='Duas consultas chegaram à tela final sem botão disponível. Não conta como renovação realizada; nova consulta amanhã.';

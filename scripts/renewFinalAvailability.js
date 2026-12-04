@@ -5,7 +5,10 @@ async function record(nome,{snapshot,healthy=true,nowMs=Date.now(),store=require
  if(!snapshot?.hasHeader||snapshot.availabilityChecked!==true||snapshot.loading||snapshot.offline||snapshot.renewBtn?.enabled||healthy!==true)return null;
  const day=require('./marketplaceRenewPlan').todaySaoPaulo(nowMs);let attempts=0;
  await store.update(nome,m=>{m=m||{};const f=m.accountFlags=m.accountFlags||{};
-  attempts=f.marketplaceRenewAvailabilityDay===day?Number(f.marketplaceRenewAvailabilityAttempts||0)+1:1;
+  const batch=m.marketplaceRenewBatch?.state==='pending'?m.marketplaceRenewBatch.batchId:null;
+  const key=batch?day+':'+batch:day;
+  attempts=(f.marketplaceRenewAvailabilityKey||f.marketplaceRenewAvailabilityDay)===key?Number(f.marketplaceRenewAvailabilityAttempts||0)+1:1;
+  f.marketplaceRenewAvailabilityKey=key;
   f.marketplaceRenewAvailabilityDay=day;f.marketplaceRenewAvailabilityAttempts=attempts;f.marketplaceRenewAvailabilityAt=nowMs;
   f.marketplaceRenewAvailabilityOutcome=attempts>=2?'final_unavailable_today':'retry_pending';
   return m;
