@@ -22,4 +22,6 @@ test('auto post-publish flow retries once then marks the day checked without cou
 test('account card shows the unavailable-day outcome without a green renewed claim',()=>{
  const fs=require('fs'),vm=require('vm'),path=require('path'),source=fs.readFileSync(path.join(__dirname,'../public/index.html'),'utf8'),a=source.indexOf('        if (p.marketplaceRenewBatchId) {'),b=source.indexOf('// ------- COOLDOWN',a);assert.ok(a>0&&b>a);const pills=[];
  vm.runInNewContext(source.slice(a,b),{p:{marketplaceRenewEnabled:true,marketplaceRenewDoneToday:true,marketplaceRenewOutcome:'renew_final_unavailable_today',renovadosAt:null},titleRow:{append:p=>pills.push(p)},buildPill:(label,kind)=>({label,kind})});assert.equal(pills.filter(p=>p.label==='Renovou - sim'||p.label==='Renovação: sim').length,0);assert.equal(pills[0].label,'Renovação: sem aptos confirmados');
+ pills.length=0;
+ vm.runInNewContext(source.slice(a,b),{p:{marketplaceRenewBatchId:'round',marketplaceRenewBatchState:'completed',marketplaceRenewOutcome:'renew_final_unavailable_today'},titleRow:{append:p=>pills.push(p)},buildPill:(label,kind)=>({label,kind})});assert.equal(pills[0].label,'Rodada: sem aptos confirmados');assert.equal(pills[0].kind,'info');
 });
