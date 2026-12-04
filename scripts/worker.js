@@ -1074,7 +1074,7 @@ function startVirtusByEngine(browser, nome, autoMode, cfg = {}) {
           } catch {}
         },
         onFailure:(error)=>{
-          try { provisionAudit.append({ts:Date.now(),event:'virtus_runtime_start_failed',nome,error:String(error?.message||error).slice(0,180),recovery:'nurse_retry'}); } catch {}
+          try { provisionAudit.append({ts:Date.now(),event:'virtus_runtime_start_failed',nome,error:String(error?.message||error).slice(0,180),stack:String(error?.stack||'').split(/\r?\n/).slice(1,7).join('\n').slice(0,1400),recovery:'nurse_retry'}); } catch {}
         }
       })
         .catch(() => {});
