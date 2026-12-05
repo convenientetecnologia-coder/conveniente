@@ -1,4 +1,14 @@
 'use strict';const test=require('node:test'),assert=require('node:assert/strict'),{submit}=require('./credentialForm');
+test('a fresh login page gets its own mounting budget after the previous surface expires',{timeout:20000},async()=>{
+ const browser=await require('puppeteer').launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',args:['--no-sandbox']});
+ try{
+  const page=await browser.newPage();await page.setContent('<p>Preparando pagina</p>');let opened=0;
+  const result=await submit(page,{login:'fixture@example.test',password:'fixture',timeoutMs:3000,settleMs:2000,openFresh:async()=>{
+   opened++;await page.setContent('<p>Carregando...</p>');await page.evaluate(()=>{window.sent=0;setTimeout(()=>document.body.innerHTML='<form onsubmit="event.preventDefault();window.sent++;document.body.textContent=42"><input name=email><input name=pass type=password><button type=submit>Entrar</button></form>',500)});
+  }});
+  assert.equal(result.ok,true,JSON.stringify(result));assert.equal(opened,1);assert.equal(await page.evaluate(()=>window.sent),1);
+ }finally{await browser.close()}
+});
 test('Continue waits through destroyed navigation contexts and delayed password mounting without replay',{timeout:25000},async()=>{
  const browser=await require('puppeteer').launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',args:['--no-sandbox']});
  try{

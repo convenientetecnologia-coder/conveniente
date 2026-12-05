@@ -1,6 +1,10 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),{timeout}=require('./interactionBudget');
 test('network mode keeps its configured timeout',()=>assert.equal(timeout({browser:()=>({})},120000,1000),120000));
+test('cadastro authentication steps respect the chair deadline from the session timing',()=>{
+ const page={browser:()=>({__ctCadastroProxy:{snapshot:()=>({timing:{absoluteDeadline:100}})}})};
+ assert.equal(timeout(page,180000,1000),96000);assert.equal(timeout(page,180000,100000),0);
+});
 test('isolated flow and human chair never wait past the real connection deadline',()=>{
  const rail={operationSnapshot:()=>({absoluteDeadline:100})};
  assert.equal(timeout({browser:()=>({__ctIsolatedFlow:{rail,deadlineAt:80000}})},120000,1000),79000);

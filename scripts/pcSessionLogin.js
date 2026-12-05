@@ -159,7 +159,10 @@ async function prepareFreshLogin(page, nome) {
 
 async function openFreshLoginPage(page, nome) {
   await prepareFreshLogin(page, nome);
-  await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(error => { throw Error('pc_login_navigation_failed:'+String(error.message||error)); });
+  require('./interactionLease').assert(page);
+  const navigationTimeout=require('./interactionBudget').timeout(page,180000);
+  if(navigationTimeout<=0)throw Error('pc_login_navigation_failed:chair_deadline_exhausted');
+  await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: navigationTimeout }).catch(error => { throw Error('pc_login_navigation_failed:'+String(error.message||error)); });
   await sleep(700);
   logger.info('[LOGIN][pc] cookie velho apagado. Login aberto antes de digitar.', { nome });
   return LOGIN_URL;
@@ -1205,9 +1208,16 @@ async function attemptCredentialRelogin(page, nome, { login, password, onProgres
     await markWhatsappConfirm(nome);
     return { ok: false, error: 'whatsapp_confirm', terminal: 'whatsapp_confirm' };
   }
-  if (blockedSaveUrl(pageUrl(page)) || await loginFormStillVisible(page) || await badLoginText(page) || await humanConfirmScreen(page) || await hackedScreen(page)) {
-    return { ok: false, error: await credentialRejection(page)||'login_result_unconfirmed',submitted:true };
-  }
+  const completed=await require('./loginCompletion').wait({page,inspect:async({remainingMs})=>{
+    const lateWelcome=await require('./postLoginWelcome').advance(page,{presentOnly:true,timeoutMs:remainingMs,authenticated:()=>feedOpened(page),onProgress:welcomeProgress});
+    if(!lateWelcome.ok)return {error:lateWelcome.error};
+    await require('./accountSecurityGate').assertAllowed(page,nome);
+    const rejected=await credentialRejection(page);
+    if(rejected)return {error:rejected};
+    if(blockedSaveUrl(pageUrl(page))||await loginFormStillVisible(page)||await badLoginText(page)||await humanConfirmScreen(page)||await hackedScreen(page))return {authenticated:false};
+    return {authenticated:await feedOpened(page)};
+  }});
+  if(!completed.ok)return {...completed,submitted:true,entry:form.entry};
   const saved = await persistFreshSessionCookies(page, nome);
   if (!saved || saved.ok !== true) return { ok: false, error: (saved && saved.reason) || 'session_not_saved' };
   return { ok: true };

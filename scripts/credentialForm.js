@@ -48,7 +48,10 @@ async function submit(page, { login, password, openFresh, onProgress = async () 
     if (state.kind === 'network_error') return { ok: false, error: 'login_transport_not_ready' };
     if (!['continue', 'password', 'credentials'].includes(state.kind)) {
       if (!openFresh) return { ok: false, error: 'login_surface_not_ready' };
-      guard(); await openFresh(); state = await probe();
+      guard(); await openFresh();
+      stageStarted = Date.now();
+      stageTimeoutMs = require('./interactionBudget').timeout(page, timeoutMs);
+      state = await probe();
     }
     entry = state.kind;
   }
