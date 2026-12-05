@@ -20882,9 +20882,13 @@ async function nurseTick() {
       const ctrl = ctrlExisting || null;
       if(ctrl?.browser?.__ctNetworkPurpose==='cadastro')continue;
       const proxySession=ctrl?.browser?.__ctVirtusProxy;
-      if(proxySession){
+      // A disconnected browser keeps its old proxy object. Let the normal
+      // reopen path replace that controller instead of restarting a closed turn.
+      if(proxySession&&isLiveBrowserCtrl(ctrl)){
         const securityBlocked=require('./accountSecurityGate').fromFlags(await readAccountFlags(nome));
         if(securityBlocked){scheduleTerminalBrowserClose(nome,await readAccountFlags(nome));continue;}
+        // The session's recovery timer owns proof of release and reopening.
+        if(proxySession.turn.closed)continue;
         if(isProfileOpening(nome)||proxyOpeningCoordinator.running.has(nome))continue;
         if(want.active===true&&!ctrl.virtus&&!ctrl._virtusStarting&&!ctrl.configurando&&!ctrl.humanControl&&!want.humanHold&&!isRobeBusy(nome)){
           ctrl._virtusStarting=true;
