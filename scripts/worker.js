@@ -15656,7 +15656,9 @@ const handlers = {
     if(require('./deltaFinalCollectState').blocked(String(nome||''),String(thread_key||''),require('./deltaFinalCollectState').issuedAt(client_message_id)))return {ok:false,status:'canceled_final_collect',error:'final_collect_deadline'};
     const boot = await __deltaAwaitHostBootReady();
     if (!boot.ready) return { ok: false, error: 'host_boot_not_ready' };
+    if(require('./proxyOpenBatch').holds())return {ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'};
     return lockProfileAction(nome, async () => {
+      if(require('./proxyOpenBatch').holds())return {ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'};
       const n = String(nome || '').trim();
       const tk = String(thread_key || '').trim();
       const tr = String(texto_resposta || '').replace(/\r/g, '');

@@ -5225,9 +5225,19 @@ function createSerialQueue(opts) {
   let lastDoneAt = 0;
 
   const drain = () => {
+    const blocked=isBlocked();
+    // Reply IPC owns the profile action lock until this promise settles.
+    // Holding it behind open-all would prevent open-all from opening that
+    // same profile. Return a retryable result for pending replies only.
+    if(blocked)for(let i=fifoQueue.length-1;i>=0;i--){
+      const item=fifoQueue[i];
+      if(item.bypassBlocked||!Object.prototype.hasOwnProperty.call(item,'blockedValue'))continue;
+      fifoQueue.splice(i,1);depth=Math.max(0,depth-1);
+      item.signal?.removeEventListener('abort',item.onAbort);item.resolve(item.blockedValue);
+    }
     if (running) return;
     if (paused) return;
-    const index = isBlocked() ? fifoQueue.findIndex(item => item.bypassBlocked) : 0;
+    const index = blocked ? fifoQueue.findIndex(item => item.bypassBlocked) : 0;
     if (index < 0) return;
     const item = fifoQueue.splice(index, 1)[0];
     if (!item) return;
@@ -5256,7 +5266,8 @@ function createSerialQueue(opts) {
       });
   };
 
-  const enqueue = (fn, {priority=false,propagateError=false,signal,bypassBlocked=false} = {}) => {
+  const enqueue = (fn, options = {}) => {
+    const {priority=false,propagateError=false,signal,bypassBlocked=false}=options;
     if(signal?.aborted)return Promise.reject(signal.reason||Error('queue_job_expired'));
     const enqueuedAt = Date.now();
     depth = Math.max(0, depth + 1);
@@ -5264,6 +5275,7 @@ function createSerialQueue(opts) {
     lastEnqueueAt = enqueuedAt;
     return new Promise((resolve,reject) => {
       const item={fn,resolve,reject,propagateError,signal,bypassBlocked};
+      if(Object.prototype.hasOwnProperty.call(options,'blockedValue'))item.blockedValue=options.blockedValue;
       item.onAbort=()=>{const at=fifoQueue.indexOf(item);if(at<0)return;fifoQueue.splice(at,1);depth=Math.max(0,depth-1);signal.removeEventListener('abort',item.onAbort);reject(signal.reason||Error('queue_job_expired'));drain()};
       if(priority)fifoQueue.unshift(item);else fifoQueue.push(item);
       signal?.addEventListener('abort',item.onAbort,{once:true});
@@ -5468,7 +5480,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
     isBlocked:()=>!!proxySession&&require('./proxyOpenBatch').holds(),
     onJobIdle: () => { try { if (typeof sweepIdleHook === "function") sweepIdleHook(); } catch {} }
   });
-  const enqueue=(fn,intent='observe',options={})=>{if(options.priority===true&&options.readOnly===true&&!options.signal?.aborted)proxySession?.turn.cancelWaitingObservation();return serialQueue(()=>{if(options.priority)proxySession?.turn.cancelWaitingObservation();return proxySession?proxySession.run(intent,fn,options):fn()},{...options,bypassBlocked:options.priority===true&&options.readOnly===true})};
+  const enqueue=(fn,intent='observe',options={})=>{if(options.priority===true&&options.readOnly===true&&!options.signal?.aborted)proxySession?.turn.cancelWaitingObservation();return serialQueue(()=>{if(options.priority)proxySession?.turn.cancelWaitingObservation();return proxySession?proxySession.run(intent,fn,options):fn()},{...options,...(intent==='reply'&&options.readOnly!==true?{blockedValue:{ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'}}:{}),bypassBlocked:options.priority===true&&options.readOnly===true})};
   for(const key of ['getDepth','getMaxDepth','getMeta','isRunning','isPaused','setPaused','wake'])enqueue[key]=serialQueue[key];
   const replyDispatchStateByClientId = new Map(); // client_message_id -> { state, at, thread_key }
   const REPLY_DISPATCH_ID_TTL_MS = Math.max(
