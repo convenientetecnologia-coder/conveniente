@@ -5,7 +5,8 @@ async function snapshot(page){require('./interactionLease').assert(page);return 
  const grid=Array.from(document.querySelectorAll('[role="grid"][aria-label]')).find(g=>norm(g.getAttribute('aria-label')).toLowerCase()==='marketplace'&&visible(g));
  if(!grid)return {ready:false,reason:'grid_missing',signature:''};
  const rows=Array.from(grid.querySelectorAll('[role="row"]')).filter(visible),links=Array.from(grid.querySelectorAll('a[href*="/messages/t/"],a[href*="/messages/e2ee/t/"]')).filter(visible);
- const loadingNodes=Array.from(grid.querySelectorAll('[aria-busy="true"],[role="progressbar"],[data-visualcompletion="loading-state"],[aria-label*="Carregando"],[aria-label*="Loading"]')).filter(visible),loading=loadingNodes.length;
+ const loadingLabel=/^(?:carregando|loading)(?:\s+(?:(?:as|suas|your)\s+)?(?:conversas|mensagens|chats|messages|conversations))?\s*[.\u2026]*$/i;
+ const loadingNodes=Array.from(grid.querySelectorAll('[aria-busy="true"],[role="progressbar"],[data-visualcompletion="loading-state"],[aria-label]')).filter(visible).filter(e=>e.getAttribute('aria-busy')==='true'||e.getAttribute('role')==='progressbar'||e.getAttribute('data-visualcompletion')==='loading-state'||loadingLabel.test(norm(e.getAttribute('aria-label')))),loading=loadingNodes.length;
  const loadingDetails=loadingNodes.slice(0,4).map(e=>{const s=getComputedStyle(e);return {tag:e.tagName,role:e.getAttribute('role'),busy:e.getAttribute('aria-busy'),visual:e.getAttribute('data-visualcompletion'),label:String(e.getAttribute('aria-label')||'').slice(0,100),opacity:s.opacity,hidden:e.getAttribute('aria-hidden')}});
  const unmounted=rows.filter(r=>!norm(r.innerText||r.textContent)&&!r.querySelector('a[href*="/messages/"]')).length;
  const text=norm(grid.innerText||grid.textContent).toLowerCase();const empty=/nenhuma (conversa|mensagem)|nao ha conversas|não há conversas|sem mensagens|no (messages|conversations)/.test(text);
