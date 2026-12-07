@@ -8795,6 +8795,10 @@ async function proxyMarketplaceTarget(page){
  });
 }
 async function prepareProxyInbox(page,healthCheck){
+ try{return await require('./virtusInboxRecovery').run({page,prepare:()=>prepareProxyInboxOnce(page,healthCheck),onRecovery:e=>logInfo('[virtusDelta][proxy_inbox_recovery] '+JSON.stringify(e))})}
+ catch(error){return {ok:false,state:'incomplete',reason:String(error.message||error),details:error.details||null};}
+}
+async function prepareProxyInboxOnce(page,healthCheck){
  try{require('./interactionLease').assert(page)}catch(error){return {ok:false,state:'incomplete',reason:error.message}};
  if(healthCheck){const health=await healthCheck(page);if(!health.ok)return {ok:false,state:'blocked',health:health.state,reason:health.reason,details:health.details||null};}
  try{

@@ -8,3 +8,7 @@ test('requisição de mensagens pendente impede liberação aprovada',async()=>{
 test('conteúdo em cache sem evento novo não comprova reconexão da inbox',async()=>{await assert.rejects(wait(fixture(()=>ready,()=>({connectedAt:100,lastNetworkAt:50,pending:0}))),/not_settled/)});
 test('fotos pendentes não bloqueiam texto e links carregados',async()=>{const r=await wait(fixture(()=>({...ready,avatarPending:5})));assert.equal(r.avatarPending,5)});
 test('lista vazia explicitamente confirmada é válida',async()=>{const r=await wait(fixture(()=>({...ready,links:0,rows:0,empty:true})));assert.equal(r.empty,true)});
+test('timeout records whether incomplete loading stayed unchanged',async()=>{
+ await assert.rejects(wait(fixture(()=>({...ready,ready:false,reason:'loading',loading:2}))),e=>e.details.unchangedMs>=1000&&e.details.loading===2);
+ await assert.rejects(wait(fixture(now=>({...ready,ready:false,reason:'loading',loading:now<800?2:1}))),e=>e.details.unchangedMs<400);
+});
