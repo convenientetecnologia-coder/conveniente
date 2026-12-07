@@ -979,6 +979,34 @@ async function __deltaWsLivenessTick() {
   }
 }
 
+function proxyHealthCheckFor(browser,nome){
+  return browser.__ctVirtusProxy?async page=>{
+      const health=await require('./virtusOnlineHealth').check(page,{securityCheck:p=>require('./accountSecurityGate').check({page:p,nome})});
+      if(['code','selfie'].includes(health.state)){
+        invalidateAccountFlagsCache(nome);
+        const ctrl=controllers.get(nome);
+        if(ctrl&&!ctrl._securityHoldPending){ctrl._securityHoldPending=true;setImmediate(async()=>{try{
+          const until=Date.now()+60000;while(ctrl.browser?.__ctVirtusProxy?.snapshot().operationId&&Date.now()<until)await new Promise(r=>setTimeout(r,250));
+          if(!ctrl.browser?.__ctVirtusProxy?.snapshot().operationId)await enterHumanMode(nome,ctrl,{reason:health.reason});
+        }catch(error){try{provisionAudit.append({ts:Date.now(),event:'security_hold_failed',nome,error:String(error.message||error)});}catch{}}finally{ctrl._securityHoldPending=false}});}
+      }
+      const field={pin:'messengerPin',captcha:'captchaCheckpoint',identity:'idVirtus',login:'loginRequired',banned:'banned'}[health.state];
+      // Persist observations here. Terminal/human workflows must not recursively
+      // stop the runner that is still initializing inside this very turn.
+      if(field){
+        await manifestStore.update(nome,man=>require('./proxyHealthFlags').record(man,health));
+        invalidateAccountFlagsCache(nome);
+      }else if(health.ok){
+        await manifestStore.update(nome,man=>{man=man||{};man.proxyHealth={state:'ready',at:Date.now()};if(man.accountFlags?.messengerPinSource==='virtus_proxy_turn')man.accountFlags.messengerPin=false;return man});
+        invalidateAccountFlagsCache(nome);
+      }
+      if(health.state==='login'&&require('./configureLoginFallback').canRemediate(health.reason)){
+        queueAutoLoginRemediate(nome,{reason:health.reason,source:'virtus_proxy_turn',immediate:true});
+      }
+      return health;
+    }:null;
+}
+
 function startVirtusByEngine(browser, nome, autoMode, cfg = {}) {
   if(browser?.__ctNetworkPurpose==='cadastro')return null;
   if (isAccountProvisioningPending(nome) || controllers.get(nome)?.configurando === true || isProfileHumanHeld(nome)) {
@@ -1016,31 +1044,7 @@ function startVirtusByEngine(browser, nome, autoMode, cfg = {}) {
     });
   } catch {}
   const baseCfg = {
-    proxyHealthCheck: browser.__ctVirtusProxy?async page=>{
-      const health=await require('./virtusOnlineHealth').check(page,{securityCheck:p=>require('./accountSecurityGate').check({page:p,nome})});
-      if(['code','selfie'].includes(health.state)){
-        invalidateAccountFlagsCache(nome);
-        const ctrl=controllers.get(nome);
-        if(ctrl&&!ctrl._securityHoldPending){ctrl._securityHoldPending=true;setImmediate(async()=>{try{
-          const until=Date.now()+60000;while(ctrl.browser?.__ctVirtusProxy?.snapshot().operationId&&Date.now()<until)await new Promise(r=>setTimeout(r,250));
-          if(!ctrl.browser?.__ctVirtusProxy?.snapshot().operationId)await enterHumanMode(nome,ctrl,{reason:health.reason});
-        }catch(error){try{provisionAudit.append({ts:Date.now(),event:'security_hold_failed',nome,error:String(error.message||error)});}catch{}}finally{ctrl._securityHoldPending=false}});}
-      }
-      const field={pin:'messengerPin',captcha:'captchaCheckpoint',identity:'idVirtus',login:'loginRequired',banned:'banned'}[health.state];
-      // Persist observations here. Terminal/human workflows must not recursively
-      // stop the runner that is still initializing inside this very turn.
-      if(field){
-        await manifestStore.update(nome,man=>require('./proxyHealthFlags').record(man,health));
-        invalidateAccountFlagsCache(nome);
-      }else if(health.ok){
-        await manifestStore.update(nome,man=>{man=man||{};man.proxyHealth={state:'ready',at:Date.now()};if(man.accountFlags?.messengerPinSource==='virtus_proxy_turn')man.accountFlags.messengerPin=false;return man});
-        invalidateAccountFlagsCache(nome);
-      }
-      if(health.state==='login'&&require('./configureLoginFallback').canRemediate(health.reason)){
-        queueAutoLoginRemediate(nome,{reason:health.reason,source:'virtus_proxy_turn',immediate:true});
-      }
-      return health;
-    }:null,
+    proxyHealthCheck: proxyHealthCheckFor(browser,nome),
     restrictTab: 0,
     epoch: cfg.epoch || 0,
     slowMode: (autoMode && autoMode.mode !== 'full'),
@@ -25490,6 +25494,7 @@ async function __deltaResolveVirtusRunner(nome, { need = 'greeting' } = {}) {
 
     // Regra rígida (Gemini): Fluxo 1 e Fluxo 2 DEVEM usar a mesma fila serial em ctrl.virtus.
     ctrl.virtus = deltaVirtus.startVirtusDeltaRuntime(ctrl.browser, nome, {
+      proxyHealthCheck: proxyHealthCheckFor(ctrl.browser,nome),
       epoch: ctrl.virtusEpoch || 0,
       slowMode: false,
       governorMode: 'full',
