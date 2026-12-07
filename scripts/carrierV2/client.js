@@ -34,7 +34,7 @@ class OperationClient {
   }
   lease(row){return {leaseId:row.leaseId,leaseGeneration:row.leaseGeneration,carrierGeneration:row.carrierGeneration}}
   async acquire({operationId=crypto.randomUUID(),accountId,type,intent,operationSequence,serverAccountCount,hotUntil,eligiblePhoneIds,signal,onWait=()=>{},isReady=async()=>true}){
-    const request={operationId,accountId,type,eligiblePhoneIds,...(type==='virtus'?{intent:intent||'observe',...(operationSequence===undefined?{}:{operationSequence}),...(serverAccountCount===undefined?{}:{serverAccountCount}),...(hotUntil===undefined?{}:{hotUntil})}:{})};let status;
+    const request={operationId,accountId,type,eligiblePhoneIds,...(operationSequence===undefined?{}:{operationSequence}),...(type==='virtus'?{intent:intent||'observe',...(serverAccountCount===undefined?{}:{serverAccountCount}),...(hotUntil===undefined?{}:{hotUntil})}:{})};let status;
     // O chamador conserva operationId antes deste método. O cancelamento não
     // presume que um timeout de enqueue significa que o pedido não foi salvo.
     try{
@@ -103,8 +103,9 @@ class OperationClient {
   })}
   async openRoute(op,{heartbeatMs=10000}={}){
     const url=new URL(this.url);url.protocol=url.protocol==='https:'?'wss:':'ws:';url.pathname=this.url.pathname.replace(/\/$/,'')+'/edge';url.searchParams.set('operationId',op.operationId);
-    const ws=new WebSocket(url,'conveniente.carrier.v2.r2',{headers:{...this.headers(),'x-cp2-browser-budget':'1'},maxPayload:65536,perMessageDeflate:false,handshakeTimeout:10000});
-    const session=new CarrierSession(ws,{authenticated:true,requestTimeoutMs:this.protocolTimeoutMs,peerRole:'CT',replyRole:'authority'});await session.ready;
+    const connectTimeoutMs=Math.min(this.protocolTimeoutMs,30000);
+    const ws=new WebSocket(url,'conveniente.carrier.v2.r2',{headers:{...this.headers(),'x-cp2-browser-budget':'1'},maxPayload:65536,perMessageDeflate:false,handshakeTimeout:connectTimeoutMs});
+    const session=new CarrierSession(ws,{authenticated:true,helloTimeoutMs:connectTimeoutMs,requestTimeoutMs:this.protocolTimeoutMs,peerRole:'CT',replyRole:'authority'});await session.ready;
     const sockets=new Set(),flows=new Set();let closing=false,inflightHeartbeat=false;
     const close=async()=>{if(closing)return;closing=true;clearInterval(timer);for(const s of sockets)s.destroy();for(const f of flows)f.destroy();session.close();await new Promise(resolve=>server.close(resolve))};
     const server=net.createServer({pauseOnConnect:true},socket=>{

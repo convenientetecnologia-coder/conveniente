@@ -24,6 +24,11 @@ require('node:test')('CT release receipt frees local work but next operation wai
  }finally{fs.rmSync(f.root,{recursive:true,force:true})}
 });
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{begin}=require('./accountOperation'),clock=require('./clock');
+test('posting, renewal, identity and signup persist increasing sequences and recover retired closure without replay',async()=>{
+ for(const purpose of ['publish','renew','id','provision']){const f=fixture(),observed=[];class Client extends f.Client{async capabilities(){return{accountProvision:true}}async acquire(r){observed.push(r.operationSequence);return super.acquire(r)}}
+ try{const first=await begin({nome:'fixture',purpose,authenticationRecovery:purpose==='provision',...f,Client});await first.possibleSideEffect();await first.close();const next=await begin({nome:'fixture',purpose,authenticationRecovery:purpose==='provision',...f,Client});await next.close();assert.deepEqual(observed,[1,2]);}finally{fs.rmSync(f.root,{recursive:true,force:true})}}
+ const {read}=require('./operationStatus');for(const type of ['publish','renew','identity','provision']){const row={type,nome:'account',operationId:'saved',operationSequence:3};const client={async request(url,body){if(!body)throw Error('operation_not_found');assert.equal(body.type,type);assert.equal(body.intent,'');return{operationId:'saved',state:'expired',retired:true,retiredThrough:9,businessResult:'unknown'}}};assert.equal((await read(client,row)).businessResult,'unknown');assert.equal(row.sequenceFloor,9)}
+});
 function fixture(){const root=fs.mkdtempSync(path.join(os.tmpdir(),'cp2-account-')),events=[],config={eligiblePhoneIds:['p003'],heartbeatMs:15};class Client{
  async acquire(request){events.push('acquire');this.id=request.operationId;request.onWait({state:'queued'});if(!await request.isReady())throw Error('context_lost');return {status:{leaseId:'l',leaseGeneration:1,carrierGeneration:'g'},result:'not_started'}}
  async openRoute(){events.push('route');return {port:40000}}

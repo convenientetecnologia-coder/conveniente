@@ -74,9 +74,9 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
       write(archive,{count:(history.count||0)+1,last:[...(history.last||[]),{operationId:old.operationId,at:old.at,sent:old.sent,result:old.result}].slice(-32)});
     }else{const archive=file+'.'+old.operationId+'.history';if(!fs.existsSync(archive))fs.copyFileSync(file,archive,fs.constants.COPYFILE_EXCL);else if(!fs.readFileSync(file).equals(fs.readFileSync(archive)))throw Error('cp2_history_conflict')}
   }
-  row=resumeUnaccepted?old:{version:1,nome,type,...(type==='virtus'?{intent,operationSequence:Math.max(old?.operationSequence||0,old?.sequenceFloor||0)+1}:{}),operationId:crypto.randomUUID(),edgeGeneration:crypto.randomUUID(),phase:'queued',sent:false,result:'not_started',at:Date.now()};persist();client=new Client({...config,edgeGeneration:row.edgeGeneration,releaseReceipt:true});
+  row=resumeUnaccepted?old:{version:1,nome,type,operationSequence:Math.max(old?.operationSequence||0,old?.sequenceFloor||0)+1,...(type==='virtus'?{intent}:{}),operationId:crypto.randomUUID(),edgeGeneration:crypto.randomUUID(),phase:'queued',sent:false,result:'not_started',at:Date.now()};persist();client=new Client({...config,edgeGeneration:row.edgeGeneration,releaseReceipt:true});
   const started=Date.now();
-  const acquire=resume=>client.acquire({operationId:row.operationId,accountId:nome,type,...(type==='virtus'?{intent,operationSequence:row.operationSequence,serverAccountCount:rotationAccountCount(nome),hotUntil}:{}),eligiblePhoneIds:config.eligiblePhoneIds,signal,isReady:async()=>{await resume();return isReady()},onWait:status=>{row.phase='queued';persist();waiting.set(nome,{type,intent,operationId:row.operationId,since:started,state:status.state});onWait(status)}});
+  const acquire=resume=>client.acquire({operationId:row.operationId,accountId:nome,type,operationSequence:row.operationSequence,...(type==='virtus'?{intent,serverAccountCount:rotationAccountCount(nome),hotUntil}:{}),eligiblePhoneIds:config.eligiblePhoneIds,signal,isReady:async()=>{await resume();return isReady()},onWait:status=>{row.phase='queued';persist();waiting.set(nome,{type,intent,operationId:row.operationId,since:started,state:status.state});onWait(status)}});
   try{op=type==='virtus'?await acquire(async()=>{}):await require('../robeQueue').withoutActiveSlot(acquire)}finally{if(type!=='virtus')clock.addWait(Date.now()-started);waiting.delete(nome)}
 
   row.phase='active';row.lease={leaseId:op.status.leaseId,leaseGeneration:op.status.leaseGeneration,carrierGeneration:op.status.carrierGeneration};persist();
@@ -97,7 +97,7 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,observationRe
    },
    snapshot(){return {operationId:row.operationId,type:row.type,phase:row.phase,sent:row.sent,result:row.result,stages:row.stageResults||null,routeHealth:routeHealth(),healthy:!op.heartbeatError&&!op.transportError&&(!op.status.ack?.absoluteDeadline||Date.now()<op.status.ack.absoluteDeadline*1000),reconciliationOnly:observationRecovery===true,absoluteDeadline:op.status.ack?.absoluteDeadline||null,rotation:op.status.rotation||null}}
   };
- }catch(error){if(error.message==='operation_sequence_retired'&&row?.type==='virtus'&&row.sent===false&&!op){try{await require('./operationStatus').retired(client,row,signal);row.phase='closed';persist();error=Error('cp2_sequence_rebased')}catch(recoveryError){error=recoveryError}}if(op)try{await client.release(op,row?.result||'not_started')}catch{}unlock();throw error}
+ }catch(error){if(error.message==='operation_sequence_retired'&&row&&row.sent===false&&!op){try{await require('./operationStatus').retired(client,row,signal);row.phase='closed';persist();error=Error('cp2_sequence_rebased')}catch(recoveryError){error=recoveryError}}if(op)try{await client.release(op,row?.result||'not_started')}catch{}unlock();throw error}
 }
 async function begin(options){
  if(require('../workerIpc').isChild()&&!options._indexOwned){
