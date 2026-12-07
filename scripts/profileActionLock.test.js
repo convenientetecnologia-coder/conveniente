@@ -55,3 +55,11 @@ test('a callback inherited from a completed action cannot bypass the current own
  assert.deepEqual(events,[]);currentGate.resolve();await bounded(Promise.all([current,detached]));
  assert.deepEqual(events,['current','later']);assert.equal(lock.pendingCount(),0);
 });
+test('a long waiter reports its owner without releasing or repeating the active action',async()=>{
+ const gate=deferred(),notice=deferred();let calls=0;
+ const lock=createProfileActionLock({waitNoticeMs:5,onWait:e=>notice.resolve(e)});
+ const owner=lock.run('account',async()=>{calls++;await gate.promise});
+ const next=lock.run('account',()=>{calls++});
+ const report=await bounded(notice.promise);assert.equal(report.nome,'account');assert.ok(report.ownerStack.includes('profileActionLock.test.js'));assert.equal(calls,1);
+ gate.resolve();await bounded(Promise.all([owner,next]));assert.equal(calls,2);assert.equal(lock.pendingCount(),0);
+});

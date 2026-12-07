@@ -1859,7 +1859,7 @@ async function captureLoginRequiredEvidence(nome, page, lr) {
   return false;
 }
 
-const lockProfileAction = require('./profileActionLock').createProfileActionLock().run;
+const lockProfileAction = require('./profileActionLock').createProfileActionLock({onWait:detail=>provisionAudit.append({ts:Date.now(),event:'profile_action_waiting',...detail})}).run;
 
 // Guarda dedupe de entrada de comandos reply por conta (anti-triplicação em falso-timeout IPC).
 const __deltaReplyIngressIdsByAccount = new Map(); // nome -> Set(client_message_id)
