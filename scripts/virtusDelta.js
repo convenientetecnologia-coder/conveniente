@@ -5283,6 +5283,7 @@ function createSerialQueue(opts) {
     });
   };
   enqueue.wake=drain;
+  enqueue.isBlocked=isBlocked;
   enqueue.getDepth = () => depth;
   enqueue.getMaxDepth = () => maxDepth;
   enqueue.getMeta = () => ({ depth, maxDepth, lastEnqueueAt, lastDequeueAt, lastDoneAt, running, paused });
@@ -5480,7 +5481,9 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
     isBlocked:()=>!!proxySession&&require('./proxyOpenBatch').holds(),
     onJobIdle: () => { try { if (typeof sweepIdleHook === "function") sweepIdleHook(); } catch {} }
   });
-  const enqueue=(fn,intent='observe',options={})=>{if(options.priority===true&&options.readOnly===true&&!options.signal?.aborted)proxySession?.turn.cancelWaitingObservation();return serialQueue(()=>{if(options.priority)proxySession?.turn.cancelWaitingObservation();return proxySession?proxySession.run(intent,fn,options):fn()},{...options,...(intent==='reply'&&options.readOnly!==true?{blockedValue:{ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'}}:{}),bypassBlocked:options.priority===true&&options.readOnly===true})};
+  // Cancel ungranted passive admission before joining the runtime FIFO; doing
+  // this inside the queued callback would leave the reply behind that wait.
+  const enqueue=(fn,intent='observe',options={})=>{if(!options.signal?.aborted&&(options.priority===true&&options.readOnly===true||intent==='reply'&&options.readOnly!==true&&!serialQueue.isBlocked?.()))proxySession?.turn.cancelWaitingObservation();return serialQueue(()=>{if(options.priority)proxySession?.turn.cancelWaitingObservation();return proxySession?proxySession.run(intent,fn,options):fn()},{...options,...(intent==='reply'&&options.readOnly!==true?{blockedValue:{ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'}}:{}),bypassBlocked:options.priority===true&&options.readOnly===true})};
   for(const key of ['getDepth','getMaxDepth','getMeta','isRunning','isPaused','setPaused','wake'])enqueue[key]=serialQueue[key];
   const replyDispatchStateByClientId = new Map(); // client_message_id -> { state, at, thread_key }
   const REPLY_DISPATCH_ID_TTL_MS = Math.max(
