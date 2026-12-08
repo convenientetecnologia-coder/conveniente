@@ -10221,7 +10221,7 @@ async function robeIsAutoEnqueueEligible(nome, opts = {}) {
     }
   } catch {}
   try {
-    if (provisionLock.isActive()) return { ok: false, reason: 'provision_lock' };
+    if (require('./provisionAutomationPolicy').blocksPrimary(provisionLock.get(),{nome:n})) return { ok: false, reason: 'provision_lock' };
   } catch {}
   if (robeMeta[n]?.ramKilledAt && robeMeta[n].ramKillBackoff && robeMeta[n].ramKillBackoff > Date.now()) {
     return { ok: false, reason: 'ram_backoff' };
@@ -10602,7 +10602,7 @@ async function robeFallbackLightTick() {
       }
     } catch {}
     try {
-      if (provisionLock.isActive()) return { ok: false, reason: 'provision_lock' };
+      if (require('./provisionAutomationPolicy').blocksPrimary(provisionLock.get())) return { ok: false, reason: 'provision_lock' };
     } catch {}
     const nomes = [];
     try {
@@ -12144,9 +12144,9 @@ async function robeTickGlobal() {
   }
 
   if(proxyOpeningEnabled()&&require('./proxyOpenBatch').holds())return;
-  // Hardening: durante provisionamento, pausar Robe/automação para evitar concorrência.
+  // Cadastro/login de outra conta não pausa a fila de postagem do servidor.
   try {
-    if (provisionLock.isActive()) {
+    if (require('./provisionAutomationPolicy').blocksPrimary(provisionLock.get())) {
       try {
         robeTickGlobal._lastProvisionLockLogAt = robeTickGlobal._lastProvisionLockLogAt || 0;
         const now = Date.now();
@@ -12593,20 +12593,8 @@ function automationAllowed(ctrl, { operator, ignoreTrabalhando } = {}) {
   // - Stock provision NÃO deve bloquear Robe/Virtus do servidor (requisito do lead);
   //   o provisionamento usa headroom/RAM + supervisor slots sem pausar o resto.
   try {
-    const op = String(operator || '').trim();
-    const cur = provisionLock.get && provisionLock.get();
-    if (cur && cur.active && cur.lock) {
-      const owner = String(cur.lock.owner || '').trim();
-      const kind = String((cur.lock.meta && cur.lock.meta.kind) || '').trim();
-      const isStock = (kind === 'stock_provision') || /^stock_provision:/i.test(owner);
-      if (!isStock) {
-        const lk = provisionLock.shouldBlock(op);
-        if (lk && lk.block) return false;
-      }
-    } else {
-      const lk = provisionLock.shouldBlock(op);
-      if (lk && lk.block) return false;
-    }
+    const nome=ctrl&&[...controllers.entries()].find(([,value])=>value===ctrl)?.[0]||'';
+    if(require('./provisionAutomationPolicy').blocksPrimary(provisionLock.get(),{nome,operator}))return false;
   } catch {
     try { if (provisionLock.isActive()) return false; } catch {}
   }
