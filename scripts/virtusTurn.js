@@ -25,7 +25,9 @@ class VirtusTurn {
     combined.throwIfAborted();this.lease=borrowedLease||await this.acquire({intent,signal:combined,readOnly});
     this.lastTurn.acquiredAt=this.clock();this.lastTurn.operationId=this.lease.operationId||null;this.lastTurn.outcome='acquired';
     if(this.closed)throw Error('virtus_turn_closed');combined.throwIfAborted();
-    this.rail.flip(this.lease.hop);await this.prove();this.lastTurn.provedAt=this.clock();this.lastTurn.outcome='working';
+    this.rail.flip(this.lease.hop);
+    await require('./virtusTransportProof').run({prove:()=>this.prove(),healthy:()=>this.lease?.snapshot().healthy!==false,signal:combined,clock:this.clock,onRetry:result=>{this.lastTurn.proofRetry=result;this.onState(this.snapshot())}});
+    this.lastTurn.provedAt=this.clock();this.lastTurn.outcome='working';
     if(this.lease.snapshot().healthy===false)throw Error('virtus_transport_unhealthy');
     combined.throwIfAborted();
     this.set('online');let healthTimer;

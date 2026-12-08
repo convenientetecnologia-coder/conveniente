@@ -1,5 +1,5 @@
 'use strict';
-async function check(page,{browser=require('./browser'),clock=Date.now,securityCheck=null}={}){
+async function check(page,{browser=require('./browser'),clock=Date.now,securityCheck=null,detectPinRestriction=require('./messengerPinRestriction').detect}={}){
  require('./interactionLease').assert(page);
  const consent=await require('./virtusPrivacyConsent').resolve({page,clock,dismiss:()=>browser.ensureFbUiUnblocked(page,null,{allowGpt:false,maxRounds:1})});
  if(consent.present&&!consent.resolved)return {ok:false,state:'privacy_consent',reason:consent.reason,details:consent.details};
@@ -14,9 +14,10 @@ async function check(page,{browser=require('./browser'),clock=Date.now,securityC
  if(storage.present&&!storage.closed)return {ok:false,state:'storage_notice',reason:'close_unconfirmed'};
  const restore=await restoreNotice(page);
  if(restore.present){if(!restore.closed)return {ok:false,state:'restore_notice',reason:'close_unconfirmed'};}
- let pin=await browser.detectMessengerPinModal(page);
+ const detectPin=async()=>{const restriction=await detectPinRestriction(page);return restriction.present?restriction:browser.detectMessengerPinModal(page)};
+ let pin=await detectPin();
  if(!pin?.present){
-  const restored=await require('./messengerHistoryBanner').open({page,clock,detect:()=>browser.detectMessengerPinModal(page),notice:()=>restoreNotice(page)});
+  const restored=await require('./messengerHistoryBanner').open({page,clock,detect:detectPin,notice:()=>restoreNotice(page)});
   if(restored.noticeClosed)return {ok:true,state:'ready'};
   if(restored.pin)pin=restored.pin;
   else if(restored.present)return {ok:false,state:'pin',reason:restored.error||'history_missing_pin_banner'};
@@ -25,7 +26,7 @@ async function check(page,{browser=require('./browser'),clock=Date.now,securityC
   // Reuse the established account handler only for an existing PIN prompt.
   if(pin.kind!=='pin_input')return {ok:false,state:'pin',reason:pin.kind||'pin_required'};
   const now=clock();if(!page.__ctProxyPinAttemptAt||now-page.__ctProxyPinAttemptAt>=45000){page.__ctProxyPinAttemptAt=now;const result=await browser.tryDismissMessengerPinModal(page,{logPrefix:'[VIRTUS_PROXY][PIN]',maxTries:1});if(result?.error&&require('./stockProvisionRetry').isTransient(result.error))throw Error(result.error);}
-  const after=await browser.detectMessengerPinModal(page);if(after?.probeFailed)throw Error('virtus_pin_probe_failed');if(after?.present)return {ok:false,state:'pin',reason:after.kind||'pin_required'};
+  const after=await detectPin();if(after?.probeFailed)throw Error('virtus_pin_probe_failed');if(after?.present)return {ok:false,state:'pin',reason:after.kind||'pin_required'};
  }
  return {ok:true,state:'ready'};
 }
