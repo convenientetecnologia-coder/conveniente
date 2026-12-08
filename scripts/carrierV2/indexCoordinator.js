@@ -24,7 +24,7 @@ class Coordinator{
   // One pending request per server must not pin every account to a busy
   // posting-only pool while the server has a Virtus visit ready to run.
   const preferred=queue.find(j=>j.id===this.nextAfterYield);
-  const job=queue.find(j=>j.urgent)||preferred||queue[0];if(!job)return;
+  const job=queue.find(j=>j.urgent)||queue.find(j=>j.intent==='human')||queue.find(j=>j.purpose==='virtus'&&j.intent==='reply')||preferred||queue[0];if(!job)return;
   this.nextAfterYield=null;
   if(!job.alive()||now-job.seen>90000){job.state='canceled';job.ended=now;this.event('canceled',job,{reason:'worker_unavailable'});this.kick();return}
   this.acquiring=job;job.state='acquiring';job.acquireStartedAt=this.clock();job.progressAt=this.clock();job.waitState='requesting';this.event('requesting',job);
@@ -67,9 +67,13 @@ class Coordinator{
  }
  async sweep(){
   const pending=this.acquiring;
-  if(pending?.state==='acquiring'&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&pending.purpose!=='virtus'&&pending.intent!=='human'&&!pending.urgent&&this.clock()-pending.acquireStartedAt>=this.queuedYieldMs){
+  const reply=[...this.jobs.values()].filter(j=>j.state==='queued'&&j.purpose==='virtus'&&j.intent==='reply'&&!this.activeAccounts.has(j.nome)&&j.alive()&&this.clock()-j.seen<=90000).sort((a,b)=>Number(b.urgent)-Number(a.urgent)||a.at-b.at)[0];
+  if(reply&&pending?.state==='acquiring'&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&!pending.urgent&&pending.intent!=='human'&&!(pending.purpose==='virtus'&&pending.intent==='reply')){
+   this.nextAfterYield=reply.id;pending.requeueAfterYield=true;this.event('reply_priority_yield',pending,{forJob:reply.id});pending.abort.abort(Error('proxy_reply_priority_yield'));
+  }
+  if(pending?.state==='acquiring'&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&pending.purpose!=='virtus'&&pending.intent!=='human'&&!pending.urgent&&(pending.queuedYields||0)<1&&this.clock()-pending.acquireStartedAt>=this.queuedYieldMs){
    const ready=[...this.jobs.values()].filter(j=>j.state==='queued'&&j.purpose==='virtus'&&!this.activeAccounts.has(j.nome)&&j.alive()&&this.clock()-j.seen<=90000).sort((a,b)=>priority(b)-priority(a)||a.at-b.at)[0];
-   if(ready){this.nextAfterYield=ready.id;pending.requeueAfterYield=true;this.event('queued_yield',pending,{forJob:ready.id,waitedMs:this.clock()-pending.acquireStartedAt});pending.abort.abort(Error('proxy_queued_work_yield'));}
+   if(ready){this.nextAfterYield=ready.id;pending.requeueAfterYield=true;pending.queuedYields=(pending.queuedYields||0)+1;this.event('queued_yield',pending,{forJob:ready.id,waitedMs:this.clock()-pending.acquireStartedAt});pending.abort.abort(Error('proxy_queued_work_yield'));}
   }
   // Check admission before any awaited release/reconciliation. One slow
   // closure must not disable the acquisition watchdog for the whole server.

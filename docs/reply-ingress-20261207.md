@@ -13,6 +13,14 @@ registro de entrega e não interrompe a tentativa já iniciada.
 O histórico do turno guarda também o erro retornado pela ação; antes uma ação
 incompleta podia ficar com motivo nulo.
 
+Na Mãe 2, o mesmo cadastro abandonou repetidamente a fila central aos 30
+segundos para ceder a uma visita. Recomeçar a solicitação perdia sua posição;
+39 visitas também acumulavam espera. Uma operação agora pode ceder uma vez a
+uma visita passiva. Depois conserva a posição até receber a cadeira. Uma
+resposta pendente pode antecipar uma solicitação comum ainda sem cadeira;
+ações que já receberam cadeira continuam até o encerramento. Coleta final
+urgente e operador humano mantêm prioridade sobre respostas comuns.
+
 Para uma inspeção explícita de uma conta já aberta, `login_remediate` aceita
 `options.inspectOnly=true`. Esse ramo retorna antes de tocar no cadastro,
 credenciais, flags ou orçamento de tentativas. Obtém ou reutiliza uma cadeira

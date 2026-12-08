@@ -2,12 +2,25 @@
 const test=require('node:test'),assert=require('node:assert/strict'),crypto=require('node:crypto'),{Coordinator}=require('./indexCoordinator');
 const job=(nome,purpose='virtus',intent='observe')=>({id:crypto.randomUUID(),nome,purpose,intent});
 const wait=()=>new Promise(setImmediate);
+test('a new reply is selected ahead of an hour-old regular queue',async()=>{
+ let now=1000;const calls=[],b=new Coordinator({clock:()=>now,acquire:async o=>{calls.push(o.nome);return handle()}});
+ const old=job('old','provision');b.enqueue(old,'w');now+=3600000;b.poll(old.id,'w');b.enqueue(job('reply','virtus','reply'),'w');await settled(b,2);assert.deepEqual(calls,['reply','old']);
+});
+test('a queued ordinary reply preempts an unassigned cold observation, without parallel acquisition',async()=>{
+ let current=0,peak=0,first=true,now=1000;const calls=[],b=new Coordinator({clock:()=>now,acquire:async o=>{peak=Math.max(peak,++current);calls.push(o.nome);try{if(o.nome==='cold'&&first){first=false;o.onWait({state:'queued'});return await new Promise((resolve,reject)=>o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true}))}return handle()}finally{current--}}});
+ b.enqueue(job('cold'),'w');await wait();b.enqueue(job('reply','virtus','reply'),'w');await b.sweep();await settled(b,2);assert.deepEqual(calls,['cold','reply','cold']);assert.equal(peak,1);
+});
+test('a provisioning request cannot repeatedly lose its central queue position to passive visits',async()=>{
+ let now=1000,grant;const calls=[],b=new Coordinator({clock:()=>now,queuedYieldMs:100,acquire:async o=>{calls.push(o.nome);if(o.purpose==='provision'){o.onWait({state:'queued'});return new Promise((resolve,reject)=>{grant=()=>resolve(handle());o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true})})}return handle()}});
+ const provision=job('register','provision');b.enqueue(provision,'w');await wait();b.enqueue(job('visit'),'w');now+=101;await b.sweep();await wait();await wait();
+ for(let n=0;n<20&&b.acquiring?.nome!=='register';n++)await wait();assert.equal(b.acquiring.nome,'register');assert.equal(b.jobs.get(provision.id).queuedYields,1);b.enqueue(job('second-visit'),'w');now+=101;for(const j of b.jobs.values())j.seen=now;await b.sweep();assert.equal(b.acquiring.abort.signal.aborted,false);grant();await settled(b,3);assert.deepEqual(calls,['register','visit','register','second-visit']);
+});
 async function settled(b,count){for(let i=0;i<500;i++){if([...b.jobs.values()].filter(j=>['granted','failed','canceled','closed'].includes(j.state)).length>=count)return;await wait()}throw Error('broker did not settle')}
 function handle(){let phase='active',confirmed=false,closed=false;return {operationId:crypto.randomUUID(),hop:{host:'127.0.0.1',port:41000},snapshot:()=>({healthy:!closed,phase,result:confirmed?'confirmed':'not_started'}),possibleSideEffect:async()=>{},confirm:async()=>{confirmed=true},close:async()=>{phase='release_requested';closed=true},reconcileClosed:async()=>phase==='closed',proof(){phase='closed'}}}
 test('human resume intent is prioritized before opening, provision and ordinary visits',async()=>{
  const order=[],b=new Coordinator({acquire:async options=>{order.push(options.intent);return handle()}});
- b.enqueue(job('cold','virtus','observe'),'w');b.enqueue(job('opening','virtus','warm'),'w');b.enqueue(job('signup','provision','observe'),'w');b.enqueue(job('resume','virtus','human'),'w');
- await settled(b,4);assert.equal(order[0],'human');
+ b.enqueue(job('cold','virtus','observe'),'w');b.enqueue(job('opening','virtus','warm'),'w');b.enqueue(job('signup','provision','observe'),'w');b.enqueue(job('reply','virtus','reply'),'w');b.enqueue(job('resume','virtus','human'),'w');
+ await settled(b,5);assert.deepEqual(order.slice(0,2),['human','reply']);
 });
 test('Index serializes CT acquisition for all workers while allowing multiple active chairs',async()=>{
  let pending=0,peak=0;const b=new Coordinator({acquire:async options=>{peak=Math.max(peak,++pending);assert.equal(await options.isReady(),true);await wait();pending--;return handle()}});
@@ -20,7 +33,7 @@ test('Index chooses a ready reply before cold observation and preserves aged wor
  b.enqueue(job('cold'),'w1');b.enqueue(job('signup','provision'),'w2');b.enqueue(job('reply','virtus','reply'),'w3');
  await settled(b,3);assert.deepEqual(order,['reply','signup','cold']);
  const aged=new Coordinator({clock:()=>now,acquire:async options=>{order.push(options.nome);return handle()}});
- const cold=job('old-cold');aged.enqueue(cold,'w1');now+=180000;aged.poll(cold.id,'w1');aged.enqueue(job('new-reply','virtus','reply'),'w2');await settled(aged,2);assert.deepEqual(order.slice(-2),['old-cold','new-reply']);
+ const cold=job('old-cold');aged.enqueue(cold,'w1');now+=180000;aged.poll(cold.id,'w1');aged.enqueue(job('new-reply','virtus','reply'),'w2');await settled(aged,2);assert.deepEqual(order.slice(-2),['new-reply','old-cold']);
 });
 test('Index keeps the same account out of a second chair until CT proves prior closure',async()=>{
  const handles=[];const b=new Coordinator({acquire:async()=>{const h=handle();handles.push(h);return h}}),first=job('one'),next=job('one','virtus','reply');
