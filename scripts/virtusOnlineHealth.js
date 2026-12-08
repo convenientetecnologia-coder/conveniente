@@ -14,22 +14,12 @@ async function check(page,{browser=require('./browser'),clock=Date.now,securityC
  if(storage.present&&!storage.closed)return {ok:false,state:'storage_notice',reason:'close_unconfirmed'};
  const restore=await restoreNotice(page);
  if(restore.present){if(!restore.closed)return {ok:false,state:'restore_notice',reason:'close_unconfirmed'};}
- const historyWarning=await page.evaluate(()=>{const t=String(document.body?.innerText||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ');return t.includes('o historico da conversa esta faltando')&&t.includes('inserir pin')});
  let pin=await browser.detectMessengerPinModal(page);
- if(historyWarning&&!pin?.present){
-  const marker='data-ct-proxy-pin-banner';
-  const found=await page.evaluate(marker=>{
-   const norm=t=>String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
-   for(const el of document.querySelectorAll('['+marker+']'))el.removeAttribute(marker);
-   for(const button of document.querySelectorAll('button,[role="button"]')){
-    if(norm(button.innerText||button.textContent)!=='inserir pin')continue;
-    const r=button.getBoundingClientRect();if(r.width<2||r.height<2||button.getAttribute('aria-disabled')==='true')continue;
-    let parent=button.parentElement;
-    for(let n=0;n<6&&parent&&parent!==document.body;n++,parent=parent.parentElement){if(norm(parent.innerText||parent.textContent).includes('o historico da conversa esta faltando')){button.setAttribute(marker,'1');return true}}
-   }return false;
-  },marker);
-  if(found){const button=await page.$('['+marker+'="1"]');if(button){require('./interactionLease').assert(page);await button.click({delay:60});try{await page.waitForSelector('#mw-numeric-code-input-prevent-composer-focus-steal',{visible:true,timeout:5000})}catch{}pin=await browser.detectMessengerPinModal(page)}}
-  if(!pin?.present)return {ok:false,state:'pin',reason:'history_missing_pin_banner'};
+ if(!pin?.present){
+  const restored=await require('./messengerHistoryBanner').open({page,clock,detect:()=>browser.detectMessengerPinModal(page),notice:()=>restoreNotice(page)});
+  if(restored.noticeClosed)return {ok:true,state:'ready'};
+  if(restored.pin)pin=restored.pin;
+  else if(restored.present)return {ok:false,state:'pin',reason:restored.error||'history_missing_pin_banner'};
  }if(pin?.probeFailed)throw Error('virtus_pin_probe_failed');
  if(pin?.present){
   // Reuse the established account handler only for an existing PIN prompt.

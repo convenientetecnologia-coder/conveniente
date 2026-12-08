@@ -27,3 +27,10 @@ credenciais, flags ou orçamento de tentativas. Obtém ou reutiliza uma cadeira
 saudável, lê a tela e captura um JPEG de até 180 kB. Não navega, clica ou declara
 a caixa verificada. A resposta da chamada contém a observação; não há gravação
 periódica de imagens nem novo histórico local de capturas.
+
+Na leitura visual da Mãe 2 também apareceu a variante “Histórico de conversas
+ausente / Restaurar agora”. A recuperação reconhece esse aviso e o anterior
+“O histórico da conversa está faltando / Inserir PIN”, dentro do aviso real,
+excluindo textos de mensagens. Após clicar uma vez, espera até 90 segundos pela
+tela de PIN, conferindo a cadeira a cada leitura. Continua usando o handler de
+PIN existente; não cria PIN nem declara sucesso por desaparecer um botão.
