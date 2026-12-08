@@ -78,10 +78,21 @@ try {
     Save-Receipt 'scheduled'
     Start-Sleep -Seconds 5
     Save-Receipt 'stopping_workers'
-    $stop = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/cells/stop" -Method Post -ContentType 'application/json' -Body '{"confirm":true}' -TimeoutSec 180
+    $stopBody = @{confirm=$true;restartRequestId=[string]$RequestId} | ConvertTo-Json -Compress
+    $stop = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/cells/stop" -Method Post -ContentType 'application/json' -Body $stopBody -TimeoutSec 180
     if ($stop.ok -ne $true) { throw 'workers_stop_unconfirmed' }
     $sameProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$IndexPid"
     if ($sameProcess.CreationDate -ne $oldProcess.CreationDate -or (Listen-Pid) -ne $IndexPid) { throw 'index_identity_changed' }
+    $legacyHoldAt = 0
+    if ($stop.restartHoldOwner -ne ('full_restart:' + [string]$RequestId)) {
+        # Older Index versions use a generic marker. Bind this migration to
+        # the exact timestamp created by the stop call, never a later stop.
+        $stopHold = Get-Content -LiteralPath (Join-Path $repoRoot 'dados/human_boot_hold.json') -Raw | ConvertFrom-Json
+        $legacyHoldAt = [long]$stopHold.at
+    }
+    & $oldProcess.ExecutablePath (Join-Path $repoRoot 'scripts/fullRestart.js') 'release-owned-hold' ([string]$RequestId) ([string]$legacyHoldAt) | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'restart_hold_release_unconfirmed' }
+    $receipt.restartHoldReleased = $true
     # Only this Index and its dedicated console host; never every node.exe.
     # Legacy launchers may use a relative script or an intermediate cmd.exe.
     # Capture only this Index's ancestors before stopping anything. A stranded
@@ -121,12 +132,22 @@ try {
     if ($newPid -le 0) { throw 'new_index_not_confirmed' }
     $receipt.newIndexPid = $newPid
     Save-Receipt 'index_online'
+    $preserveScheduledClose = $pending.reopenAfterRestart -eq $false
     try {
-        $opened = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/perfis/open-all-24h" -Method Post -ContentType 'application/json' -Body '{}' -TimeoutSec 15
-        $receipt.openingAccepted = $opened.ok -ne $false
-    } catch {
-        $receipt.openingAccepted = $null
-        $receipt.openingNote = 'opening_request_not_confirmed_check_server_status'
+        $currentDesired = Get-Content -LiteralPath (Join-Path $repoRoot 'dados/desired.json') -Raw | ConvertFrom-Json
+        if ($currentDesired._autoOpen.enabled -eq $false -and $currentDesired._autoOpen.changedBy -eq 'daily_window_scheduler') { $preserveScheduledClose = $true }
+    } catch {}
+    if ($preserveScheduledClose) {
+        $receipt.openingAccepted = $false
+        $receipt.openingSkipped = 'daily_window_scheduler'
+    } else {
+        try {
+            $opened = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/perfis/open-all-24h" -Method Post -ContentType 'application/json' -Body '{}' -TimeoutSec 15
+            $receipt.openingAccepted = $opened.ok -ne $false
+        } catch {
+            $receipt.openingAccepted = $null
+            $receipt.openingNote = 'opening_request_not_confirmed_check_server_status'
+        }
     }
     Save-Receipt 'index_restarted'
 } catch {

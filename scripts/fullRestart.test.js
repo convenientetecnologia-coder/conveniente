@@ -25,3 +25,34 @@ test('download must succeed before scheduling a full restart; worker-only update
  order.length=0;fail=true;await assert.rejects(vm.runInContext('execUpdateAndRestartFull(cmd)',context),/git pull failed/);assert.deepEqual(order,['download']);
  order.length=0;context.cmd={payload:{confirm:false}};assert.equal((await vm.runInContext('execUpdateAndRestartFull(cmd)',context)).ok,false);assert.deepEqual(order,[]);
 });
+
+test('a full update preserves scheduled night closure while retaining explicit reopen behavior elsewhere',async()=>{
+ for(const state of [null,{enabled:true,changedBy:'bulk_open_all'},{enabled:false,changedBy:'manual_close'},{enabled:false,changedBy:'daily_window_scheduler'}])await fixture(async root=>{
+  fs.mkdirSync(path.join(root,'dados'));if(state)fs.writeFileSync(path.join(root,'dados/desired.json'),JSON.stringify({_autoOpen:state}));
+  const manager=create({root,pid:77,platform:'win32',execute:async()=>JSON.stringify({ok:true,helperPid:88})});assert.equal((await manager.schedule({confirm:true})).ok,true);
+  const job=JSON.parse(fs.readFileSync(path.join(root,'dados/restart_full_pending.json')));assert.equal(job.reopenAfterRestart,state?.changedBy!=='daily_window_scheduler');
+ });
+});
+
+test('unreadable desired intent cannot launch a restart that guesses whether to reopen',()=>fixture(async root=>{
+ fs.mkdirSync(path.join(root,'dados'));fs.writeFileSync(path.join(root,'dados/desired.json'),'{');let calls=0;
+ const result=await create({root,pid:77,platform:'win32',execute:async()=>{calls++;return '{}'}}).schedule({confirm:true});assert.equal(result.ok,false);assert.equal(calls,0);
+}));
+
+test('restart releases only its own temporary stop latch and cannot erase a separate operator stop',()=>fixture(async root=>{
+ const requestId=require('node:crypto').randomUUID();fs.mkdirSync(path.join(root,'dados'));fs.writeFileSync(path.join(root,'dados/restart_full_pending.json'),JSON.stringify({requestId,requestedAt:1000,deadlineAt:10000}));
+ let hold={active:true,reason:'stop_workers',by:'full_restart:'+requestId,at:1001},cleared=0,latch=0;
+ const dependencies={root,clock:()=>2000,bootIntent:{readHumanHold:()=>hold,clearHumanHold:()=>cleared++},cellLifecycle:{setCellsStopped:value=>{assert.equal(value,false);latch++}}};
+ assert.equal(require('./fullRestart').releaseOwnedRestartHold(requestId,dependencies).ok,true);assert.equal(cleared,1);assert.equal(latch,1);
+ for(const bad of [{...hold,by:'api_cells_stop'},{...hold,at:999},{...hold,by:'full_restart:'+require('node:crypto').randomUUID()}]){hold=bad;assert.throws(()=>require('./fullRestart').releaseOwnedRestartHold(requestId,dependencies),/owner_mismatch/)}
+ assert.equal(cleared,1);assert.equal(latch,1);
+ assert.throws(()=>require('./fullRestart').releaseOwnedRestartHold(requestId,{...dependencies,clock:()=>10001}),/request_mismatch/);
+}));
+
+test('legacy stop migration is bound to one observed timestamp and refuses a later operator stop',()=>fixture(async root=>{
+ const requestId=require('node:crypto').randomUUID();fs.mkdirSync(path.join(root,'dados'));fs.writeFileSync(path.join(root,'dados/restart_full_pending.json'),JSON.stringify({requestId,requestedAt:1000,deadlineAt:10000}));
+ let at=1001,cleared=0;
+ const dependencies={root,clock:()=>2000,legacyHoldAt:1001,bootIntent:{readHumanHold:()=>({active:true,reason:'stop_workers',by:'api_cells_stop',at}),clearHumanHold:()=>cleared++},cellLifecycle:{setCellsStopped(){}}};
+ assert.equal(require('./fullRestart').releaseOwnedRestartHold(requestId,dependencies).ok,true);at=1002;
+ assert.throws(()=>require('./fullRestart').releaseOwnedRestartHold(requestId,dependencies),/owner_mismatch/);assert.equal(cleared,1);
+}));

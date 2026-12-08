@@ -1,6 +1,17 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {execFile}=require('node:child_process');
+function releaseOwnedRestartHold(requestId,{root=path.resolve(__dirname,'..'),clock=Date.now,bootIntent=require('./bootIntent'),cellLifecycle=require('./cellLifecycle'),legacyHoldAt=0}={}){
+ if(!/^[a-f0-9-]{36}$/i.test(requestId||''))throw Error('invalid_restart_request');
+ const job=JSON.parse(fs.readFileSync(path.join(root,'dados/restart_full_pending.json'),'utf8'));
+ if(job.requestId!==requestId||job.deadlineAt<clock())throw Error('restart_request_mismatch');
+ const hold=bootIntent.readHumanHold();
+ const owned=hold.by==='full_restart:'+requestId;
+ const legacy=Number.isSafeInteger(legacyHoldAt)&&legacyHoldAt>0&&hold.by==='api_cells_stop'&&hold.at===legacyHoldAt;
+ if(hold.active!==true||hold.reason!=='stop_workers'||(!owned&&!legacy)||hold.at<job.requestedAt)throw Error('restart_hold_owner_mismatch');
+ bootIntent.clearHumanHold({by:'full_restart:'+requestId});cellLifecycle.setCellsStopped(false);
+ return {ok:true,requestId};
+}
 function create({root=path.resolve(__dirname,'..'),pid=process.pid,platform=process.platform,clock=Date.now,execute=(exe,args)=>new Promise((resolve,reject)=>execFile(exe,args,{windowsHide:true,timeout:20000,maxBuffer:16384},(error,stdout)=>error?reject(error):resolve(stdout)))}={}){
  const pending=path.join(root,'dados/restart_full_pending.json');
  return {async schedule({confirm}={}){
@@ -9,6 +20,9 @@ function create({root=path.resolve(__dirname,'..'),pid=process.pid,platform=proc
   fs.mkdirSync(path.dirname(pending),{recursive:true});
   const job={requestId:crypto.randomUUID(),indexPid:pid,requestedAt:clock(),deadlineAt:clock()+20*60000};
   try{
+   const desiredFile=path.join(root,'dados/desired.json');
+   const desired=fs.existsSync(desiredFile)?JSON.parse(fs.readFileSync(desiredFile,'utf8')):{};
+   job.reopenAfterRestart=!(desired._autoOpen?.enabled===false&&desired._autoOpen?.changedBy==='daily_window_scheduler');
    let fd;
    try{fd=fs.openSync(pending,'wx')}catch(error){
     if(error.code!=='EEXIST')throw error;
@@ -28,4 +42,5 @@ function create({root=path.resolve(__dirname,'..'),pid=process.pid,platform=proc
   }
  }};
 }
-module.exports={create};
+module.exports={create,releaseOwnedRestartHold};
+if(require.main===module){try{if(process.argv[2]!=='release-owned-hold')throw Error('unknown_restart_action');process.stdout.write(JSON.stringify(releaseOwnedRestartHold(process.argv[3],{legacyHoldAt:Number(process.argv[4])||0})))}catch(error){process.stderr.write(String(error.message||error));process.exitCode=1}}

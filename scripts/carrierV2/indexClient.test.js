@@ -44,3 +44,55 @@ test('worker waits for the existing authority mutation longer than the short sta
  for(const action of ['effect','confirm','close'])assert.equal(calls.find(x=>x.action===action).timeoutMs,120000);
  assert.equal(calls.find(x=>x.action==='enqueue').timeoutMs,15000);
 });
+
+test('closing one waiting account cancels admission and lets another account obtain the chair',async()=>{
+ const calls=[];let queued;
+ const waiting=new Promise(resolve=>queued=resolve);
+ const broker=new Coordinator({acquire:async options=>{
+  if(options.nome==='closing')return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true}));
+  return{operationId:'other-operation',hop:{port:1},snapshot:()=>({phase:'active',healthy:true}),possibleSideEffect:async()=>calls.push('other_effect'),close:async()=>calls.push('other_closed')};
+ }});
+ const request=async m=>{try{const out=m.action==='enqueue'?broker.enqueue(m.job,'worker',{ready:id=>worker.ready(id)}):await broker.command(m.ticket,'worker',m.action,m.stage);if(m.job.nome==='closing'&&m.action==='enqueue')queued();return out}catch(e){return{ok:false,error:e.message}}};
+ const closing=worker.begin({nome:'closing',purpose:'publish'},{request,pollMs:0});closing.catch(()=>{});await waiting;await new Promise(setImmediate);
+ const other=worker.begin({nome:'other',purpose:'publish'},{request,pollMs:0,setTimer:()=>({unref(){}}),clearTimer(){}});
+ assert.equal(worker.cancelPending('closing'),1);await assert.rejects(closing,/proxy_job_canceled/);
+ const lease=await other;await lease.possibleSideEffect();await lease.close();
+ assert.deepEqual(calls,['other_effect','other_closed']);assert.equal(broker.snapshot().jobs.some(j=>j.nome==='closing'&&j.state==='granted'),false);
+});
+
+test('closing-pending cancellation cannot cancel an account already using its granted chair',async()=>{
+ const calls=[];
+ const lease=await worker.begin({nome:'active-close-fixture',purpose:'publish'},{request:async m=>{calls.push(m.action);return{ok:true,state:'granted',operationId:'active',snapshot:{healthy:true}}},setTimer:()=>({unref(){}}),clearTimer(){}});
+ assert.equal(worker.cancelPending('active-close-fixture'),0);assert.equal(lease.snapshot().healthy,true);assert.equal(calls.includes('cancel'),false);
+ await lease.close();assert.equal(calls.filter(c=>c==='close').length,1);
+});
+
+test('a grant arriving after cancellation is returned without starting or performing a browser action',async()=>{
+ let release,requested;const entered=new Promise(resolve=>requested=resolve),calls=[];
+ const pending=worker.begin({nome:'grant-race-fixture',purpose:'publish'},{request:async m=>{calls.push(m.action);if(m.action==='enqueue'){requested();return new Promise(resolve=>release=()=>resolve({ok:true,state:'granted',operationId:'late',snapshot:{healthy:true}}))}return{ok:true,state:'closed'}}});pending.catch(()=>{});
+ await entered;assert.equal(worker.cancelPending('grant-race-fixture'),1);release();await assert.rejects(pending,/proxy_job_canceled/);
+ assert.deepEqual(calls,['enqueue','cancel']);assert.equal(worker.cancelPending('grant-race-fixture'),0);
+});
+
+test('a close scope rejects a later queued admission and always releases its guard after failure',async()=>{
+ let calls=0;
+ await assert.rejects(worker.duringClose('close-scope-fixture',async()=>{
+  assert.equal(worker.isClosing('close-scope-fixture'),true);
+  await worker.duringClose('close-scope-fixture',async()=>{assert.equal(worker.isClosing('close-scope-fixture'),true)});
+  await assert.rejects(worker.begin({nome:'close-scope-fixture',purpose:'publish'},{request:async()=>calls++}),/proxy_job_canceled/);
+  throw Error('close-failed-fixture');
+ }),/close-failed-fixture/);
+ assert.equal(calls,0);assert.equal(worker.isClosing('close-scope-fixture'),false);
+ const lease=await worker.begin({nome:'close-scope-fixture',purpose:'publish'},{request:async()=>({ok:true,state:'granted',operationId:'new',snapshot:{healthy:true}}),setTimer:()=>({unref(){}}),clearTimer(){}});await lease.close();
+});
+
+test('deactivation can enter the real profile lock after canceling an admission held by its previous owner',async()=>{
+ const lock=require('../profileActionLock').createProfileActionLock();let queued;const waiting=new Promise(resolve=>queued=resolve),events=[];
+ const posting=lock.run('lock-close-fixture',async()=>{
+  try{await worker.begin({nome:'lock-close-fixture',purpose:'publish'},{pollMs:60000,request:async m=>{if(m.action==='enqueue'){queued();return{ok:true,state:'queued'}}return{ok:true,state:'canceled'}}});assert.fail('canceled operation cannot start')}
+  catch(e){assert.equal(e.message,'proxy_job_canceled');assert.equal(worker.isClosing('lock-close-fixture'),true);events.push('waiting_admission_canceled')}
+ });
+ await waiting;
+ const close=worker.duringClose('lock-close-fixture',()=>lock.run('lock-close-fixture',async()=>events.push('browser_closed')));
+ await Promise.all([posting,close]);assert.deepEqual(events,['waiting_admission_canceled','browser_closed']);assert.equal(lock.pendingCount(),0);assert.equal(worker.isClosing('lock-close-fixture'),false);
+});

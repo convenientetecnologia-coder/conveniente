@@ -72,7 +72,9 @@ module.exports = (app, workerClient, fileStore) => {
     }
     try {
       const cellLifecycle = require('./cellLifecycle.js');
-      try { require('./bootIntent.js').setHumanHold({ reason: 'stop_workers', by: 'api_cells_stop' }); } catch {}
+      const restartRequestId = String(body.restartRequestId || '');
+      const stopOwner = /^[a-f0-9-]{36}$/i.test(restartRequestId) ? 'full_restart:' + restartRequestId : 'api_cells_stop';
+      try { require('./bootIntent.js').setHumanHold({ reason: 'stop_workers', by: stopOwner }); } catch {}
       try { cellLifecycle.setCellsStopped(true); } catch {}
       try {
         await fileStore.resetDesiredAllOffOnBoot({ reason: 'api_cells_stop' });
@@ -103,6 +105,7 @@ module.exports = (app, workerClient, fileStore) => {
         });
       } catch {}
       return res.json(Object.assign({ maestroStays: true, cancelledOpenAll: true }, r2 || r || {}, {
+        restartHoldOwner: stopOwner,
         requested: Math.max(Number(r && r.requested) || 0, Number(r2 && r2.requested) || 0),
         chromeKilled,
         firstPassOk: !!(r && r.ok),

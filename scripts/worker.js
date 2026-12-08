@@ -11977,6 +11977,12 @@ async function robeQueuedCycle(nome, source = 'auto') {
           return;
         }
 
+        if (res?.canceled === true) {
+          virtusWasRunning = false;
+          deltaSequentialResumeRequired = false;
+          robeUpdateMeta(nome, { estado: 'idle', emExecucao: false });
+          return;
+        }
         if (isLimitPostingRes(res)) {
           robeMeta[nome] = robeMeta[nome] || {};
           robeMeta[nome].limitPostingThisRun = Date.now();
@@ -13243,7 +13249,9 @@ const handlers = {
   },
 
   async deactivate({ nome, reason, policy }) {
-  return lockProfileAction(nome, async () => {
+  // A queued chair may be held inside this profile's action lock. Cancel that
+  // unstarted request before waiting for the lock needed to close the browser.
+  return require('./carrierV2/indexClient').duringClose(nome,()=>lockProfileAction(nome, async () => {
   logger.info('[HANDLER] deactivate chamada', { nome, reason, policy });
   // FUSÃO OPERACIONAL: garante limpeza do Ouvido Delta (CDP) ao desativar perfil.
   try { await __deltaDetachCdpSession(nome); } catch {}
@@ -13628,7 +13636,7 @@ const handlers = {
   await snapshotStatusAndWrite();
   logger.info('[HANDLER] deactivate concluído', { nome, reason, policy });
   return { ok: true };
-  });
+  }));
 },
 
   async configure({ nome, operator, manualAuthRecovery = /^admin_configure:/.test(String(operator||'')) } = {}) {
@@ -16955,6 +16963,12 @@ const handlers = {
               return;
             }
 
+            if (res?.canceled === true) {
+              virtusWasRunning = false;
+              deltaSequentialResumeRequired = false;
+              robeUpdateMeta(nome, { estado: 'idle', emExecucao: false });
+              return;
+            }
             if (isLimitPostingRes(res)) {
               robeMeta[nome] = robeMeta[nome] || {};
               robeMeta[nome].limitPostingThisRun = Date.now();

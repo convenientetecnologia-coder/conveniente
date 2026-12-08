@@ -4418,6 +4418,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
   let published = false;
   let sawBeforeUnloadDialog = false;
   let abortedByCooldown = false;
+  let abortedByClose = false;
   let cooldownApplied = false; // controla se o cooldown já foi aplicado no catch
   // login_required: preserva aba create p/ remediação.
   // MKT Desativado: FECHA aba create (economia) e sobe throw → humano na aba 0.
@@ -5221,6 +5222,11 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
   // - em falha/abort sem publicação, apenas liberamos a reserva para não travar o pool.
   // Isso evita "esgotar" fotos por retentativas/erros técnicos.
   } catch (e) {
+    if (!published && e?.message === 'proxy_job_canceled' && require('./carrierV2/indexClient').isClosing(nome)) {
+      abortedByClose = true;
+      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'canceled_before_chair', reason: 'profile_closing' });
+      return { ok: false, canceled: true, reason: 'profile_closing', published: false };
+    }
     if (e && (e.message === 'publish_duplicate' || e.message === 'publish_rejected')) {
       const outcome = e.message;
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'publish_business_outcome', outcome, published: false });
@@ -5395,7 +5401,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       // Cooldown padrão: Sempre após post (sucesso ou erro), aplica 25–50min. NUNCA penalidade/backoff especial.
       // Exceção: abortedByCooldown => não alterar (cooldown já estava ativo).
       try {
-        if (!abortedByCooldown && !cooldownApplied && !limitPostingHit) {
+        if (!abortedByCooldown && !abortedByClose && !cooldownApplied && !limitPostingHit) {
           const pause = robePauseMsSafe > 0 ? robePauseMsSafe : ((25 + Math.floor(Math.random() * 26)) * 60 * 1000);
           await manifestStore.update(nome, m => {
             m.robeCooldownUntil = Math.max(Date.now()+pause,require('./marketplaceIdentityState').holdUntil(m));
