@@ -114,6 +114,36 @@ test('resposta pronta durante observação aproveita a cadeira ativa com confirm
  const reply=session.run('reply',async()=>{await session.beforeSend({threadKey:'burst',text:'Resposta pronta'});session.recordOutgoing({threadKey:'burst',text:'Resposta pronta',messageId:'server-burst',messageAt:Date.now()});await session.confirmSend();return {ok:true}});
  release();assert.equal((await reply).ok,true);await tick;assert.equal(calls.filter(x=>x==='connect').length,1);assert.equal(calls.filter(x=>x==='confirmed').length,1);assert.equal(calls.filter(x=>x==='release').length,1);await session.close();
 });
+test('ready reply supersedes an ungranted passive visit without touching its browser',async()=>{
+ for(const intent of ['observe','engaged']){
+  const {session,calls}=await operationalFixture();const acquire=session.turn.acquire;
+  let entered,passiveAction=false,replyAction=false,passiveAborted=false;
+  const waiting=new Promise(resolve=>entered=resolve),cleanup=new AbortController();
+  session.turn.acquire=opts=>opts.intent===intent?new Promise((resolve,reject)=>{
+   opts.signal.addEventListener('abort',()=>{passiveAborted=true;reject(opts.signal.reason)},{once:true});entered();
+  }):acquire(opts);
+  const passive=session.run(intent,async()=>{passiveAction=true},{signal:cleanup.signal});
+  const passiveOutcome=passive.catch(error=>error);
+  try{
+   await waiting;assert.equal(calls.includes('connect'),false);
+   const reply=session.run('reply',async()=>{replyAction=true;return {ok:true}});
+   reply.catch(()=>{});
+   await new Promise(setImmediate);
+   assert.equal(passiveAborted,true,'reply must cancel the visit still waiting for a chair');
+   assert.equal((await reply).ok,true);assert.match((await passiveOutcome).message,/superseded/);
+   assert.equal(passiveAction,false);assert.equal(replyAction,true);
+   assert.equal(calls.filter(x=>x==='connect').length,1);assert.equal(calls.filter(x=>x==='release').length,1);
+  }finally{cleanup.abort();await passiveOutcome;await session.close()}
+ }
+});
+test('ready reply does not cancel another reply waiting for its chair',async()=>{
+ const {session,calls}=await operationalFixture();const acquire=session.turn.acquire;let grant,aborted=false;
+ session.turn.acquire=opts=>new Promise(resolve=>{opts.signal.addEventListener('abort',()=>aborted=true,{once:true});grant=()=>resolve(acquire(opts))});
+ const first=session.run('reply',async()=>1);await new Promise(setImmediate);
+ const second=session.run('reply',async()=>2);await new Promise(setImmediate);
+ assert.equal(aborted,false);session.turn.acquire=acquire;grant();
+ assert.deepEqual(await Promise.all([first,second]),[1,2]);assert.equal(calls.filter(x=>x==='release').length,2);await session.close();
+});
 test('prazo humano devolve cadeira sem retomar automação por conta própria',async()=>{const {session,calls}=await operationalFixture({humanLeaseMs:20});await session.enterHuman();await new Promise(r=>setTimeout(r,50));assert.equal(session.snapshot().humanHeld,false);assert.equal(calls.filter(x=>x==='release').length,1);await session.close()});
 
 test('latência de resposta só é calculada com mensagem recebida da mesma conversa',async()=>{const {session}=await operationalFixture();session.noteIncoming(Date.now()-5000,'timed-thread');await session.run('reply',async()=>{await session.beforeSend({threadKey:'timed-thread',text:'Resposta'});session.recordOutgoing({threadKey:'timed-thread',text:'Resposta',messageId:'timed-server',messageAt:Date.now()});await session.confirmSend()});assert.ok(session.snapshot().lastReplyTiming.customerToConfirmationMs>=5000);await session.run('reply',async()=>{await session.beforeSend({threadKey:'other-thread',text:'Outra'});session.recordOutgoing({threadKey:'other-thread',text:'Outra',messageId:'other-server',messageAt:Date.now()});await session.confirmSend()});assert.equal(session.snapshot().lastReplyTiming.customerToConfirmationMs,null);await session.close()});

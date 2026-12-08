@@ -102,6 +102,9 @@ async function create({nome,onState=()=>{},dependencies={}}){
    humanStatus(){return humanControl.status()},
    async run(intent,action,turnOptions){
     if(intent==='reply'&&activeLease&&!activeLease.snapshot().reconciliationOnly&&['warm','observe','engaged'].includes(visitIntent)&&!humanHeld&&!visitReplied&&burst.length<1){return new Promise((resolve,reject)=>burst.push({action,resolve,reject}))}
+    // A ready reply must request its higher-priority chair immediately instead
+    // of waiting behind a passive visit that has not received any chair yet.
+    if(intent==='reply')turn.cancelWaitingObservation();
     return turn.run(intent,async lease=>{
       activeLease=lease;rotationPolicy=lease.snapshot().rotation||rotationPolicy;visitIntent=intent;visitReplied=false;
       try{
