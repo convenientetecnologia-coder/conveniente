@@ -4,7 +4,7 @@
  * Faixa única de navegação pesada no HOST (todos os workers).
  *
  * Liga com gateway proxy (5G), arquivo armed, ou CONNECT_LANE=1.
- * No modem (gateway off e sem proxy) é no-op.
+ * No modem ou com os três fluxos nas cadeiras independentes do CT é no-op.
  *
  * Mutex = arquivo dados/connect_lane.lock (wx). Não é DOM do Facebook.
  * O que entra: cold-start de Chrome, goto Messages inicial, newPage+goto
@@ -143,10 +143,22 @@ function isEnabled() {
   const env = String(process.env.CONNECT_LANE || "").trim();
   if (env === "0") return false;
   if (env === "1") return true;
+  if (independentProxyFlows()) return false;
   try {
     if (gatewayProxy.isStrictProxyRequired() === true) return true;
   } catch {}
   return isArmed();
+}
+
+function independentProxyFlows() {
+  try {
+    const config = require('./serverConfig').readServerConfigEffective();
+    return config.virtus?.proxyEnabled === true &&
+      config.cadastro?.proxyEnabled === true &&
+      config.robe?.publishWithProxy === true;
+  } catch {
+    return false;
+  }
 }
 
 function loadFailState() {
@@ -239,6 +251,7 @@ function recoverStale() {
 }
 
 function isHeld() {
+  if (!isEnabled()) return false;
   if (_held && !_held.skipped && !_held.released) return true;
   recoverStale();
   try {
@@ -365,6 +378,7 @@ function bootSnapshot() {
   try { strict = gatewayProxy.isStrictProxyRequired() === true; } catch {}
   return {
     enabled: isEnabled(),
+    independentProxyFlows: independentProxyFlows(),
     armed: isArmed(),
     strictProxy: strict,
     gatewayFile: gatewayStateFileExists(),
