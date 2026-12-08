@@ -39,9 +39,36 @@ test('queued reply cannot proceed past an incomplete inbox and retries validatio
 });
 
 test('healthy inbox does not add another preparation to queued work',async()=>{
- const {session}=await operationalFixture({setObserverInterval:()=>({unref(){}}),clearObserverInterval(){}});
+ const {session,page}=await operationalFixture({setObserverInterval:()=>({unref(){}}),clearObserverInterval(){}});
+ page.evaluate=async fn=>fn.name==='inspectDocument'?{ready:true,reason:'ready'}:{error:false,online:true};
  session.noteInbox({ok:true,state:'marketplace_ready'});session.startObserver({canObserve:()=>false,prepareInbox:async()=>assert.fail('healthy inbox repeated')});
- assert.equal(await session.run('observe',async()=>true),true);await session.close();
+ assert.equal(await session.run('observe',async()=>true),true);assert.equal(await session.run('reply',async()=>true),true);await session.close();
+});
+
+test('a ready reply repairs a broken live document despite an older successful inbox check',async()=>{
+ const {session,page,calls}=await operationalFixture({setObserverInterval:()=>({unref(){}}),clearObserverInterval(){}});
+ let prepared=0,replied=0;
+ page.evaluate=async fn=>fn.name==='inspectDocument'?{ready:false,reason:'messages_loading'}:{error:false,online:true};
+ session.noteInbox({ok:true,state:'marketplace_ready'});
+ session.startObserver({canObserve:()=>false,prepareInbox:async()=>{
+  assert.equal(session.snapshot().state,'online');assert.equal(session.snapshot().lastInbox.ok,false);
+  prepared++;return {ok:true,state:'marketplace_ready'};
+ }});
+ try{
+  await session.run('reply',async()=>{assert.equal(prepared,1);assert.equal(session.snapshot().lastInbox.ok,true);replied++;return {ok:true}});
+  assert.equal(replied,1);assert.equal(calls.filter(x=>x==='connect').length,1);assert.equal(calls.filter(x=>x==='release').length,1);
+ }finally{await session.close()}
+});
+test('a reply does not send or retain old inbox success if live document repair remains incomplete',async()=>{
+ const {session,page,calls}=await operationalFixture({setObserverInterval:()=>({unref(){}}),clearObserverInterval(){}});let replied=0;
+ page.evaluate=async fn=>fn.name==='inspectDocument'?{ready:false,reason:'messages_shell_incomplete'}:{error:false,online:true};
+ session.noteInbox({ok:true,state:'marketplace_ready'});
+ session.startObserver({canObserve:()=>false,prepareInbox:async()=>({ok:false,state:'incomplete',reason:'repair_not_ready'})});
+ try{
+  const out=await session.run('reply',async()=>{replied++;return {ok:true}});
+  assert.equal(out.ok,false);assert.equal(replied,0);assert.equal(session.snapshot().lastInbox.ok,false);
+  assert.equal(calls.filter(x=>x==='release').length,1);assert.equal(calls.includes('mark'),false);
+ }finally{await session.close()}
 });
 test('human queued cancellation releases the request and a new visit still works',async()=>{
  const {session,calls}=await operationalFixture();

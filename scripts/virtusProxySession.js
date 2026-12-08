@@ -137,6 +137,12 @@ async function create({nome,onState=()=>{},dependencies={}}){
           if(!state.ready)await documents.ensure({page,onRecovery:e=>api.noteInbox({ok:false,state:'recovering_browser_document',reason:e.reason})});
           if(lastNetworkAt<reconnectAt)throw Error('virtus_reconnect_not_confirmed');
         }
+        // A successful check from an earlier chair does not describe the
+        // document after this reconnect. Repair a broken live page before reply.
+        if(intent==='reply'&&lastInbox?.ok===true&&observerOptions){
+          const document=await page.evaluate(require('./virtusMessagesDocument').inspectDocument);
+          if(!document.ready)api.noteInbox({ok:false,state:'incomplete',reason:document.reason||'reply_document_unconfirmed'});
+        }
         // A busy runtime queue can keep the passive observer from running.
         // Repair its unverified inbox on this same healthy chair before the
         // queued action proceeds, rather than waiting for an idle queue.
