@@ -15639,13 +15639,18 @@ const handlers = {
     let runner,runtimeTimer;
     try{
       runner=await Promise.race([
-        __deltaResolveVirtusRunner(n,{need:'reply'}),
+        require('./finalCollectRuntime').resolve({
+          resolveRunner:()=>__deltaResolveVirtusRunner(n,{need:'reply'}),
+          isBusy:()=>isRobeBusy(n)||isOxyFaxinaHold(n),
+          expiresAt:request.expires_at,clock:Date.now,
+          onWait:()=>audit('final_collect_waiting_runtime',{reason:'account_operation_in_progress'})
+        }),
         new Promise((_,reject)=>{runtimeTimer=setTimeout(()=>reject(Error('final_collect_runtime_deadline')),Math.max(1,request.expires_at-Date.now()))})
       ]);
     }catch(error){audit('final_collect_failed',{stage:'resolving_runtime',error:String(error.message||error).slice(0,200)});return {ok:false,error:String(error.message||error).slice(0,200)}}
     finally{clearTimeout(runtimeTimer)}
     if(Date.now()>=request.expires_at){audit('final_collect_failed',{stage:'resolving_runtime',error:'final_collect_runtime_deadline'});return {ok:false,error:'final_collect_runtime_deadline'}};
-    if(!runner?.enqueueFinalCollect)return {ok:false,error:'final_collect_runtime_unavailable'};
+    if(!runner?.enqueueFinalCollect){audit('final_collect_failed',{stage:'resolving_runtime',error:'final_collect_runtime_unavailable'});return {ok:false,error:'final_collect_runtime_unavailable'}};
     try{const result=await runner.enqueueFinalCollect({...request,onStage:stage=>audit('final_collect_stage',{stage})});audit('final_collect_result',{confirmed:result?.readConfirmed===true,messages:result?.messages?.length||0});return result}catch(e){audit('final_collect_failed',{error:String(e.message||e).slice(0,200)});return {ok:false,error:String(e.message||e).slice(0,200)}}
   },
 
