@@ -36,7 +36,7 @@ class VirtusTurn {
       this.actionPending=true;
       const actionTask=Promise.resolve().then(()=>action(this.lease)).finally(()=>{this.actionPending=false});
       const result=await Promise.race([actionTask,unhealthy]);
-      this.lastTurn.actionEndedAt=this.clock();this.lastTurn.outcome=result?.ok===false?'incomplete':'action_completed';this.lastTurn.reason=result?.reason||result?.state||null;this.failure=result?.ok===false?String(this.lastTurn.reason||'visit_incomplete'):null;
+      this.lastTurn.actionEndedAt=this.clock();this.lastTurn.outcome=result?.ok===false?'incomplete':'action_completed';this.lastTurn.reason=result?.reason||result?.error||result?.state||null;this.failure=result?.ok===false?String(this.lastTurn.reason||'visit_incomplete'):null;
       if(['warm','observe','engaged'].includes(intent)&&result?.ok===true){this.lastCheckedAt=this.clock();this.lastTurn.checkConfirmed=true;}return result;
     }finally{clearInterval(healthTimer)}
 

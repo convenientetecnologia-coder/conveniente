@@ -1860,6 +1860,7 @@ async function captureLoginRequiredEvidence(nome, page, lr) {
 }
 
 const lockProfileAction = require('./profileActionLock').createProfileActionLock({onWait:detail=>provisionAudit.append({ts:Date.now(),event:'profile_action_waiting',...detail})}).run;
+const admitDeltaReply = require('./replyIngress').create();
 
 // Guarda dedupe de entrada de comandos reply por conta (anti-triplicação em falso-timeout IPC).
 const __deltaReplyIngressIdsByAccount = new Map(); // nome -> Set(client_message_id)
@@ -14577,6 +14578,7 @@ const handlers = {
 
   // ===== NOVO: login_remediate (cookies -> login/senha -> humano) =====
   async login_remediate({ nome, operator, options } = {}) {
+    if(options?.inspectOnly===true)return require('./browserInspection').inspect({browser:controllers.get(nome)?.browser});
     if (!require('./accountProvisioningState').cadastroIsWriting()) {
       const bound = this && typeof this.login_remediate === 'function' ? this.login_remediate.bind(this) : null;
       if (bound) return require('./accountProvisioningState').runAsCadastro(() => bound({ nome, operator, options }));
@@ -15657,7 +15659,7 @@ const handlers = {
     const boot = await __deltaAwaitHostBootReady();
     if (!boot.ready) return { ok: false, error: 'host_boot_not_ready' };
     if(require('./proxyOpenBatch').holds())return {ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'};
-    return lockProfileAction(nome, async () => {
+    return admitDeltaReply(nome,()=>lockProfileAction(nome, async () => {
       if(require('./proxyOpenBatch').holds())return {ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'};
       const n = String(nome || '').trim();
       const tk = String(thread_key || '').trim();
@@ -15847,7 +15849,7 @@ const handlers = {
         try { logger.warn('[DELTA][HANDS] delta-reply-task exception', { nome: n, thread_key: tk, client_message_id: cmid, error: err }); } catch {}
         return { ok: false, error: err || 'send_failed_exception', status: 'send_failed', client_message_id: cmid };
       }
-    });
+    }));
   },
 
   /**
