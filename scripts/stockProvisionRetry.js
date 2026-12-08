@@ -10,6 +10,7 @@ function isTransient(error) {
  if(/^(?:pin_input_changed_before_typing|pin_input_focus_or_value_changed|pin_input_not_found|messenger_pin_probe_failed|login_surface_probe_failed)$/.test(value))return true;
  if(value==='account_security:security_step_unconfirmed'||value==='fetch failed')return true;
  if(/^(maintenance|carrier_maintenance|operation_control_in_flight|carrier_ack_timeout)$/.test(value))return true;
+ if(/^(?:carrier_hello_timeout|cp2_waiting_ct_configuration)$/.test(value))return true;
  if(value.startsWith('pc_login_navigation_failed:'))return true;
  if(/^(?:login_form_not_found|login_result_missing|login_submit_failed|session_not_saved)$/.test(value))return true;
  if(/cadastro_proxy_transport_(?:unhealthy|lost)|cadastro_expected_identity_missing|cadastro_messages_page_missing|cadastro_session_save_unconfirmed|cadastro_ui_not_verified|detached Frame|Target closed|Session closed|Execution context was destroyed|Navigation timeout|Protocol error|net::ERR_(?:INTERNET_DISCONNECTED|PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED|CONNECTION_RESET|TIMED_OUT)/i.test(value))return true;

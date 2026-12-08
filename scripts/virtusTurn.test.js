@@ -36,3 +36,9 @@ test('shared account chair does not request or release another authority lease',
  await f.turn.run('warm',async()=>({ok:true}),{lease:{operationId:'parent',hop:{},snapshot:()=>({healthy:true}),close:async()=>returned++}});
  assert.equal(returned,1);assert.equal(f.turn.lastTurn.operationId,'parent');
 });
+test('passive admission can yield before its turn callback starts, without acquiring a chair',async()=>{
+ const f=fixture(),passive=f.turn.run('observe',async()=>assert.fail('superseded passive touched browser'));
+ const rejected=assert.rejects(passive,/superseded/);f.turn.cancelWaitingObservation();await rejected;
+ assert.equal(f.calls.includes('acquire'),false);assert.equal(f.calls.includes('connect'),false);
+ await f.turn.run('reply',async()=>({ok:true}));assert.equal(f.calls.filter(x=>x==='acquire').length,1);await f.turn.close();
+});

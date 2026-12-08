@@ -8,6 +8,16 @@ require('node:test')('missing form is a technical retry, never a credentials ver
 });
 const test=require('node:test'),assert=require('node:assert/strict'),{unready,settle}=require('./accountProvisioningState');
 
+test('carrier handshake and missing CT bootstrap never spend a credential or cadastro failure attempt',async()=>{
+ for(const error of ['carrier_hello_timeout','cp2_waiting_ct_configuration']){
+  const d={perfis:{a:{provisioningPending:true,provisioningAttempts:4}}};
+  for(let i=0;i<8;i++)await settle([{profileName:'a',ok:false,error}],{update:async f=>f(d),now:()=>1000+i*300000});
+  assert.equal(d.perfis.a.provisioningAttempts,4);assert.equal(d.perfis.a.provisioningPending,true);
+  assert.equal(d.perfis.a.provisioningResult,undefined);assert.equal(d.perfis.a.provisioningWaitReason,error);
+  assert.ok(d.perfis.a.provisioningNextAt>2101000);assert.ok(d.perfis.a.provisioningNextAt<=2401000);
+ }
+});
+
 test('explicit manual configure reopens a login block for technical retries while preserving prior evidence',async()=>{
  const old={state:'blocked',reason:'login_required',error:'still_login_required:login_form'};
  const original={active:false,provisioningResult:old};const p=require('./accountProvisioningState').manualRetry(original);

@@ -1,10 +1,10 @@
 'use strict';
 // One account's persistent browser; all remote capacity belongs to the CT lease.
 class VirtusTurn {
- constructor({acquire,rail,prove,clock=Date.now,onState=()=>{},onTrace=async()=>{},beforeDisconnect=async()=>{}}){this.acquire=acquire;this.rail=rail;this.prove=prove;this.clock=clock;this.onState=onState;this.onTrace=onTrace;this.beforeDisconnect=beforeDisconnect;this.state='offline';this.closed=false;this.tail=Promise.resolve();this.lease=null;this.lastCheckedAt=0;this.lastTurn=null;this.failure=null;this.abort=new AbortController();}
+ constructor({acquire,rail,prove,clock=Date.now,onState=()=>{},onTrace=async()=>{},beforeDisconnect=async()=>{}}){this.acquire=acquire;this.rail=rail;this.prove=prove;this.clock=clock;this.onState=onState;this.onTrace=onTrace;this.beforeDisconnect=beforeDisconnect;this.state='offline';this.closed=false;this.tail=Promise.resolve();this.lease=null;this.lastCheckedAt=0;this.lastTurn=null;this.failure=null;this.abort=new AbortController();this.pendingAdmissions=new Set();}
  snapshot(){return {state:this.state,lastCheckedAt:this.lastCheckedAt,lastTurn:this.lastTurn?{...this.lastTurn}:null,failure:this.failure,operationId:this.lease?.operationId||null,offlinePlanned:!this.closed&&this.state!=='online',traffic:this.rail.trafficSnapshot()}}
  set(state){this.state=state;this.onState(this.snapshot())}
- cancelWaitingObservation(){if(this.state==='waiting'&&!this.lease&&['warm','observe','engaged'].includes(this.currentIntent))this.currentAbort?.abort(Error('virtus_observation_superseded_by_human'));}
+ cancelWaitingObservation(){for(const admission of this.pendingAdmissions)if(!admission.granted&&['warm','observe','engaged'].includes(admission.intent))admission.abort.abort(Error('virtus_observation_superseded_by_human'));}
  async reconcileTransport(){
   if(!this.closed||this.abort.signal.aborted||this.actionPending||!this.recoveryLease)return false;
   if(!this.recoveryReleased){
@@ -17,12 +17,15 @@ class VirtusTurn {
  }
  run(intent,action,{signal,lease:borrowedLease,readOnly=false}={}){
   if(this.closed)return Promise.reject(Error('virtus_turn_closed'));
+  // Register before the promise callback starts. A ready reply can arrive in
+  // that same event-loop turn, before state becomes "waiting".
+  const admission={intent,abort:new AbortController(),granted:!!borrowedLease};this.pendingAdmissions.add(admission);
   const task=this.tail.catch(()=>{}).then(async()=>{
    if(this.closed)throw Error('virtus_turn_closed');this.lastTurn={intent,requestedAt:this.clock(),outcome:'waiting'};const trafficBefore=this.rail.trafficSnapshot();this.set('waiting');
-   const localAbort=new AbortController();this.currentAbort=localAbort;this.currentIntent=intent;
+   const localAbort=admission.abort;this.currentAbort=localAbort;this.currentIntent=intent;
    const combined=AbortSignal.any([this.abort.signal,localAbort.signal,...(signal?[signal]:[])]);
    try{
-    combined.throwIfAborted();this.lease=borrowedLease||await this.acquire({intent,signal:combined,readOnly});
+    combined.throwIfAborted();this.lease=borrowedLease||await this.acquire({intent,signal:combined,readOnly});admission.granted=true;
     this.lastTurn.acquiredAt=this.clock();this.lastTurn.operationId=this.lease.operationId||null;this.lastTurn.outcome='acquired';
     if(this.closed)throw Error('virtus_turn_closed');combined.throwIfAborted();
     this.rail.flip(this.lease.hop);
@@ -50,7 +53,7 @@ class VirtusTurn {
     catch(error){this.recoveryLease=this.lease;this.recoveryReleased=false;this.failure=String(error.message||error);this.lastTurn.outcome='release_unconfirmed';this.lastTurn.reason=this.failure;this.closed=true;this.set('blocked');throw error}
     finally{this.lease=null;this.lastTurn.endedAt=this.clock();const after=this.rail.trafficSnapshot();this.lastTurn.up=Math.max(0,(after.proxyUp||0)-(trafficBefore.proxyUp||0));this.lastTurn.down=Math.max(0,(after.proxyDown||0)-(trafficBefore.proxyDown||0));if(this.state!=='blocked')this.set(this.closed?'closed':'offline');try{await this.onTrace({...this.lastTurn})}catch{}}
    }
-  });this.tail=task.catch(()=>{});return task;
+  });const settled=task.finally(()=>this.pendingAdmissions.delete(admission));this.tail=settled.catch(()=>{});return settled;
  }
  async close(){this.closed=true;this.abort.abort(Error('virtus_turn_closed'));this.rail.flip(null);await this.tail;await this.rail.close();this.set('closed')}
 }

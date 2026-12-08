@@ -5224,8 +5224,7 @@ function createSerialQueue(opts) {
   let lastDequeueAt = 0;
   let lastDoneAt = 0;
 
-  const drain = () => {
-    const blocked=isBlocked();
+  const deferBlockedReplies = (blocked) => {
     // Reply IPC owns the profile action lock until this promise settles.
     // Holding it behind open-all would prevent open-all from opening that
     // same profile. Return a retryable result for pending replies only.
@@ -5235,18 +5234,27 @@ function createSerialQueue(opts) {
       fifoQueue.splice(i,1);depth=Math.max(0,depth-1);
       item.signal?.removeEventListener('abort',item.onAbort);item.resolve(item.blockedValue);
     }
+  };
+  const drain = () => {
+    const blocked=isBlocked();
+    deferBlockedReplies(blocked);
     if (running) return;
     if (paused) return;
     const index = blocked ? fifoQueue.findIndex(item => item.bypassBlocked) : 0;
-    if (index < 0) return;
-    const item = fifoQueue.splice(index, 1)[0];
-    if (!item) return;
-    item.signal?.removeEventListener('abort', item.onAbort);
+    if (index < 0 || !fifoQueue.length) return;
+    // Select at dispatch time, after synchronous arrivals can put a ready
+    // reply ahead of background work. Running browser actions remain intact.
+    let item=null;
     running = true;
-    lastDequeueAt = Date.now();
 
     Promise.resolve()
       .then(async () => {
+        if(paused)return;
+        const blockedNow=isBlocked();
+        deferBlockedReplies(blockedNow);
+        const at=blockedNow?fifoQueue.findIndex(p=>p.bypassBlocked):0;
+        if(at<0)return;item=fifoQueue.splice(at,1)[0];if(!item)return;
+        item.signal?.removeEventListener('abort',item.onAbort);lastDequeueAt=Date.now();
         try {
           return await item.fn();
         } catch (error) {
@@ -5255,13 +5263,12 @@ function createSerialQueue(opts) {
         }
       })
       .then((out) => {
-        try { item.resolve(out); } catch {}
+        try { item?.resolve(out); } catch {}
       })
       .finally(() => {
-        depth = Math.max(0, depth - 1);
-        lastDoneAt = Date.now();
+        if(item){depth = Math.max(0, depth - 1);lastDoneAt = Date.now();}
         running = false;
-        try { if (onJobIdle) onJobIdle(); } catch {}
+        try { if (item&&onJobIdle) onJobIdle(); } catch {}
         drain();
       });
   };
@@ -5274,10 +5281,12 @@ function createSerialQueue(opts) {
     maxDepth = Math.max(maxDepth, depth);
     lastEnqueueAt = enqueuedAt;
     return new Promise((resolve,reject) => {
-      const item={fn,resolve,reject,propagateError,signal,bypassBlocked};
+      const item={fn,resolve,reject,propagateError,signal,bypassBlocked,priority:priority===true?2:priority==='reply'?1:0};
       if(Object.prototype.hasOwnProperty.call(options,'blockedValue'))item.blockedValue=options.blockedValue;
       item.onAbort=()=>{const at=fifoQueue.indexOf(item);if(at<0)return;fifoQueue.splice(at,1);depth=Math.max(0,depth-1);signal.removeEventListener('abort',item.onAbort);reject(signal.reason||Error('queue_job_expired'));drain()};
-      if(priority)fifoQueue.unshift(item);else fifoQueue.push(item);
+      if(priority===true)fifoQueue.unshift(item);
+      else if(priority==='reply'){const at=fifoQueue.findIndex(p=>!p.priority);fifoQueue.splice(at<0?fifoQueue.length:at,0,item);}
+      else fifoQueue.push(item);
       signal?.addEventListener('abort',item.onAbort,{once:true});
       drain();
     });
@@ -5483,7 +5492,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
   });
   // Cancel ungranted passive admission before joining the runtime FIFO; doing
   // this inside the queued callback would leave the reply behind that wait.
-  const enqueue=(fn,intent='observe',options={})=>{if(!options.signal?.aborted&&(options.priority===true&&options.readOnly===true||intent==='reply'&&options.readOnly!==true&&!serialQueue.isBlocked?.()))proxySession?.turn.cancelWaitingObservation();return serialQueue(()=>{if(options.priority)proxySession?.turn.cancelWaitingObservation();return proxySession?proxySession.run(intent,fn,options):fn()},{...options,...(intent==='reply'&&options.readOnly!==true?{blockedValue:{ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'}}:{}),bypassBlocked:options.priority===true&&options.readOnly===true})};
+  const enqueue=(fn,intent='observe',options={})=>{if(!options.signal?.aborted&&(options.priority===true&&options.readOnly===true||intent==='reply'&&options.readOnly!==true&&!serialQueue.isBlocked?.()))proxySession?.turn.cancelWaitingObservation();return serialQueue(()=>{if(options.priority)proxySession?.turn.cancelWaitingObservation();return proxySession?proxySession.run(intent,fn,options):fn()},{...options,...(intent==='reply'&&options.readOnly!==true?{priority:'reply',blockedValue:{ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'}}:{}),bypassBlocked:options.priority===true&&options.readOnly===true})};
   for(const key of ['getDepth','getMaxDepth','getMeta','isRunning','isPaused','setPaused','wake'])enqueue[key]=serialQueue[key];
   const replyDispatchStateByClientId = new Map(); // client_message_id -> { state, at, thread_key }
   const REPLY_DISPATCH_ID_TTL_MS = Math.max(
