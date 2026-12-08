@@ -2,9 +2,9 @@
 const priority=job=>job.urgent?100000:job.intent==='reply'||job.intent==='human'?120:job.purpose==='provision'?90:job.intent==='warm'?60:job.intent==='engaged'?30:0;
 const primary=job=>job.purpose==='virtus'||job.purpose==='publish';
 class Coordinator{
- constructor({acquire,clock=Date.now,audit=()=>{},limit=2000,stallMs=180000,queuedYieldMs=30000}={}){
+ constructor({acquire,clock=Date.now,audit=()=>{},limit=2000,stallMs=180000,queuedYieldMs=30000,openingPending=()=>false}={}){
   this.acquire=acquire||(async options=>{const operations=require('./accountOperation');await operations.ensureConfig();return operations.begin({...options,_indexOwned:true})});this.clock=clock;this.audit=audit;this.limit=limit;
-  this.jobs=new Map();this.acquiring=null;this.activeAccounts=new Set();this.scheduled=false;this.sweeping=false;this.stallMs=stallMs;this.queuedYieldMs=queuedYieldMs;this.nextAfterYield=null;
+  this.jobs=new Map();this.acquiring=null;this.activeAccounts=new Set();this.scheduled=false;this.sweeping=false;this.stallMs=stallMs;this.queuedYieldMs=queuedYieldMs;this.nextAfterYield=null;this.openingPending=openingPending;
  }
  event(event,job,extra={}){try{this.audit({ts:this.clock(),event:'proxy_index_'+event,nome:job.nome,purpose:job.purpose,intent:job.intent,jobId:job.id,operationId:job.handle?.operationId,...extra})}catch{}}
  public(job){return {ok:true,ticket:job.id,state:job.state,error:job.error||null,operationId:job.handle?.operationId||null,...(job.state==='granted'?{hop:job.handle.hop,snapshot:job.handle.snapshot()}:{}),...(job.state==='closed'?{closed:true}:{})}}
@@ -26,7 +26,10 @@ class Coordinator{
   // posting-only pool while the server has a Virtus visit ready to run.
   const preferred=queue.find(j=>j.id===this.nextAfterYield);
   const primaryQueue=queue.filter(primary);
-  const job=queue.find(j=>j.urgent)||queue.find(j=>j.intent==='human')||queue.find(j=>j.purpose==='virtus'&&j.intent==='reply')||(preferred&&(!primaryQueue.length||primary(preferred))?preferred:null)||primaryQueue[0]||queue[0];if(!job)return;
+  // Finish the actual opening barrier before spending another warm turn on
+  // accounts that already completed startup. Granted chairs are untouched.
+  const opening=primaryQueue.find(j=>j.purpose==='virtus'&&j.intent==='warm'&&this.openingPending(j.nome));
+  const job=queue.find(j=>j.urgent)||queue.find(j=>j.intent==='human')||queue.find(j=>j.purpose==='virtus'&&j.intent==='reply')||opening||(preferred&&(!primaryQueue.length||primary(preferred))?preferred:null)||primaryQueue[0]||queue[0];if(!job)return;
   this.nextAfterYield=null;
   if(!job.alive()||now-job.seen>90000){job.state='canceled';job.ended=now;this.event('canceled',job,{reason:'worker_unavailable'});this.kick();return}
   this.acquiring=job;job.state='acquiring';job.acquireStartedAt=this.clock();job.progressAt=this.clock();job.waitState='requesting';this.event('requesting',job);
@@ -102,5 +105,5 @@ class Coordinator{
  snapshot(){const jobs=[...this.jobs.values()];return {owner:'index',schedulingPolicy:'primary-business-v1',pendingCt:this.acquiring?1:0,acquiringTicket:this.acquiring?.id||null,activeAccounts:[...this.activeAccounts],queued:jobs.filter(j=>j.state==='queued').length,active:jobs.filter(j=>j.state==='granted').length,releasing:jobs.filter(j=>j.state==='releasing').length,jobs:jobs.filter(j=>!j.ended||j===this.acquiring).map(j=>({ticket:j.id,nome:j.nome,purpose:j.purpose,intent:j.intent,state:j.state,hasHandle:!!j.handle,closing:!!j.closing,aborted:j.abort.signal.aborted,error:j.error||null,requeueAfterYield:!!j.requeueAfterYield,workerSeenAgeMs:this.clock()-j.seen,waitMs:this.clock()-j.at,waitState:j.waitState||null,silentMs:j===this.acquiring?this.clock()-j.progressAt:null}))}}
 }
 let singleton;
-function instance(){if(!singleton){singleton=new Coordinator({audit:row=>require('../provisionAudit').append(row)});const timer=setInterval(()=>singleton.sweep().catch(()=>{}),5000);timer.unref()}return singleton}
+function instance(){if(!singleton){singleton=new Coordinator({audit:row=>require('../provisionAudit').append(row),openingPending:require('./openingAdmission').reader()});const timer=setInterval(()=>singleton.sweep().catch(()=>{}),5000);timer.unref()}return singleton}
 module.exports={Coordinator,instance,priority};

@@ -17,6 +17,19 @@ test('queued cadastro yields to all ready primary work before requesting again',
 });
 async function settled(b,count){for(let i=0;i<500;i++){if([...b.jobs.values()].filter(j=>['granted','failed','canceled','closed'].includes(j.state)).length>=count)return;await wait()}throw Error('broker did not settle')}
 function handle(){let phase='active',confirmed=false,closed=false;return {operationId:crypto.randomUUID(),hop:{host:'127.0.0.1',port:41000},snapshot:()=>({healthy:!closed,phase,result:confirmed?'confirmed':'not_started'}),possibleSideEffect:async()=>{},confirm:async()=>{confirmed=true},close:async()=>{phase='release_requested';closed=true},reconcileClosed:async()=>phase==='closed',proof(){phase='closed'}}}
+
+test('unfinished bootstrap opens before older already-ready runtime restarts, preserving reply and human priority',async()=>{
+ let now=1000;const order=[],b=new Coordinator({clock:()=>now,openingPending:name=>name==='unopened',acquire:async options=>{order.push(options.nome);return handle()}});
+ const old=job('already-ready','virtus','warm');b.enqueue(old,'w');now+=3600000;b.poll(old.id,'w');
+ b.enqueue(job('post','publish'),'w');b.enqueue(job('unopened','virtus','warm'),'w');b.enqueue(job('reply','virtus','reply'),'w');b.enqueue(job('human','virtus','human'),'w');
+ await settled(b,5);assert.deepEqual(order.slice(0,3),['human','reply','unopened']);assert.ok(order.indexOf('already-ready')>order.indexOf('unopened'));assert.equal(b.snapshot().active,5);
+});
+
+test('opening preference never interrupts an existing chair or a ready account on the same profile',async()=>{
+ const order=[],b=new Coordinator({openingPending:()=>true,acquire:async options=>{order.push(options.nome);return handle()}}),first=job('a','virtus','warm');b.enqueue(first,'w');await settled(b,1);
+ const original=b.jobs.get(first.id).handle;b.enqueue(job('a','virtus','warm'),'w');b.enqueue(job('b','virtus','warm'),'w');await settled(b,2);
+ assert.deepEqual(order,['a','b']);assert.equal(original.snapshot().phase,'active');assert.equal(b.snapshot().queued,1);
+});
 test('human resume intent is prioritized before opening, provision and ordinary visits',async()=>{
  const order=[],b=new Coordinator({acquire:async options=>{order.push(options.intent);return handle()}});
  b.enqueue(job('cold','virtus','observe'),'w');b.enqueue(job('opening','virtus','warm'),'w');b.enqueue(job('signup','provision','observe'),'w');b.enqueue(job('reply','virtus','reply'),'w');b.enqueue(job('resume','virtus','human'),'w');
