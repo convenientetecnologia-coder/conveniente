@@ -16,9 +16,10 @@
 const {AsyncLocalStorage}=require('node:async_hooks');
 
 class RobeQueue {
-  constructor({maxProxyWaiters=2}={}) {
+  constructor({maxProxyWaiters=2,openingHeld=()=>false}={}) {
     if(!Number.isInteger(maxProxyWaiters)||maxProxyWaiters<1)throw Error('invalid_proxy_waiter_limit');
     this.maxProxyWaiters=maxProxyWaiters;
+    this._openingHeld=openingHeld;
     this.fila = [];            // [ { nome, cb, timestampQueue } ]
     this.executando = null;    // { nome, startedAt }
     this._tickRunning = false;
@@ -108,7 +109,7 @@ class RobeQueue {
           const next=this._resuming.shift();this._suspended.delete(next.token.nome);this.executando=next.token;this._tickRunning=false;next.resolve();started=true;return;
         }
         try {
-          const paused = !!(this._pausePredicate && this._pausePredicate());
+          const paused = !!this._openingHeld() || !!(this._pausePredicate && this._pausePredicate());
           if (paused) {
             // Event-driven: o release chama tick(). Sem poll de 1500ms.
             this._tickRunning = false;
@@ -155,6 +156,6 @@ class RobeQueue {
   }
 }
 
-const robeQueueSingleton = new RobeQueue();
+const robeQueueSingleton = new RobeQueue({openingHeld:()=>require('./proxyOpenBatch').holds()});
 module.exports = robeQueueSingleton;
 module.exports.RobeQueue = RobeQueue;

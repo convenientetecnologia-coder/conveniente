@@ -20381,6 +20381,10 @@ async function nurseTick() {
           return {state:'waiting',reason:'opening'};
         }});
     }
+    // Wake all worker-local posting queues after the shared opening barrier
+    // ends. The queue retains callbacks and never pauses a runtime to reject
+    // the same posting later inside startRobeDynamic.
+    if(!require('./proxyOpenBatch').holds())robeQueue.tick();
     if(!_cadastroCredentialRecoveryDone){
       await require('./cadastroRecovery').recover({snapshot:readJsonFile(desiredPath,{perfis:{}}),read:n=>manifestStore.read(n),update:fn=>fileStore.withDesiredFileLockUpdate(fn),allow:inShard,audit:row=>provisionAudit.append(row)});
       _cadastroCredentialRecoveryDone=true;

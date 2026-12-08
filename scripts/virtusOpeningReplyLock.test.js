@@ -30,10 +30,10 @@ test('ordinary replies run after opening and final read keeps its existing prior
 });
 test('worker opening guards reject before acquiring the profile lock and before resolving a runtime',async()=>{
  const worker=fs.readFileSync(path.join(__dirname,'worker.js'),'utf8'),a=worker.indexOf("  async ['delta-reply-task']"),b=worker.indexOf('      const n = String(nome',a);
- const prefix=worker.slice(a,b)+'return {ok:true};});}';
+ const prefix=worker.slice(a,b)+'return {ok:true};}));}';
  for(const heldAt of ['before','inside']){
   let holds=0,locks=0;
-  const handler=vm.runInNewContext('({'+prefix+'})',{require:id=>id==='./deltaFinalCollectState'?{blocked:()=>false,issuedAt:()=>0}:{holds:()=>++holds===(heldAt==='before'?1:2)},String,__deltaAwaitHostBootReady:async()=>({ready:true}),lockProfileAction:async(_n,fn)=>{locks++;return fn()}});
+  const handler=vm.runInNewContext('({'+prefix+'})',{require:id=>id==='./deltaFinalCollectState'?{blocked:()=>false,issuedAt:()=>0}:{holds:()=>++holds===(heldAt==='before'?1:2)},String,__deltaAwaitHostBootReady:async()=>({ready:true}),admitDeltaReply:(_n,fn)=>fn(),lockProfileAction:async(_n,fn)=>{locks++;return fn()}});
   const result=await handler['delta-reply-task']({nome:'a',thread_key:'t',texto_resposta:'test'});assert.equal(result.reason,'host_opening_batch');assert.equal(locks,heldAt==='before'?0:1);
  }
 });

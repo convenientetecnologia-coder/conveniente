@@ -1,6 +1,24 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),{RobeQueue}=require('./robeQueue');
 const turn=()=>new Promise(r=>setImmediate(r));
+
+test('opening barrier retains posting callbacks before they can stop Virtus, and releasing standby cannot bypass it',async()=>{
+ let opening=true,stops=0,posts=0;const q=new RobeQueue({openingHeld:()=>opening}),runner={running:true};
+ q.enqueue('a',async()=>{runner.running=false;stops++;posts++});q.enqueue('b',async()=>{stops++;posts++});
+ await turn();assert.equal(runner.running,true);assert.equal(stops,0);assert.equal(posts,0);assert.deepEqual(q.queueList(),['a','b']);assert.equal(q.activeCount(),0);
+ q.setPausePredicate(()=>true);q.setPausePredicate(null);q.tick();await turn();assert.equal(stops,0);assert.equal(q.inQueue('a'),true);
+ opening=false;q.tick();for(let i=0;i<10&&posts<2;i++)await turn();assert.equal(posts,2);assert.equal(stops,2);assert.deepEqual(q.queueList(),[]);
+});
+
+test('a new opening barrier never interrupts an active callback or prevents its cancellation cleanup',async()=>{
+ let opening=false,finish,done;const wait=new Promise(r=>finish=r),ended=new Promise(r=>done=r),q=new RobeQueue({openingHeld:()=>opening}),events=[];
+ q.enqueue('active',async()=>{events.push('started');await wait;events.push('finished');done()});q.enqueue('next',async()=>events.push('next'));await turn();opening=true;finish();await ended;await turn();assert.deepEqual(events,['started','finished']);assert.equal(q.inQueue('next'),true);opening=false;q.tick();await turn();assert.deepEqual(events,['started','finished','next']);
+});
+
+test('a suspended posting can regain its slot to close even while opening blocks new posts',async()=>{
+ let opening=false,cancel,done;const wait=new Promise((_,reject)=>cancel=reject),ended=new Promise(r=>done=r),q=new RobeQueue({openingHeld:()=>opening});let cleaned=false;
+ q.enqueue('a',async()=>{try{await q.withoutActiveSlot(()=>wait)}catch{cleaned=true}done()});await turn();await turn();opening=true;cancel(Error('stop'));await ended;assert.equal(cleaned,true);await turn();assert.equal(q.activeCount(),0);
+});
 test('conta aguardando proxy solta worker; retoma só após ação vizinha terminar',async()=>{
  const q=new RobeQueue(),events=[];let proxyReady,neighborDone;const waitProxy=new Promise(r=>proxyReady=r),waitNeighbor=new Promise(r=>neighborDone=r);
  let firstDone,secondDone;const first=new Promise(r=>firstDone=r),second=new Promise(r=>secondDone=r);
