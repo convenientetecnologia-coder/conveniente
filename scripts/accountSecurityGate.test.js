@@ -1,5 +1,19 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),gate=require('./accountSecurityGate');
+const vm=require('node:vm');
+function screen({heading='Robson, verifique suas informações de login para desbloquear sua Conta Meta',social=false,labelOnly=false,disabled=false}={}){
+ const node=text=>({innerText:text,getBoundingClientRect:()=>({width:400,height:100}),closest:()=>null,getAttribute:()=>null});
+ const title=node(heading),button={...node(labelOnly?'':'Começar'),disabled,getAttribute:k=>k==='aria-label'&&labelOnly?'Começar':null};
+ const document={body:{innerText:heading+' Sua conta foi bloqueada porque pode ter sido hackeada. Começar'},querySelectorAll:selector=>selector.includes('h1,h2')?[title]:selector==='[role="grid"],[role="feed"]'?(social?[node('feed')]:[]):selector==='[role="dialog"],[aria-modal="true"]'?[]:selector==='button,[role="button"],a[role="link"]'?[button]:[]};
+ const inspect=vm.runInNewContext('('+gate.inspect.toString()+')',{document,location:{hostname:'www.facebook.com',pathname:'/checkpoint/828281030927956/'},getComputedStyle:()=>({display:'block',visibility:'visible'})});
+ return inspect();
+}
+test('observed Meta login-information checkpoint recognizes its Start entry without declaring bad cookies',()=>{
+ assert.equal(screen().state,'entry');assert.equal(screen({labelOnly:true}).state,'entry');assert.equal(screen({disabled:true}).state,'security');
+});
+test('the same wording inside a social feed is not an account restriction',()=>{
+ assert.equal(screen({heading:'Conversa',social:true}).state,'none');
+});
 for(const state of [{state:'code',phone:true,whatsapp:false,reason:'account_code_phone'},{state:'code',phone:false,whatsapp:true,reason:'account_code_whatsapp'},{state:'code',phone:true,whatsapp:true,reason:'account_code_phone_whatsapp'},{state:'selfie',reason:'identity_confirm_selfie'}]){
  test('explicit security result is persisted and blocks automation: '+state.reason,async()=>{
   let saved;const result=await gate.check({nome:'test',page:{evaluate:async()=>state},persist:async(name,value)=>{assert.equal(name,'test');saved=value}});

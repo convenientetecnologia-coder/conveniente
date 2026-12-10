@@ -5,7 +5,7 @@ function inspect(){
  const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'};
  const text=norm(document.body?.innerText),headings=[...document.querySelectorAll('h1,h2,[role="heading"],[role="dialog"],[aria-modal="true"]')].filter(visible).filter(e=>!e.closest('[role="grid"],[role="feed"],[role="row"]')).map(e=>norm(e.innerText));
  const social=[...document.querySelectorAll('[role="grid"],[role="feed"]')].some(visible);
- const prompt=/confirme que esta conta (?:da meta )?e sua|confirmar que esta conta e sua|entre com outro dispositivo para desbloquear|confirm this (?:meta )?account is yours/;
+ const prompt=/confirme que esta conta (?:da meta )?e sua|confirmar que esta conta e sua|entre com outro dispositivo para desbloquear|verifique suas informacoes de login para desbloquear sua conta meta|confirm this (?:meta )?account is yours/;
  const dialog=[...document.querySelectorAll('[role="dialog"],[aria-modal="true"]')].filter(visible).find(e=>prompt.test(norm(e.innerText)));
  const security=headings.some(t=>prompt.test(t))||(!social&&prompt.test(text)&&/restringimos sua conta|pode ter sido (?:invadida|hackeada)|provar que esta conta|belongs to you/.test(text));
  const gateText=dialog?norm(dialog.innerText):!social?text:headings.join(' ');
@@ -19,7 +19,7 @@ function inspect(){
   if(phone||whatsapp)return {state:'code',phone,whatsapp,reason:phone&&whatsapp?'account_code_phone_whatsapp':phone?'account_code_phone':'account_code_whatsapp'};
  }
  const starts=['comecar','iniciar etapas de seguranca','get started','start security steps'];
- const entry=security&&[...document.querySelectorAll('button,[role="button"],a[role="link"]')].some(e=>visible(e)&&starts.includes(norm(e.innerText)));
+ const entry=security&&[...document.querySelectorAll('button,[role="button"],a[role="link"]')].some(e=>visible(e)&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&starts.includes(norm(e.getAttribute('aria-label')||e.innerText)));
  return entry?{state:'entry',reason:'account_security_entry'}:security?{state:'security',reason:'account_security_unresolved'}:{state:'none'};
 }
 const attempted=new WeakMap();
@@ -32,11 +32,11 @@ async function check({page,nome,advance=true,clock=Date.now,sleep=ms=>new Promis
    const clicked=await page.evaluate(()=>{
     const norm=t=>String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
     const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'};
-    const prompt=/confirme que esta conta (?:da meta )?e sua|confirmar que esta conta e sua|entre com outro dispositivo para desbloquear|confirm this (?:meta )?account is yours/;
+    const prompt=/confirme que esta conta (?:da meta )?e sua|confirmar que esta conta e sua|entre com outro dispositivo para desbloquear|verifique suas informacoes de login para desbloquear sua conta meta|confirm this (?:meta )?account is yours/;
     const scope=[...document.querySelectorAll('[role="dialog"],[aria-modal="true"]')].filter(visible).find(e=>prompt.test(norm(e.innerText)))||document;
     if(!prompt.test(norm(scope===document?document.body?.innerText:scope.innerText)))return false;
     if(scope===document&&[...document.querySelectorAll('[role="grid"],[role="feed"]')].some(visible))return false;
-    for(const e of scope.querySelectorAll('button,[role="button"],a[role="link"]')){const r=e.getBoundingClientRect(),s=getComputedStyle(e);if(r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'&&e.getAttribute('aria-disabled')!=='true'&&['comecar','iniciar etapas de seguranca','get started','start security steps'].includes(norm(e.innerText))){e.click();return true}}return false;
+    for(const e of scope.querySelectorAll('button,[role="button"],a[role="link"]')){const r=e.getBoundingClientRect(),s=getComputedStyle(e);if(r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&['comecar','iniciar etapas de seguranca','get started','start security steps'].includes(norm(e.getAttribute('aria-label')||e.innerText))){e.click();return true}}return false;
    });
    if(clicked){const until=clock()+45000;let readySince=null;while(clock()<until){await sleep(500);current=await page.evaluate(inspect);if(['code','selfie'].includes(current.state))break;if(current.state==='none'){if(readySince===null)readySince=clock();if(clock()-readySince>=2000)break}else readySince=null;}}
   }
