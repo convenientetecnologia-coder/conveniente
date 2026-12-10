@@ -29,3 +29,19 @@ test('failed resume keeps human hold and does not claim automation resumed',asyn
  const ctrl={humanControl:true,trabalhando:false,browser:{__ctVirtusProxy:{resumeHuman:fn=>fn()}}};let want={active:true,humanHold:true,virtus:'off'},shown;
  const result=await resume({ctrl,read:()=>want,update:async f=>want=f(want),guard:async()=>{},overlay:async o=>shown=o,snapshot:async()=>{},validate:async()=>({ok:false,error:'captcha_present'})});assert.equal(result.ok,false);assert.equal(want.humanHold,true);assert.equal(ctrl.humanControl,true);assert.equal(ctrl.trabalhando,false);assert.equal(shown.hide,false);
 });
+
+test('verified human resume replaces an old failed inbox before releasing the chair',async()=>{
+ let inbox={ok:false,state:'incomplete',reason:'old_click_error'},inside=false;
+ const proxy={resumeHuman:async fn=>{inside=true;try{return await fn()}finally{inside=false}},noteInbox:result=>{assert.equal(inside,true);inbox=result}};
+ const ctrl={humanControl:true,trabalhando:false,browser:{__ctVirtusProxy:proxy}};let want={active:true,humanHold:true,virtus:'off'};
+ const verified={ok:true,state:'marketplace_ready',verifiedAt:123};
+ const result=await resume({ctrl,read:()=>want,update:async f=>want=f(want),guard:async()=>{},overlay:async()=>{},snapshot:async()=>{},validate:async()=>verified});
+ assert.equal(result.state,'automation_resumed');assert.deepEqual(inbox,verified);assert.equal(ctrl.humanControl,false);
+});
+
+test('failed human resume preserves old inbox evidence rather than clearing the error',async()=>{
+ let noted=false;const proxy={resumeHuman:fn=>fn(),noteInbox:()=>{noted=true}};
+ const ctrl={humanControl:true,browser:{__ctVirtusProxy:proxy}};let want={humanHold:true,virtus:'off'};
+ const result=await resume({ctrl,read:()=>want,update:async f=>want=f(want),guard:async()=>{},overlay:async()=>{},snapshot:async()=>{},validate:async()=>({ok:false,error:'inbox_loading'})});
+ assert.equal(result.ok,false);assert.equal(noted,false);assert.equal(want.humanHold,true);
+});

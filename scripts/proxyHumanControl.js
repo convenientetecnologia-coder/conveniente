@@ -16,7 +16,14 @@ async function resume({ctrl,read,update,guard,overlay,snapshot,validate}){
  try{
  await snapshot();
  let verified=false;
- const checked=await proxy.resumeHuman(async lease=>{await guard(false);const result=await validate(lease);verified=result?.ok===true;return result});
+ const checked=await proxy.resumeHuman(async lease=>{
+  await guard(false);const result=await validate(lease);verified=result?.ok===true;
+  // The successful preparation describes the current document. Keep its
+  // evidence while still holding the chair, instead of retaining an old error
+  // until another passive visit eventually reaches this account.
+  if(verified&&['marketplace_ready','marketplace_absent'].includes(result.state))proxy.noteInbox?.(result);
+  return result;
+ });
  if(!verified||checked?.ok!==true)throw Error(checked?.error||'human_resume_inbox_unconfirmed');
  const previous=ctrl._proxyHumanPrevious||read()||{};
  ctrl.humanControl=false;ctrl.trabalhando=false;
