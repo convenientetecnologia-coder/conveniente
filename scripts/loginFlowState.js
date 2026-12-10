@@ -6,7 +6,7 @@ const labels = {
   verifying: 'Login: verificando', welcome_loading: 'Login: concluindo boas-vindas', technical_wait: 'Login: falha técnica',
   password_rejected: 'Login: senha rejeitada', credentials_rejected: 'Login: dados rejeitados',
   missing_credentials: 'Login: dados ausentes', incomplete: 'Login: tentativa não concluída',
-  security_review: 'Conta: verificação de segurança não identificada'
+  security_review: 'Conta: verificação de segurança não identificada', device_confirmation: 'Conta: desbloqueio em outro dispositivo'
 };
 function evolve(previous, event, now = Date.now()) {
   const state = { ...(event.stage === 'queued' ? {} : previous || {}), version: 1, at: now };
@@ -22,14 +22,14 @@ function evolve(previous, event, now = Date.now()) {
   if (event.submitted) { state.credentialsSubmitted = true; state.submittedAt = now; }
   if (event.error) {
     state.error = String(event.error).slice(0, 240);
-    state.stage = retry.isTransient(event.error) ? 'technical_wait' : ['password_rejected', 'credentials_rejected', 'missing_credentials'].includes(event.error) ? event.error : 'incomplete';
+    state.stage = event.error==='account_security:device_unlock_required'?'device_confirmation':retry.isTransient(event.error) ? 'technical_wait' : ['password_rejected', 'credentials_rejected', 'missing_credentials'].includes(event.error) ? event.error : 'incomplete';
   }
   if (event.verified) { state.stage = 'verified'; state.verifiedAt = now; delete state.error; }
   return state;
 }
 function summarize(profile) {
   const p = profile || {}, reason = String(p.loginReason || '').toLowerCase();
-  if (p.accountCodeEmail || p.accountCodePhone || p.accountCodeWhatsapp || p.whatsappConfirm || p.banned || p.captchaCheckpoint || p.marketplaceDisabled || p.twoFactor || p.idVirtus || p.identityRequired || p.identitySubmitted || /captcha|checkpoint|identity|two_factor|2fa|consent|hacked_review|password_reset/.test(reason)) return null;
+  if (p.accountCodeEmail || p.accountCodePhone || p.accountCodeWhatsapp || p.whatsappConfirm || p.banned || p.captchaCheckpoint || p.marketplaceDisabled || p.twoFactor || p.idVirtus || p.identityRequired || p.identitySubmitted || /captcha|checkpoint|identity|two_factor|2fa|consent|hacked_review|password_reset/.test(reason)&&p.loginFlow?.error!=='account_security:device_unlock_required') return null;
   const flow = p.loginFlow || {};
   const confirmedAt = Number(p.authenticatedAt || 0);
   const lastGateAt = Math.max(Number(flow.at || 0), Number(p.lastLoginRequiredAt || 0), Number(p.loginRemediateFailedAt || 0));

@@ -7,6 +7,11 @@ require('node:test')('missing form is a technical retry, never a credentials ver
  assert.equal(state.restriction('still_login_required:login_form'),'login_required');
 });
 const test=require('node:test'),assert=require('node:assert/strict'),{unready,settle}=require('./accountProvisioningState');
+test('confirmed device mismatch ends retry without retaining an earlier technical-wait reason',async()=>{
+ const d={perfis:{a:{provisioningPending:true,provisioningWaitReason:'cookie_session_unconfirmed',provisioningLastError:'timeout',provisioningNextAt:9000}}};
+ await settle([{profileName:'a',ok:false,error:'account_security:device_unlock_required'}],{update:async f=>f(d),now:()=>100});
+ const p=d.perfis.a;assert.equal(p.provisioningPending,false);assert.equal(p.provisioningResult.reason,'device_confirmation');assert.equal(p.provisioningWaitReason,undefined);assert.equal(p.provisioningLastError,undefined);assert.equal(p.provisioningNextAt,0);assert.equal(p.active,false);
+});
 
 test('carrier handshake and missing CT bootstrap never spend a credential or cadastro failure attempt',async()=>{
  for(const error of ['carrier_hello_timeout','cp2_waiting_ct_configuration']){

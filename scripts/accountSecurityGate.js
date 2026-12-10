@@ -20,6 +20,7 @@ function inspect(){
  }
  const starts=['comecar','iniciar etapas de seguranca','get started','start security steps'];
  const entry=security&&[...document.querySelectorAll('button,[role="button"],a[role="link"]')].some(e=>visible(e)&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&starts.includes(norm(e.getAttribute('aria-label')||e.innerText)));
+ if(security&&!entry&&/o dispositivo que esta usando nao corresponde a conta que voce quer desbloquear/.test(gateText)&&/nao e seguro continuar/.test(gateText))return {state:'device',reason:'device_unlock_required'};
  return entry?{state:'entry',reason:'account_security_entry'}:security?{state:'security',reason:'account_security_unresolved'}:{state:'none'};
 }
 const attempted=new WeakMap();
@@ -31,7 +32,7 @@ async function check({page,nome,advance=true,clock=Date.now,sleep=ms=>new Promis
   const until=clock()+timeoutMs;let readySince=null;
   while(clock()<until){
    await sleep(500);current=await page.evaluate(inspect);
-   if(['entry','code','selfie'].includes(current.state))break;
+   if(['entry','code','selfie','device'].includes(current.state))break;
    if(current.state==='none'){if(readySince===null)readySince=clock();if(clock()-readySince>=2000)break}else readySince=null;
   }
  }
@@ -48,17 +49,17 @@ async function check({page,nome,advance=true,clock=Date.now,sleep=ms=>new Promis
     if(scope===document&&[...document.querySelectorAll('[role="grid"],[role="feed"]')].some(visible))return false;
     for(const e of scope.querySelectorAll('button,[role="button"],a[role="link"]')){const r=e.getBoundingClientRect(),s=getComputedStyle(e);if(r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&['comecar','iniciar etapas de seguranca','get started','start security steps'].includes(norm(e.getAttribute('aria-label')||e.innerText))){e.click();return true}}return false;
    });
-   if(clicked){const until=clock()+timeoutMs;let readySince=null;while(clock()<until){await sleep(500);current=await page.evaluate(inspect);if(['code','selfie'].includes(current.state))break;if(current.state==='none'){if(readySince===null)readySince=clock();if(clock()-readySince>=2000)break}else readySince=null;}}
+   if(clicked){const until=clock()+timeoutMs;let readySince=null;while(clock()<until){await sleep(500);current=await page.evaluate(inspect);if(['code','selfie','device'].includes(current.state))break;if(current.state==='none'){if(readySince===null)readySince=clock();if(clock()-readySince>=2000)break}else readySince=null;}}
   }
  }
- if(['selfie','code'].includes(current.state)){await persist(nome,current);return {ok:false,...current};}
+ if(['selfie','code','device'].includes(current.state)){await persist(nome,current);return {ok:false,...current};}
  if(current.state!=='none')return {ok:false,...current,reason:'security_step_unconfirmed'};
  return {ok:true,state:'ready'};
 }
 async function save(nome,state){
  await require('./manifestStore').update(nome,man=>{man=man||{};const f=man.accountFlags=man.accountFlags||{};
   if(state.state==='code'){f.accountCodeEmail=state.email===true;f.accountCodePhone=state.phone===true;f.accountCodeWhatsapp=state.whatsapp===true;f.accountCodeAt=Date.now();f.accountCodeReason=state.reason;f.identityRequired=false;f.identitySubmitted=false;}
-  else{f.identityRequired=true;f.identityRequiredAt=Date.now();f.identityRequiredSource='account_security_gate';}
+  else if(state.state==='selfie'){f.identityRequired=true;f.identityRequiredAt=Date.now();f.identityRequiredSource='account_security_gate';}
   if(state.state==='code'){delete man.loginFlow;delete f.loginRequired;delete f.loginRemediateFailed;delete f.loginRemediateFailedReason;}
   man.accountSecurity={state:state.state,reason:state.reason,at:Date.now()};return man;
  });

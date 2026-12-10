@@ -1,10 +1,10 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),gate=require('./accountSecurityGate');
 const vm=require('node:vm');
-function screen({heading='Robson, verifique suas informações de login para desbloquear sua Conta Meta',social=false,labelOnly=false,disabled=false}={}){
+function screen({heading='Robson, verifique suas informações de login para desbloquear sua Conta Meta',social=false,labelOnly=false,disabled=false,buttonPresent=true,bodyText=null}={}){
  const node=text=>({innerText:text,getBoundingClientRect:()=>({width:400,height:100}),closest:()=>null,getAttribute:()=>null});
  const title=node(heading),button={...node(labelOnly?'':'Começar'),disabled,getAttribute:k=>k==='aria-label'&&labelOnly?'Começar':null};
- const document={body:{innerText:heading+' Sua conta foi bloqueada porque pode ter sido hackeada. Começar'},querySelectorAll:selector=>selector.includes('h1,h2')?[title]:selector==='[role="grid"],[role="feed"]'?(social?[node('feed')]:[]):selector==='[role="dialog"],[aria-modal="true"]'?[]:selector==='button,[role="button"],a[role="link"]'?[button]:[]};
+ const document={body:{innerText:bodyText||heading+' Sua conta foi bloqueada porque pode ter sido hackeada. Começar'},querySelectorAll:selector=>selector.includes('h1,h2')?[title]:selector==='[role="grid"],[role="feed"]'?(social?[node('feed')]:[]):selector==='[role="dialog"],[aria-modal="true"]'?[]:selector==='button,[role="button"],a[role="link"]'?(buttonPresent?[button]:[]):[]};
  const inspect=vm.runInNewContext('('+gate.inspect.toString()+')',{document,location:{hostname:'www.facebook.com',pathname:'/checkpoint/828281030927956/'},getComputedStyle:()=>({display:'block',visibility:'visible'})});
  return inspect();
 }
@@ -13,6 +13,11 @@ test('observed Meta login-information checkpoint recognizes its Start entry with
 });
 test('the same wording inside a social feed is not an account restriction',()=>{
  assert.equal(screen({heading:'Conversa',social:true}).state,'none');
+});
+test('observed device mismatch is a distinct account restriction only when no security start is offered',()=>{
+ const heading='Alfredo, entre com outro dispositivo para desbloquear sua conta da Meta',bodyText=heading+' O dispositivo que está usando não corresponde à conta que você quer desbloquear. Por isso, não é seguro continuar.';
+ assert.equal(screen({heading,bodyText,buttonPresent:false}).state,'device');assert.equal(screen({heading,bodyText}).state,'entry');
+ assert.equal(screen({heading,buttonPresent:false}).state,'security');assert.equal(screen({heading:'Conversa',bodyText,social:true,buttonPresent:false}).state,'none');
 });
 for(const state of [{state:'code',phone:true,whatsapp:false,reason:'account_code_phone'},{state:'code',phone:false,whatsapp:true,reason:'account_code_whatsapp'},{state:'code',phone:true,whatsapp:true,reason:'account_code_phone_whatsapp'},{state:'selfie',reason:'identity_confirm_selfie'}]){
  test('explicit security result is persisted and blocks automation: '+state.reason,async()=>{

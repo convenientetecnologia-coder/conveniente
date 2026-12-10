@@ -13,6 +13,7 @@ function restriction(error){
  const e=String(error||'').toLowerCase();
  if(/^(?:login_form_not_found|login_result_missing|login_submit_failed|session_not_saved)$/.test(e))return null;
  if(/account_code_/.test(e))return 'account_code';
+ if(e==='account_security:device_unlock_required')return 'device_confirmation';
  if(/account_security:identity/.test(e))return 'identity_required';
  if(/two_factor|two.factor|2fa/.test(e))return 'two_factor';
  if(/^(?:identity_required|identity_submitted|id_virtus)(?:$|:)|^configure_blocked_identity|^still_login_required:identity/.test(e))return 'identity_required';
@@ -55,7 +56,8 @@ async function settle(results,{update,audit=()=>{},now=Date.now}={}){
   const error=String(r.error||'cadastro_result_missing').slice(0,240);
   const reason=restriction(error);
   if(reason){
-   d.perfis[r.profileName]={...p,provisioningPending:false,provisioningResult:{state:'blocked',reason,error,at:ts},active:false,virtus:'off'};
+   const {provisioningWaitReason,provisioningLastError,...keep}=p;
+   d.perfis[r.profileName]={...keep,provisioningPending:false,provisioningNextAt:0,provisioningResult:{state:'blocked',reason,error,at:ts},active:false,virtus:'off'};
    events.push({event:'account_provisioning_blocked',nome:r.profileName,reason,error,ts});
    continue;
   }

@@ -1,4 +1,9 @@
 'use strict';const test=require('node:test'),assert=require('node:assert/strict'),flow=require('./loginFlowState');
+test('a confirmed device restriction replaces technical login labels, including stale hacked-review reasons',()=>{
+ const loginFlow=flow.evolve({stage:'technical_wait',error:'timeout'},{error:'account_security:device_unlock_required'},100);
+ const out=flow.summarize({loginFlow,loginReason:'hacked_review'});assert.equal(out.key,'device_confirmation');assert.equal(out.label,'Conta: desbloqueio em outro dispositivo');
+ assert.equal(flow.summarize({loginFlow,captchaCheckpoint:true}),null);
+});
 
 test('combined verdict requires three cookie gates plus explicit credential rejection and clears on cookie refresh',()=>{
  let f=flow.evolve(null,{cookiesAttempted:true,cookieAttempts:3,cookiesRejected:true},10);
