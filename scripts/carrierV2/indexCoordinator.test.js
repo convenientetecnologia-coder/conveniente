@@ -33,7 +33,7 @@ test('opening preference never interrupts an existing chair or a ready account o
 test('human resume intent is prioritized before opening, provision and ordinary visits',async()=>{
  const order=[],b=new Coordinator({acquire:async options=>{order.push(options.nome);return handle()}});
  b.enqueue(job('cold','virtus','observe'),'w');b.enqueue(job('opening','virtus','warm'),'w');b.enqueue(job('signup','provision','observe'),'w');b.enqueue(job('reply','virtus','reply'),'w');b.enqueue(job('resume','virtus','human'),'w');
- await settled(b,5);assert.deepEqual(order.slice(0,3),['resume','signup','reply']);
+ await settled(b,5);assert.deepEqual(order.slice(0,3),['resume','signup','opening']);assert.ok(order.indexOf('reply')<order.indexOf('cold'));
 });
 test('Index serializes CT acquisition for all workers while allowing multiple active chairs',async()=>{
  let pending=0,peak=0;const b=new Coordinator({acquire:async options=>{peak=Math.max(peak,++pending);assert.equal(await options.isReady(),true);await wait();pending--;return handle()}});
@@ -171,7 +171,7 @@ test('continuous replies cannot starve old inbox visits, browser openings or pub
  const old=[job('old-visit-1'),job('old-visit-2'),job('old-opening','virtus','warm'),job('old-post','publish')];
  for(const row of old)b.enqueue(row,'w');now+=3600000;for(const row of old)b.poll(row.id,'w');
  for(let n=0;n<20;n++)b.enqueue(job('reply-'+n,'virtus','reply'),'w');await settled(b,24);
- for(let n=0;n<old.length;n++)assert.ok(calls.slice(n*3,n*3+3).some(name=>name.startsWith('old-')),JSON.stringify(calls));
+ for(let n=0;n<old.length;n++)assert.ok(calls.indexOf(old[n].nome)<=n*3+2,JSON.stringify(calls));
  assert.equal(peak,1);assert.deepEqual(calls.filter(n=>n.startsWith('old-')),old.map(r=>r.nome));
 });
 
@@ -190,4 +190,30 @@ test('overdue publishing and opening requests survive ordinary reply polling, bu
   assert.equal(b.acquiring.nome,'overdue');now+=40000;b.poll(old.id,'w');await b.sweep();assert.equal(b.acquiring.abort.signal.aborted,false);
   b.enqueue(job('signup','provision'),'w');await b.sweep();await settled(b,3);assert.deepEqual(calls,['overdue','signup','overdue','ordinary']);
  }
+});
+
+test('two long business chairs leave the next admission to an overdue inbox instead of a third business job',async()=>{
+ let now=1000;const calls=[],b=new Coordinator({clock:()=>now,acquire:async o=>{calls.push(o.nome);return handle()}});
+ b.enqueue(job('reply-active','virtus','reply'),'w');b.enqueue(job('post-active','publish'),'w');await settled(b,2);
+ const cold=job('overdue-inbox');b.enqueue(cold,'w');now+=300001;b.poll(cold.id,'w');
+ b.enqueue(job('reply-next','virtus','reply'),'w');b.enqueue(job('post-next','publish'),'w');
+ await settled(b,5);assert.equal(calls[2],'overdue-inbox');
+});
+
+test('opening or incomplete-inbox repair gets the next finite priority turn before ordinary replies',async()=>{
+ const calls=[],b=new Coordinator({acquire:async o=>{calls.push(o.nome);return handle()}});
+ b.enqueue(job('ordinary','virtus','reply'),'w');b.enqueue(job('repair','virtus','warm'),'w');
+ await settled(b,2);assert.deepEqual(calls,['repair','ordinary']);
+});
+
+test('the selected finite repair retains its pending admission when ordinary replies arrive',async()=>{
+ let grant,signal;const calls=[],b=new Coordinator({acquire:async o=>{calls.push(o.nome);if(o.nome==='repair'){signal=o.signal;o.onWait({state:'queued'});return new Promise((resolve,reject)=>{grant=()=>resolve(handle());o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true})})}return handle()}});
+ b.enqueue(job('repair','virtus','warm'),'w');await wait();b.enqueue(job('reply','virtus','reply'),'w');await b.sweep();assert.equal(signal.aborted,false);grant();await settled(b,2);assert.deepEqual(calls,['repair','reply']);
+});
+
+test('continuous warm repairs cannot starve old normal visits and publishing',async()=>{
+ let now=1000;const calls=[],b=new Coordinator({clock:()=>now,acquire:async o=>{calls.push(o.nome);return handle()}});
+ const old=[job('old-visit'),job('old-post','publish')];old.forEach(j=>b.enqueue(j,'w'));now+=300001;old.forEach(j=>b.poll(j.id,'w'));
+ for(let n=0;n<12;n++)b.enqueue(job('repair-'+n,'virtus','warm'),'w');await settled(b,14);
+ assert.ok(calls.indexOf('old-visit')<=2,JSON.stringify(calls));assert.ok(calls.indexOf('old-post')<=5,JSON.stringify(calls));
 });

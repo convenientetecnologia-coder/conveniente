@@ -31,12 +31,20 @@ class Coordinator{
   // Finish the actual opening barrier before spending another warm turn on
   // accounts that already completed startup. Granted chairs are untouched.
   const opening=primaryQueue.find(j=>j.purpose==='virtus'&&j.intent==='warm'&&this.openingPending(j.nome));
+  const aged=(a,b)=>a.at-b.at||a.sequence-b.sequence;
+  const heavyActive=[...this.jobs.values()].filter(j=>j.state==='granted'&&(j.purpose==='publish'||j.purpose==='provision'||j.purpose==='virtus'&&['reply','human','warm'].includes(j.intent))).length;
+  // A completed short visit resets the grant counter, but two long business
+  // chairs may still be running. Do not refill the third chair with another
+  // long job while an old inbox remains unvisited.
+  const capacityVisit=heavyActive>=2?queue.filter(j=>j.purpose==='virtus'&&(opening?j.intent==='warm'&&this.openingPending(j.nome):!['reply','human'].includes(j.intent))&&now-j.at>=this.fairWaitMs).sort(aged)[0]:null;
   // The CT's cold-visit protection cannot see work still waiting in this Index.
   // After two priority grants, let one overdue visit/opening/post reach the CT.
   // Human actions, finite cadastro and final collection keep their precedence.
-  const protectedJob=this.priorityGrants>=this.priorityBurst?queue.filter(j=>(opening?j.purpose==='virtus'&&j.intent==='warm'&&this.openingPending(j.nome):j.purpose==='publish'||j.purpose==='virtus'&&!['reply','human'].includes(j.intent))&&now-j.at>=this.fairWaitMs).sort((a,b)=>a.at-b.at||a.sequence-b.sequence)[0]:null;
-  const job=queue.find(j=>j.intent==='human')||queue.find(j=>j.purpose==='provision')||queue.find(j=>j.urgent)||protectedJob||queue.find(j=>j.purpose==='virtus'&&j.intent==='reply')||opening||(preferred&&(!primaryQueue.length||primary(preferred))?preferred:null)||primaryQueue[0]||queue[0];if(!job)return;
+  const protectedJob=capacityVisit||(this.priorityGrants>=this.priorityBurst?queue.filter(j=>(opening?j.purpose==='virtus'&&j.intent==='warm'&&this.openingPending(j.nome):j.purpose==='publish'||j.purpose==='virtus'&&!['reply','human'].includes(j.intent))&&now-j.at>=this.fairWaitMs).sort(aged)[0]:null);
+  const repair=primaryQueue.find(j=>j.purpose==='virtus'&&j.intent==='warm'&&!this.openingPending(j.nome)&&now-j.at<this.fairWaitMs);
+  const job=queue.find(j=>j.intent==='human')||queue.find(j=>j.purpose==='provision')||queue.find(j=>j.urgent)||protectedJob||repair||queue.find(j=>j.purpose==='virtus'&&j.intent==='reply')||opening||(preferred&&(!primaryQueue.length||primary(preferred))?preferred:null)||primaryQueue[0]||queue[0];if(!job)return;
   job.protectedTurn=job===protectedJob;
+  job.repairPriority=job===repair;
   if(job.protectedTurn)this.event('overdue_admission',job,{waitMs:now-job.at,priorityGrants:this.priorityGrants});
   this.nextAfterYield=null;
   if(!job.alive()||now-job.seen>90000){job.state='canceled';job.ended=now;this.event('canceled',job,{reason:'worker_unavailable'});this.kick();return}
@@ -47,7 +55,7 @@ class Coordinator{
    this.activeAccounts.add(job.nome);
    if(job.abort.signal.aborted||!job.alive()){job.state='releasing';await handle.close();return}
    job.state='granted';job.seen=this.clock();this.activeAccounts.add(job.nome);
-   this.priorityGrants=job.purpose==='provision'||job.intent==='human'||job.intent==='reply'?Math.min(this.priorityBurst,this.priorityGrants+1):0;
+   this.priorityGrants=!job.protectedTurn&&(job.purpose==='provision'||['human','reply','warm'].includes(job.intent))?Math.min(this.priorityBurst,this.priorityGrants+1):0;
    this.event('granted',job,{waitMs:this.clock()-job.at});
   }catch(error){if(job.requeueAfterYield&&!job.handle&&job.state!=='canceled'&&job.alive()){job.requeueAfterYield=false;job.abort=new AbortController();job.error=null;job.state='queued';return}job.error=String(error.message||error);job.state=job.handle?'releasing':job.abort.signal.aborted?'canceled':'failed';if(!job.handle)job.ended=this.clock();this.event('failed',job,{error:job.error})}
   finally{this.acquiring=null;this.kick()}
@@ -93,7 +101,7 @@ class Coordinator{
    this.nextAfterYield=primaryReady.id;pending.requeueAfterYield=true;this.event('primary_priority_yield',pending,{forJob:primaryReady.id});pending.abort.abort(Error('proxy_primary_priority_yield'));
   }
   const reply=[...this.jobs.values()].filter(j=>j.state==='queued'&&j.purpose==='virtus'&&j.intent==='reply'&&!this.activeAccounts.has(j.nome)&&j.alive()&&this.clock()-j.seen<=90000).sort((a,b)=>Number(b.urgent)-Number(a.urgent)||a.at-b.at)[0];
-  if(reply&&pending?.state==='acquiring'&&!pending.protectedTurn&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&!pending.urgent&&pending.intent!=='human'&&pending.purpose!=='provision'&&!(pending.purpose==='virtus'&&pending.intent==='reply')&&(pending.purpose!=='publish'||(pending.queuedYields||0)<1)){
+  if(reply&&pending?.state==='acquiring'&&!pending.protectedTurn&&!pending.repairPriority&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&!pending.urgent&&pending.intent!=='human'&&pending.purpose!=='provision'&&!(pending.purpose==='virtus'&&pending.intent==='reply')&&(pending.purpose!=='publish'||(pending.queuedYields||0)<1)){
    this.nextAfterYield=reply.id;pending.requeueAfterYield=true;if(['publish','provision'].includes(pending.purpose))pending.queuedYields=(pending.queuedYields||0)+1;this.event('reply_priority_yield',pending,{forJob:reply.id});pending.abort.abort(Error('proxy_reply_priority_yield'));
   }
   if(pending?.state==='acquiring'&&!pending.protectedTurn&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&pending.purpose==='publish'&&pending.intent!=='human'&&!pending.urgent&&(pending.queuedYields||0)<1&&this.clock()-pending.acquireStartedAt>=this.queuedYieldMs){
@@ -116,7 +124,7 @@ class Coordinator{
    }catch(error){job.error=String(error.message||error)}
   }this.prune();this.kick()}finally{this.sweeping=false}
  }
- snapshot(){const jobs=[...this.jobs.values()];return {owner:'index',schedulingPolicy:'cadastro-first-fair-v4',fairness:{waitMs:this.fairWaitMs,priorityBurst:this.priorityBurst,priorityGrants:this.priorityGrants},pendingCt:this.acquiring?1:0,acquiringTicket:this.acquiring?.id||null,activeAccounts:[...this.activeAccounts],queued:jobs.filter(j=>j.state==='queued').length,active:jobs.filter(j=>j.state==='granted').length,releasing:jobs.filter(j=>j.state==='releasing').length,jobs:jobs.filter(j=>!j.ended||j===this.acquiring).map(j=>({ticket:j.id,nome:j.nome,purpose:j.purpose,intent:j.intent,state:j.state,hasHandle:!!j.handle,closing:!!j.closing,aborted:j.abort.signal.aborted,error:j.error||null,protectedTurn:j.protectedTurn===true,requeueAfterYield:!!j.requeueAfterYield,workerSeenAgeMs:this.clock()-j.seen,waitMs:this.clock()-j.at,waitState:j.waitState||null,silentMs:j===this.acquiring?this.clock()-j.progressAt:null}))}}
+ snapshot(){const jobs=[...this.jobs.values()];return {owner:'index',schedulingPolicy:'cadastro-first-fair-v5',fairness:{waitMs:this.fairWaitMs,priorityBurst:this.priorityBurst,priorityGrants:this.priorityGrants},pendingCt:this.acquiring?1:0,acquiringTicket:this.acquiring?.id||null,activeAccounts:[...this.activeAccounts],queued:jobs.filter(j=>j.state==='queued').length,active:jobs.filter(j=>j.state==='granted').length,releasing:jobs.filter(j=>j.state==='releasing').length,jobs:jobs.filter(j=>!j.ended||j===this.acquiring).map(j=>({ticket:j.id,nome:j.nome,purpose:j.purpose,intent:j.intent,state:j.state,hasHandle:!!j.handle,closing:!!j.closing,aborted:j.abort.signal.aborted,error:j.error||null,protectedTurn:j.protectedTurn===true,requeueAfterYield:!!j.requeueAfterYield,workerSeenAgeMs:this.clock()-j.seen,waitMs:this.clock()-j.at,waitState:j.waitState||null,silentMs:j===this.acquiring?this.clock()-j.progressAt:null}))}}
 }
 let singleton;
 function instance(){if(!singleton){singleton=new Coordinator({audit:row=>require('../provisionAudit').append(row),openingPending:require('./openingAdmission').reader()});const timer=setInterval(()=>singleton.sweep().catch(()=>{}),5000);timer.unref()}return singleton}
