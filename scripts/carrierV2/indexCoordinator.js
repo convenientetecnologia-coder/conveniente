@@ -2,9 +2,10 @@
 const priority=job=>job.intent==='human'?300:job.purpose==='provision'?250:job.urgent?200:job.intent==='reply'?120:job.intent==='warm'?60:job.intent==='engaged'?30:0;
 const primary=job=>['virtus','publish','provision'].includes(job.purpose);
 class Coordinator{
- constructor({acquire,clock=Date.now,audit=()=>{},limit=2000,stallMs=180000,queuedYieldMs=30000,openingPending=()=>false}={}){
+ constructor({acquire,clock=Date.now,audit=()=>{},limit=2000,stallMs=180000,queuedYieldMs=30000,fairWaitMs=300000,priorityBurst=2,openingPending=()=>false}={}){
   this.acquire=acquire||(async options=>{const operations=require('./accountOperation');await operations.ensureConfig();return operations.begin({...options,_indexOwned:true})});this.clock=clock;this.audit=audit;this.limit=limit;
   this.jobs=new Map();this.acquiring=null;this.activeAccounts=new Set();this.scheduled=false;this.sweeping=false;this.stallMs=stallMs;this.queuedYieldMs=queuedYieldMs;this.nextAfterYield=null;this.openingPending=openingPending;
+  this.fairWaitMs=fairWaitMs;this.priorityBurst=priorityBurst;this.priorityGrants=0;this.sequence=0;
  }
  event(event,job,extra={}){try{this.audit({ts:this.clock(),event:'proxy_index_'+event,nome:job.nome,purpose:job.purpose,intent:job.intent,jobId:job.id,operationId:job.handle?.operationId,...extra})}catch{}}
  public(job){return {ok:true,ticket:job.id,state:job.state,error:job.error||null,operationId:job.handle?.operationId||null,...(job.state==='granted'?{hop:job.handle.hop,snapshot:job.handle.snapshot()}:{}),...(job.state==='closed'?{closed:true}:{})}}
@@ -13,6 +14,7 @@ class Coordinator{
   const existing=this.jobs.get(input.id);if(existing){this.owned(input.id,owner);if(existing.nome!==input.nome||existing.purpose!==input.purpose||existing.intent!==(input.intent||'observe'))throw Error('proxy_job_conflict');existing.seen=this.clock();return this.public(existing)}
   this.prune();if(this.jobs.size>=this.limit)throw Error('proxy_index_queue_full');
   const job={id:input.id,nome:input.nome,purpose:input.purpose,intent:input.intent||'observe',urgent:input.urgent===true&&input.purpose==='virtus'&&input.intent==='reply',hotUntil:Number(input.hotUntil)||0,messageIsolation:input.messageIsolation===true,observationRecovery:input.observationRecovery===true,authenticationRecovery:input.authenticationRecovery===true,owner,ready,alive,at:this.clock(),seen:this.clock(),state:'queued',abort:new AbortController(),tail:Promise.resolve()};
+  job.sequence=this.sequence++;
   this.jobs.set(job.id,job);this.event('queued',job);if(job.urgent&&this.acquiring&&!this.acquiring.urgent&&!this.acquiring.handle&&this.acquiring.purpose!=='provision'&&this.acquiring.intent!=='human'){this.acquiring.requeueAfterYield=true;this.acquiring.abort.abort(Error('proxy_priority_yield'));this.event('priority_yield',this.acquiring,{forJob:job.id})}this.kick();return this.public(job);
  }
  owned(id,owner){const job=this.jobs.get(id);if(!job)throw Error('proxy_job_not_found');if(job.owner!==owner)throw Error('proxy_job_owner_mismatch');return job}
@@ -29,7 +31,13 @@ class Coordinator{
   // Finish the actual opening barrier before spending another warm turn on
   // accounts that already completed startup. Granted chairs are untouched.
   const opening=primaryQueue.find(j=>j.purpose==='virtus'&&j.intent==='warm'&&this.openingPending(j.nome));
-  const job=queue.find(j=>j.intent==='human')||queue.find(j=>j.purpose==='provision')||queue.find(j=>j.urgent)||queue.find(j=>j.purpose==='virtus'&&j.intent==='reply')||opening||(preferred&&(!primaryQueue.length||primary(preferred))?preferred:null)||primaryQueue[0]||queue[0];if(!job)return;
+  // The CT's cold-visit protection cannot see work still waiting in this Index.
+  // After two priority grants, let one overdue visit/opening/post reach the CT.
+  // Human actions, finite cadastro and final collection keep their precedence.
+  const protectedJob=this.priorityGrants>=this.priorityBurst?queue.filter(j=>(opening?j.purpose==='virtus'&&j.intent==='warm'&&this.openingPending(j.nome):j.purpose==='publish'||j.purpose==='virtus'&&!['reply','human'].includes(j.intent))&&now-j.at>=this.fairWaitMs).sort((a,b)=>a.at-b.at||a.sequence-b.sequence)[0]:null;
+  const job=queue.find(j=>j.intent==='human')||queue.find(j=>j.purpose==='provision')||queue.find(j=>j.urgent)||protectedJob||queue.find(j=>j.purpose==='virtus'&&j.intent==='reply')||opening||(preferred&&(!primaryQueue.length||primary(preferred))?preferred:null)||primaryQueue[0]||queue[0];if(!job)return;
+  job.protectedTurn=job===protectedJob;
+  if(job.protectedTurn)this.event('overdue_admission',job,{waitMs:now-job.at,priorityGrants:this.priorityGrants});
   this.nextAfterYield=null;
   if(!job.alive()||now-job.seen>90000){job.state='canceled';job.ended=now;this.event('canceled',job,{reason:'worker_unavailable'});this.kick();return}
   this.acquiring=job;job.state='acquiring';job.acquireStartedAt=this.clock();job.progressAt=this.clock();job.waitState='requesting';this.event('requesting',job);
@@ -38,7 +46,9 @@ class Coordinator{
    job.handle=handle;
    this.activeAccounts.add(job.nome);
    if(job.abort.signal.aborted||!job.alive()){job.state='releasing';await handle.close();return}
-   job.state='granted';job.seen=this.clock();this.activeAccounts.add(job.nome);this.event('granted',job,{waitMs:this.clock()-job.at});
+   job.state='granted';job.seen=this.clock();this.activeAccounts.add(job.nome);
+   this.priorityGrants=job.purpose==='provision'||job.intent==='human'||job.intent==='reply'?Math.min(this.priorityBurst,this.priorityGrants+1):0;
+   this.event('granted',job,{waitMs:this.clock()-job.at});
   }catch(error){if(job.requeueAfterYield&&!job.handle&&job.state!=='canceled'&&job.alive()){job.requeueAfterYield=false;job.abort=new AbortController();job.error=null;job.state='queued';return}job.error=String(error.message||error);job.state=job.handle?'releasing':job.abort.signal.aborted?'canceled':'failed';if(!job.handle)job.ended=this.clock();this.event('failed',job,{error:job.error})}
   finally{this.acquiring=null;this.kick()}
  }
@@ -83,10 +93,10 @@ class Coordinator{
    this.nextAfterYield=primaryReady.id;pending.requeueAfterYield=true;this.event('primary_priority_yield',pending,{forJob:primaryReady.id});pending.abort.abort(Error('proxy_primary_priority_yield'));
   }
   const reply=[...this.jobs.values()].filter(j=>j.state==='queued'&&j.purpose==='virtus'&&j.intent==='reply'&&!this.activeAccounts.has(j.nome)&&j.alive()&&this.clock()-j.seen<=90000).sort((a,b)=>Number(b.urgent)-Number(a.urgent)||a.at-b.at)[0];
-  if(reply&&pending?.state==='acquiring'&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&!pending.urgent&&pending.intent!=='human'&&pending.purpose!=='provision'&&!(pending.purpose==='virtus'&&pending.intent==='reply')&&(pending.purpose!=='publish'||(pending.queuedYields||0)<1)){
+  if(reply&&pending?.state==='acquiring'&&!pending.protectedTurn&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&!pending.urgent&&pending.intent!=='human'&&pending.purpose!=='provision'&&!(pending.purpose==='virtus'&&pending.intent==='reply')&&(pending.purpose!=='publish'||(pending.queuedYields||0)<1)){
    this.nextAfterYield=reply.id;pending.requeueAfterYield=true;if(['publish','provision'].includes(pending.purpose))pending.queuedYields=(pending.queuedYields||0)+1;this.event('reply_priority_yield',pending,{forJob:reply.id});pending.abort.abort(Error('proxy_reply_priority_yield'));
   }
-  if(pending?.state==='acquiring'&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&pending.purpose==='publish'&&pending.intent!=='human'&&!pending.urgent&&(pending.queuedYields||0)<1&&this.clock()-pending.acquireStartedAt>=this.queuedYieldMs){
+  if(pending?.state==='acquiring'&&!pending.protectedTurn&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&pending.purpose==='publish'&&pending.intent!=='human'&&!pending.urgent&&(pending.queuedYields||0)<1&&this.clock()-pending.acquireStartedAt>=this.queuedYieldMs){
    const ready=[...this.jobs.values()].filter(j=>j.state==='queued'&&j.purpose==='virtus'&&!this.activeAccounts.has(j.nome)&&j.alive()&&this.clock()-j.seen<=90000).sort((a,b)=>priority(b)-priority(a)||a.at-b.at)[0];
    if(ready){this.nextAfterYield=ready.id;pending.requeueAfterYield=true;pending.queuedYields=(pending.queuedYields||0)+1;this.event('queued_yield',pending,{forJob:ready.id,waitedMs:this.clock()-pending.acquireStartedAt});pending.abort.abort(Error('proxy_queued_work_yield'));}
   }
@@ -106,7 +116,7 @@ class Coordinator{
    }catch(error){job.error=String(error.message||error)}
   }this.prune();this.kick()}finally{this.sweeping=false}
  }
- snapshot(){const jobs=[...this.jobs.values()];return {owner:'index',schedulingPolicy:'cadastro-first-v3',pendingCt:this.acquiring?1:0,acquiringTicket:this.acquiring?.id||null,activeAccounts:[...this.activeAccounts],queued:jobs.filter(j=>j.state==='queued').length,active:jobs.filter(j=>j.state==='granted').length,releasing:jobs.filter(j=>j.state==='releasing').length,jobs:jobs.filter(j=>!j.ended||j===this.acquiring).map(j=>({ticket:j.id,nome:j.nome,purpose:j.purpose,intent:j.intent,state:j.state,hasHandle:!!j.handle,closing:!!j.closing,aborted:j.abort.signal.aborted,error:j.error||null,requeueAfterYield:!!j.requeueAfterYield,workerSeenAgeMs:this.clock()-j.seen,waitMs:this.clock()-j.at,waitState:j.waitState||null,silentMs:j===this.acquiring?this.clock()-j.progressAt:null}))}}
+ snapshot(){const jobs=[...this.jobs.values()];return {owner:'index',schedulingPolicy:'cadastro-first-fair-v4',fairness:{waitMs:this.fairWaitMs,priorityBurst:this.priorityBurst,priorityGrants:this.priorityGrants},pendingCt:this.acquiring?1:0,acquiringTicket:this.acquiring?.id||null,activeAccounts:[...this.activeAccounts],queued:jobs.filter(j=>j.state==='queued').length,active:jobs.filter(j=>j.state==='granted').length,releasing:jobs.filter(j=>j.state==='releasing').length,jobs:jobs.filter(j=>!j.ended||j===this.acquiring).map(j=>({ticket:j.id,nome:j.nome,purpose:j.purpose,intent:j.intent,state:j.state,hasHandle:!!j.handle,closing:!!j.closing,aborted:j.abort.signal.aborted,error:j.error||null,protectedTurn:j.protectedTurn===true,requeueAfterYield:!!j.requeueAfterYield,workerSeenAgeMs:this.clock()-j.seen,waitMs:this.clock()-j.at,waitState:j.waitState||null,silentMs:j===this.acquiring?this.clock()-j.progressAt:null}))}}
 }
 let singleton;
 function instance(){if(!singleton){singleton=new Coordinator({audit:row=>require('../provisionAudit').append(row),openingPending:require('./openingAdmission').reader()});const timer=setInterval(()=>singleton.sweep().catch(()=>{}),5000);timer.unref()}return singleton}

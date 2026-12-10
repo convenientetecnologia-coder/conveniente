@@ -165,3 +165,29 @@ test('cadastro finishes admission despite continuous ordinary and urgent automat
  b.enqueue(job('register','provision'),'w');await wait();b.enqueue(job('first','virtus','reply'),'w');await b.sweep();assert.equal(attempts,1);
  b.enqueue({...job('second','virtus','reply'),urgent:true},'w');await b.sweep();assert.equal(b.acquiring.abort.signal.aborted,false);grant();await settled(b,3);assert.deepEqual(calls,['register','second','first']);
 });
+
+test('continuous replies cannot starve old inbox visits, browser openings or publishing in the Index queue',async()=>{
+ let now=1000,pending=0,peak=0;const calls=[],b=new Coordinator({clock:()=>now,acquire:async o=>{peak=Math.max(peak,++pending);calls.push(o.nome);await wait();pending--;return handle()}});
+ const old=[job('old-visit-1'),job('old-visit-2'),job('old-opening','virtus','warm'),job('old-post','publish')];
+ for(const row of old)b.enqueue(row,'w');now+=3600000;for(const row of old)b.poll(row.id,'w');
+ for(let n=0;n<20;n++)b.enqueue(job('reply-'+n,'virtus','reply'),'w');await settled(b,24);
+ for(let n=0;n<old.length;n++)assert.ok(calls.slice(n*3,n*3+3).some(name=>name.startsWith('old-')),JSON.stringify(calls));
+ assert.equal(peak,1);assert.deepEqual(calls.filter(n=>n.startsWith('old-')),old.map(r=>r.nome));
+});
+
+test('an overdue protected visit keeps its ungranted CT request despite ordinary replies; human and cadastro still take priority',async()=>{
+ let now=1000,grant;const calls=[],b=new Coordinator({clock:()=>now,acquire:async o=>{calls.push(o.nome);if(o.nome==='cold'){o.onWait({state:'queued'});return await new Promise((resolve,reject)=>{grant=()=>resolve(handle());o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true})})}return handle()}});
+ b.priorityGrants=2;const cold=job('cold');b.enqueue(cold,'w');now+=3600000;b.poll(cold.id,'w');b.enqueue(job('ordinary','virtus','reply'),'w');await wait();
+ assert.equal(b.acquiring.nome,'cold');await b.sweep();assert.equal(b.acquiring.abort.signal.aborted,false);grant();await settled(b,2);assert.deepEqual(calls,['cold','ordinary']);
+ const other=new Coordinator({clock:()=>now,acquire:async o=>{calls.push(o.nome);return handle()}});other.priorityGrants=2;
+ const aged=job('aged');other.enqueue(aged,'w');now+=3600000;other.poll(aged.id,'w');other.enqueue(job('human','virtus','human'),'w');other.enqueue(job('signup','provision'),'w');await settled(other,3);assert.deepEqual(calls.slice(-3),['human','signup','aged']);
+});
+
+test('overdue publishing and opening requests survive ordinary reply polling, but yield safely to cadastro',async()=>{
+ for(const [purpose,intent]of [['publish','observe'],['virtus','warm']]){
+  let now=1000,first=true,grant;const calls=[],b=new Coordinator({clock:()=>now,acquire:async o=>{calls.push(o.nome);if(o.nome==='overdue'&&first){first=false;o.onWait({state:'queued'});return new Promise((resolve,reject)=>{grant=()=>resolve(handle());o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true})})}return handle()}});
+  b.priorityGrants=2;const old=job('overdue',purpose,intent);b.enqueue(old,'w');now+=3600000;b.poll(old.id,'w');b.enqueue(job('ordinary','virtus','reply'),'w');await wait();
+  assert.equal(b.acquiring.nome,'overdue');now+=40000;b.poll(old.id,'w');await b.sweep();assert.equal(b.acquiring.abort.signal.aborted,false);
+  b.enqueue(job('signup','provision'),'w');await b.sweep();await settled(b,3);assert.deepEqual(calls,['overdue','signup','overdue','ordinary']);
+ }
+});
