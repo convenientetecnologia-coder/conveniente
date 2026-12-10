@@ -35,9 +35,10 @@ test('only ordinary authentication surfaces enter automatic proxy remediation',(
  for(const reason of ['hacked_review','checkpoint','captcha','identity_required','two_factor','probe_failed',''])assert.equal(fallback.canRemediate(reason),false);
 });
 test('proxy health queues ordinary login recovery; it does not execute it inside the leased visit',async()=>{
- const source=fs.readFileSync(path.join(__dirname,'worker.js'),'utf8'),start=source.indexOf('async page=>{',source.indexOf('proxyHealthCheck:')),end=source.indexOf('}:null,',start);assert.ok(start>0&&end>start);
+ const source=fs.readFileSync(path.join(__dirname,'worker.js'),'utf8').replace(/\r\n/g,'\n'),start=source.indexOf('function proxyHealthCheckFor('),end=source.indexOf('\nfunction startVirtusByEngine(',start);assert.ok(start>0&&end>start);
  for(const reason of ['login_form','hacked_review']){let queued=0;
-  const fn=vm.runInNewContext('('+source.slice(start,end+1)+')',{require:n=>n==='./virtusOnlineHealth'?{check:async()=>({ok:false,state:'login',reason})}:n==='./proxyHealthFlags'?require(n):fallback,manifestStore:{update:async(_n,f)=>f({})},nome:'fixture',invalidateAccountFlagsCache(){},queueAutoLoginRemediate(){queued++},Date});
+  const factory=vm.runInNewContext(source.slice(start,end)+'\nproxyHealthCheckFor',{require:n=>n==='./virtusOnlineHealth'?{check:async()=>({ok:false,state:'login',reason})}:n==='./proxyHealthFlags'?require(n):fallback,manifestStore:{update:async(_n,f)=>f({})},invalidateAccountFlagsCache(){},queueAutoLoginRemediate(){queued++},Date});
+  const fn=factory({__ctVirtusProxy:{}},'fixture');
   assert.equal((await fn({})).ok,false);assert.equal(queued,reason==='login_form'?1:0);
  }
 });

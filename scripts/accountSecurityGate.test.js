@@ -1,15 +1,35 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),gate=require('./accountSecurityGate');
 const vm=require('node:vm');
-function screen({heading='Robson, verifique suas informações de login para desbloquear sua Conta Meta',social=false,labelOnly=false,disabled=false,buttonPresent=true,bodyText=null}={}){
+function screen({heading='Robson, verifique suas informações de login para desbloquear sua Conta Meta',social=false,labelOnly=false,disabled=false,buttonPresent=true,buttonText='Começar',pathname='/checkpoint/828281030927956/',bodyText=null}={}){
  const node=text=>({innerText:text,getBoundingClientRect:()=>({width:400,height:100}),closest:()=>null,getAttribute:()=>null});
- const title=node(heading),button={...node(labelOnly?'':'Começar'),disabled,getAttribute:k=>k==='aria-label'&&labelOnly?'Começar':null};
+ const title=node(heading),button={...node(labelOnly?'':buttonText),disabled,getAttribute:k=>k==='aria-label'&&labelOnly?buttonText:null};
  const document={body:{innerText:bodyText||heading+' Sua conta foi bloqueada porque pode ter sido hackeada. Começar'},querySelectorAll:selector=>selector.includes('h1,h2')?[title]:selector==='[role="grid"],[role="feed"]'?(social?[node('feed')]:[]):selector==='[role="dialog"],[aria-modal="true"]'?[]:selector==='button,[role="button"],a[role="link"]'?(buttonPresent?[button]:[]):[]};
- const inspect=vm.runInNewContext('('+gate.inspect.toString()+')',{document,location:{hostname:'www.facebook.com',pathname:'/checkpoint/828281030927956/'},getComputedStyle:()=>({display:'block',visibility:'visible'})});
+ const inspect=vm.runInNewContext('('+gate.inspect.toString()+')',{document,location:{hostname:'www.facebook.com',pathname},getComputedStyle:()=>({display:'block',visibility:'visible'})});
  return inspect();
 }
 test('observed Meta login-information checkpoint recognizes its Start entry without declaring bad cookies',()=>{
  assert.equal(screen().state,'entry');assert.equal(screen({labelOnly:true}).state,'entry');assert.equal(screen({disabled:true}).state,'security');
+});
+
+const protectionHeading='Haroldo, proteja sua conta para continuar usando o Facebook';
+const protectionBody=protectionHeading+' Detectamos atividade suspeita na sua conta do Facebook. Conclua estas etapas para protegê-la. Passe em uma verificação de segurança. Confirme que esta conta é sua. Talvez possamos fazer isso automaticamente. Continuar';
+test('observed protect-account checkpoint recognizes Continue and does not misclassify cookies',()=>{
+ const options={heading:protectionHeading,bodyText:protectionBody,buttonText:'Continuar'};
+ assert.equal(screen(options).state,'entry');assert.equal(screen({...options,disabled:true}).state,'security');
+ assert.equal(screen({...options,pathname:'/messages/',heading:'Conversa',social:true}).state,'none');
+ assert.equal(screen({...options,pathname:'/messages/',heading:'Conversa'}).state,'none');
+});
+
+test('the actual Continue click guard advances protection only on its verified checkpoint and persists the next explicit code requirement',async()=>{
+ let clicked=false,saved,now=0;const node=text=>({innerText:text,getBoundingClientRect:()=>({width:400,height:100}),closest:()=>null,getAttribute:()=>null});
+ const button={...node('Continuar'),disabled:false,click:()=>{clicked=true}},title=node(protectionHeading);
+ const document={body:{innerText:protectionBody},querySelectorAll:selector=>selector.includes('h1,h2')?[title]:selector==='button,[role="button"],a[role="link"]'?[button]:[]};
+ const sandbox={document,location:{hostname:'www.facebook.com',pathname:'/checkpoint/828281030927956/'},getComputedStyle:()=>({display:'block',visibility:'visible'})};
+ const code={state:'code',email:true,reason:'account_code_email'};
+ const page={evaluate:async fn=>fn===gate.inspect&&clicked?code:vm.runInNewContext('('+fn.toString()+')()',sandbox)};
+ const result=await gate.check({page,nome:'fixture',clock:()=>now,sleep:async ms=>now+=ms,persist:async(n,state)=>{saved=state}});
+ assert.equal(clicked,true);assert.equal(result.ok,false);assert.deepEqual(saved,code);
 });
 test('the same wording inside a social feed is not an account restriction',()=>{
  assert.equal(screen({heading:'Conversa',social:true}).state,'none');

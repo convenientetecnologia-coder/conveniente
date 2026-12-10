@@ -9,3 +9,9 @@ A política `cadastro-first-fair-v4` mantém uma única solicitação ao CT por 
 O limite de cinco minutos habilita a proteção na seleção; não promete uma cadeira livre nesse prazo. Indisponibilidade física e operações ativas continuam sujeitos à capacidade real.
 
 Dois testes novos falharam contra a política anterior. Após a correção, 60 testes passaram, incluindo concorrência entre workers, prioridade humana/cadastro, abertura inicial, cancelamento, devolução e seleção sob chegada contínua de respostas. A prova de execução e os estados das contas foram coletados separadamente no ambiente operacional.
+
+## Cadastro sem conclusão
+
+A inspeção de navegador, sob cadeira saudável, mostrou que Armando Ortiz (`belem-1796591800366`) e Arnaldo Guedes (`blumenau-1796421177474`) estavam no checkpoint `/checkpoint/828281030927956/`, com o aviso de atividade suspeita “proteja sua conta para continuar usando o Facebook” e o botão Continuar. Esse aviso não era reconhecido como entrada do fluxo de segurança; o cadastro expirava como `cookie_session_unconfirmed` sem identificar a exigência seguinte.
+
+O detector passa a reconhecer esse aviso somente no checkpoint, com o texto de atividade suspeita e sem feed social. Avança pelo botão visível e habilitado e aguarda a próxima etapa. O aviso inicial não é marcado como ban, captcha, código ou senha rejeitada. Cinquenta testes de segurança e login passaram, incluindo o clique real do manipulador sobre um DOM de teste, botões desabilitados, texto dentro de conversa e persistência somente da exigência explícita seguinte.
