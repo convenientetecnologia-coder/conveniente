@@ -37,7 +37,7 @@ test('the same wording inside a social feed is not an account restriction',()=>{
 test('operator device policy persists the unified recovery flag and exact reason without claiming a code channel',async()=>{
  let man={loginFlow:{stage:'technical_wait'},accountFlags:{loginRequired:true,loginRemediateFailed:true,loginRemediateFailedReason:'timeout'}};
  const mod={exports:{}},source=require('node:fs').readFileSync(require.resolve('./accountSecurityGate'),'utf8');
- vm.runInNewContext(source,{module:mod,require:id=>{assert.equal(id,'./manifestStore');return {update:async(nome,fn)=>{man=fn(man)}}}});
+ vm.runInNewContext(source,{module:mod,require:id=>{if(id==='./interactionLease')return {assert(){}};assert.equal(id,'./manifestStore');return {update:async(nome,fn)=>{man=fn(man)}}}});
  const result=await mod.exports.check({nome:'fixture',page:{evaluate:async()=>({state:'device',reason:'device_unlock_required'})}});
  assert.equal(result.ok,false);assert.equal(man.accountFlags.whatsappConfirm,true);assert.equal(man.accountFlags.accountCodePhone,undefined);assert.equal(man.accountFlags.accountCodeWhatsapp,undefined);assert.equal(man.accountFlags.accountCodeEmail,undefined);assert.equal(man.accountSecurity.reason,'device_unlock_required');assert.equal(man.loginFlow,undefined);assert.equal(man.accountFlags.loginRemediateFailed,undefined);assert.equal(man.accountFlags.loginRequired,undefined);
 });
@@ -78,4 +78,23 @@ test('a security page whose controls never mount stays unconfirmed, never become
 test('ordinary page does not persist a restriction or click',async()=>{
  const result=await gate.check({nome:'test',page:{evaluate:async fn=>{assert.equal(fn,gate.inspect);return {state:'none'}}},persist:async()=>{throw Error('unexpected restriction')}});
  assert.equal(result.ok,true);assert.equal(gate.fromFlags({accountCodeWhatsapp:true}),'account_code');
+});
+
+test('navigation can destroy the click ACK and inspection context; wait calmly on the same chair and never click twice',async()=>{
+ let now=0,clicks=0,saved;const code={state:'code',phone:true,reason:'account_code_phone'};
+ const page={evaluate:async fn=>{if(fn!==gate.inspect){clicks++;throw Error('Execution context was destroyed, most likely because of a navigation.')}if(!clicks)return {state:'entry'};if(now<20000)throw Error('Cannot find context with specified id');return code}};
+ const result=await gate.check({page,clock:()=>now,sleep:async ms=>now+=ms,persist:async(n,state)=>saved=state});
+ assert.equal(clicks,1);assert.equal(now,20000);assert.equal(result.ok,false);assert.deepEqual(saved,code);
+});
+
+test('a navigation that never settles stays unconfirmed instead of becoming healthy or a fabricated restriction',async()=>{
+ let now=0;const page={evaluate:async()=>{throw Error('Execution context was destroyed')}};
+ const result=await gate.check({page,timeoutMs:5000,clock:()=>now,sleep:async ms=>now+=ms,persist:async()=>assert.fail('no observed restriction')});
+ assert.equal(now,5000);assert.equal(result.ok,false);assert.equal(result.reason,'security_step_unconfirmed');
+});
+
+test('losing the chair stops security polling before another page evaluation',async()=>{
+ let now=0,evaluations=0;const page={evaluate:async()=>{evaluations++;throw Error('Execution context was destroyed')}};
+ await assert.rejects(gate.check({page,clock:()=>now,sleep:async ms=>now+=ms,assertHealthy:()=>{if(now)throw Error('interaction_without_healthy_proxy_turn')}}),/interaction_without_healthy_proxy_turn/);
+ assert.equal(evaluations,1);
 });

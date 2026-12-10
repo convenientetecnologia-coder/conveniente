@@ -27,14 +27,19 @@ function inspect(){
  return entry?{state:'entry',reason:'account_security_entry'}:security?{state:'security',reason:'account_security_unresolved'}:{state:'none'};
 }
 const attempted=new WeakMap();
-async function check({page,nome,advance=true,clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),persist=save,timeoutMs=120000}){
- let current=await page.evaluate(inspect);
+async function check({page,nome,advance=true,clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),persist=save,timeoutMs=120000,assertHealthy=()=>require('./interactionLease').assert(page)}){
+ const navigating=error=>/Execution context was destroyed|Cannot find context with specified id|Navigating frame was detached|Attempted to use detached Frame/i.test(String(error?.message||error));
+ const read=async()=>{assertHealthy();try{const value=await page.evaluate(inspect);assertHealthy();return value}catch(error){if(!navigating(error))throw error;return {state:'loading',reason:'security_navigation_pending'}}};
+ let current=await read();
+ if(current.state==='loading'){
+  const until=clock()+timeoutMs;while(current.state==='loading'&&clock()<until){await sleep(500);current=await read();}
+ }
  // The checkpoint title and its controls mount separately. A recognized
  // security page without its Start button is an unfinished step, not a verdict.
  if(current.state==='security'&&advance){
   const until=clock()+timeoutMs;let readySince=null;
   while(clock()<until){
-   await sleep(500);current=await page.evaluate(inspect);
+   await sleep(500);current=await read();
    if(['entry','code','selfie','device','password'].includes(current.state))break;
    if(current.state==='none'){if(readySince===null)readySince=clock();if(clock()-readySince>=2000)break}else readySince=null;
   }
@@ -43,6 +48,7 @@ async function check({page,nome,advance=true,clock=Date.now,sleep=ms=>new Promis
   const last=attempted.get(page);
   if(last===undefined||clock()-last>=45000){
    attempted.set(page,clock());
+   assertHealthy();
    const clicked=await page.evaluate(()=>{
     const norm=t=>String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
     const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'};
@@ -53,8 +59,10 @@ async function check({page,nome,advance=true,clock=Date.now,sleep=ms=>new Promis
     if(!prompt.test(text)&&!protect)return false;
     if(scope===document&&[...document.querySelectorAll('[role="grid"],[role="feed"]')].some(visible))return false;
     for(const e of scope.querySelectorAll('button,[role="button"],a[role="link"]')){const r=e.getBoundingClientRect(),s=getComputedStyle(e);if(r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&['comecar','iniciar etapas de seguranca','get started','start security steps','continuar','continue'].includes(norm(e.getAttribute('aria-label')||e.innerText))){e.click();return true}}return false;
-   });
-   if(clicked){const until=clock()+timeoutMs;let readySince=null;while(clock()<until){await sleep(500);current=await page.evaluate(inspect);if(['code','selfie','device','password'].includes(current.state))break;if(current.state==='none'){if(readySince===null)readySince=clock();if(clock()-readySince>=2000)break}else readySince=null;}}
+   }).catch(error=>{if(!navigating(error))throw error;return 'navigation_pending'});
+   // A click can navigate before its evaluation ACK. Observe the new screen;
+   // do not replay the click or treat that context loss as rejected cookies.
+   if(clicked){const until=clock()+timeoutMs;let readySince=null;while(clock()<until){await sleep(500);current=await read();if(['code','selfie','device','password'].includes(current.state))break;if(current.state==='none'){if(readySince===null)readySince=clock();if(clock()-readySince>=2000)break}else readySince=null;}}
   }
  }
  if(['selfie','code','device','password'].includes(current.state)){await persist(nome,current);return {ok:false,...current};}
