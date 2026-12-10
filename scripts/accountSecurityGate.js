@@ -60,7 +60,11 @@ async function save(nome,state){
  await require('./manifestStore').update(nome,man=>{man=man||{};const f=man.accountFlags=man.accountFlags||{};
   if(state.state==='code'){f.accountCodeEmail=state.email===true;f.accountCodePhone=state.phone===true;f.accountCodeWhatsapp=state.whatsapp===true;f.accountCodeAt=Date.now();f.accountCodeReason=state.reason;f.identityRequired=false;f.identitySubmitted=false;}
   else if(state.state==='selfie'){f.identityRequired=true;f.identityRequiredAt=Date.now();f.identityRequiredSource='account_security_gate';}
-  if(state.state==='code'){delete man.loginFlow;delete f.loginRequired;delete f.loginRemediateFailed;delete f.loginRemediateFailedReason;}
+  // Operator policy: an explicit device-unlock mismatch joins the existing
+  // Confirmar Zap/Tel/Email recovery bucket. Preserve the exact screen reason;
+  // do not invent an observed phone, WhatsApp or email code channel.
+  else if(state.state==='device'){f.whatsappConfirm=true;f.whatsappConfirmAt=Date.now();f.whatsappConfirmReason=state.reason;f.accountCodeReason=state.reason;}
+  if(state.state==='code'||state.state==='device'){delete man.loginFlow;delete f.loginRequired;delete f.loginRemediateFailed;delete f.loginRemediateFailedReason;}
   man.accountSecurity={state:state.state,reason:state.reason,at:Date.now()};return man;
  });
 }

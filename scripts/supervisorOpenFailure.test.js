@@ -19,7 +19,7 @@ test('repeated opening refusals defer without exhausting cadastro or claiming re
   for(let i=0;i<8;i++)await state.settle([{profileName:'a',ok:false,error}],{update:async f=>f(d),now:()=>1000});
   assert.equal(d.perfis.a.provisioningPending,true);assert.equal(d.perfis.a.provisioningAttempts,4);
   assert.equal(d.perfis.a.provisioningResult,undefined);assert.equal(d.perfis.a.provisioningDeferrals,8);
-  assert.equal(d.perfis.a.provisioningNextAt,301000);
+  assert.equal(d.perfis.a.provisioningNextAt,response?.reason==='maintenance_provision'?31000:301000);
  }
  for(const e of ['configure_blocked_url_checkpoint','password_rejected','credentials_rejected'])assert.equal(retry.isTransient(e),false);
 });

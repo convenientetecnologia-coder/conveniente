@@ -7,10 +7,10 @@ require('node:test')('missing form is a technical retry, never a credentials ver
  assert.equal(state.restriction('still_login_required:login_form'),'login_required');
 });
 const test=require('node:test'),assert=require('node:assert/strict'),{unready,settle}=require('./accountProvisioningState');
-test('confirmed device mismatch ends retry without retaining an earlier technical-wait reason',async()=>{
+test('confirmed device mismatch joins the operator code-recovery bucket without retaining an earlier technical-wait reason',async()=>{
  const d={perfis:{a:{provisioningPending:true,provisioningWaitReason:'cookie_session_unconfirmed',provisioningLastError:'timeout',provisioningNextAt:9000}}};
  await settle([{profileName:'a',ok:false,error:'account_security:device_unlock_required'}],{update:async f=>f(d),now:()=>100});
- const p=d.perfis.a;assert.equal(p.provisioningPending,false);assert.equal(p.provisioningResult.reason,'device_confirmation');assert.equal(p.provisioningWaitReason,undefined);assert.equal(p.provisioningLastError,undefined);assert.equal(p.provisioningNextAt,0);assert.equal(p.active,false);
+ const p=d.perfis.a;assert.equal(p.provisioningPending,false);assert.equal(p.provisioningResult.reason,'account_code');assert.equal(p.provisioningResult.error,'account_security:device_unlock_required');assert.equal(p.provisioningWaitReason,undefined);assert.equal(p.provisioningLastError,undefined);assert.equal(p.provisioningNextAt,0);assert.equal(p.active,false);
 });
 
 test('carrier handshake and missing CT bootstrap never spend a credential or cadastro failure attempt',async()=>{
@@ -20,6 +20,13 @@ test('carrier handshake and missing CT bootstrap never spend a credential or cad
   assert.equal(d.perfis.a.provisioningAttempts,4);assert.equal(d.perfis.a.provisioningPending,true);
   assert.equal(d.perfis.a.provisioningResult,undefined);assert.equal(d.perfis.a.provisioningWaitReason,error);
   assert.ok(d.perfis.a.provisioningNextAt>2101000);assert.ok(d.perfis.a.provisioningNextAt<=2401000);
+ }
+});
+test('old security or network deferrals cannot penalize a fresh wait for an opening slot',async()=>{
+ for(const error of ['supervisor_denied:slots','supervisor_denied:cooldown','supervisor_denied:ram_low','governor_busy','provision_lock_busy owner=current']){
+  const d={perfis:{a:{provisioningPending:true,provisioningDeferrals:1000,provisioningAttempts:2}}};
+  await settle([{profileName:'a',ok:false,error}],{update:async f=>f(d),now:()=>1000});
+  assert.equal(d.perfis.a.provisioningNextAt,31000);assert.equal(d.perfis.a.provisioningAttempts,2);assert.equal(d.perfis.a.provisioningResult,undefined);
  }
 });
 

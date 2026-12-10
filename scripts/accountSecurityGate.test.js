@@ -14,6 +14,13 @@ test('observed Meta login-information checkpoint recognizes its Start entry with
 test('the same wording inside a social feed is not an account restriction',()=>{
  assert.equal(screen({heading:'Conversa',social:true}).state,'none');
 });
+test('operator device policy persists the unified recovery flag and exact reason without claiming a code channel',async()=>{
+ let man={loginFlow:{stage:'technical_wait'},accountFlags:{loginRequired:true,loginRemediateFailed:true,loginRemediateFailedReason:'timeout'}};
+ const mod={exports:{}},source=require('node:fs').readFileSync(require.resolve('./accountSecurityGate'),'utf8');
+ vm.runInNewContext(source,{module:mod,require:id=>{assert.equal(id,'./manifestStore');return {update:async(nome,fn)=>{man=fn(man)}}}});
+ const result=await mod.exports.check({nome:'fixture',page:{evaluate:async()=>({state:'device',reason:'device_unlock_required'})}});
+ assert.equal(result.ok,false);assert.equal(man.accountFlags.whatsappConfirm,true);assert.equal(man.accountFlags.accountCodePhone,undefined);assert.equal(man.accountFlags.accountCodeWhatsapp,undefined);assert.equal(man.accountFlags.accountCodeEmail,undefined);assert.equal(man.accountSecurity.reason,'device_unlock_required');assert.equal(man.loginFlow,undefined);assert.equal(man.accountFlags.loginRemediateFailed,undefined);assert.equal(man.accountFlags.loginRequired,undefined);
+});
 test('observed device mismatch is a distinct account restriction only when no security start is offered',()=>{
  const heading='Alfredo, entre com outro dispositivo para desbloquear sua conta da Meta',bodyText=heading+' O dispositivo que está usando não corresponde à conta que você quer desbloquear. Por isso, não é seguro continuar.';
  assert.equal(screen({heading,bodyText,buttonPresent:false}).state,'device');assert.equal(screen({heading,bodyText}).state,'entry');

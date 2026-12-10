@@ -13,7 +13,7 @@ function restriction(error){
  const e=String(error||'').toLowerCase();
  if(/^(?:login_form_not_found|login_result_missing|login_submit_failed|session_not_saved)$/.test(e))return null;
  if(/account_code_/.test(e))return 'account_code';
- if(e==='account_security:device_unlock_required')return 'device_confirmation';
+ if(e==='account_security:device_unlock_required')return 'account_code';
  if(/account_security:identity/.test(e))return 'identity_required';
  if(/two_factor|two.factor|2fa/.test(e))return 'two_factor';
  if(/^(?:identity_required|identity_submitted|id_virtus)(?:$|:)|^configure_blocked_identity|^still_login_required:identity/.test(e))return 'identity_required';
@@ -31,6 +31,7 @@ function deferred(error){
  return /^(?:host_boot_not_ready|configure_requires_provision_lock|supervisor_denied:(?:slots|cooldown|ram_low)|supervisor_unreachable|governor_busy|ram_low)$/.test(e)||/provision_lock_busy|already_opening/.test(e)||require('./stockProvisionRetry').isTransient(e);
 }
 function retryDelayMs(attempts){return Math.min(300000,30000*2**Math.min(4,Math.max(0,attempts-1)))}
+function deferredDelayMs(error,deferrals){return /^(?:supervisor_denied:(?:slots|cooldown|ram_low|maintenance_provision)|governor_busy|host_boot_not_ready|configure_requires_provision_lock)$/.test(String(error||''))||/provision_lock_busy|already_opening/.test(String(error||''))?30000:retryDelayMs(deferrals)}
 function mayWriteCadastroMark(isWriting,pending){return isWriting===true||pending!==true}
 function cadastroIsWriting(){return cadastroMarks.getStore()===true}
 function runAsCadastro(fn){return cadastroMarks.run(true,fn)}
@@ -63,7 +64,7 @@ async function settle(results,{update,audit=()=>{},now=Date.now}={}){
   }
   if(deferred(error)){
    const deferrals=Math.min(1000000,(Number(p.provisioningDeferrals)||0)+1);
-   d.perfis[r.profileName]={...p,provisioningPending:true,provisioningDeferrals:deferrals,provisioningWaitReason:error,provisioningNextAt:ts+retryDelayMs(deferrals),active:false,virtus:'off'};
+   d.perfis[r.profileName]={...p,provisioningPending:true,provisioningDeferrals:deferrals,provisioningWaitReason:error,provisioningNextAt:ts+deferredDelayMs(error,deferrals),active:false,virtus:'off'};
    events.push({event:'account_provisioning_deferred',nome:r.profileName,error,ts});
    continue;
   }
