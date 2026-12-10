@@ -24,6 +24,33 @@ test('não permite rede HTTP remota nem operação sem identificação',()=>{
  assert.throws(()=>new OperationClient({baseUrl:'https://example.com/api/carrier-v2'}),/server_id_required/);
 });
 function client(){const c=new OperationClient({baseUrl:'http://127.0.0.1/api/carrier-v2',token:'test',allowLoopbackTest:true});c.wait=async()=>{};return c;}
+
+test('worker restart during readiness cannot leave the Index canceled acquisition blocking cadastro',async()=>{
+ const {Coordinator}=require('./indexCoordinator');const c=client(),paths=[],calls=[];let lateReady,entered;
+ const readinessEntered=new Promise(r=>entered=r),readiness=new Promise(r=>lateReady=r),lease={state:'granted',leaseId:uuid(),leaseGeneration:1,carrierGeneration:uuid()};
+ c.request=async path=>{paths.push(path);return path.endsWith('/cancel')?{state:'canceled'}:lease};
+ const b=new Coordinator({acquire:async options=>{calls.push(options.nome);if(options.nome==='old-worker'){
+  await c.acquire({operationId:uuid(),accountId:options.nome,type:'virtus',eligiblePhoneIds:['p001'],signal:options.signal,isReady:options.isReady});throw Error('canceled worker must not get a handle');
+ }return {snapshot:()=>({healthy:true,phase:'active'})};}});
+ const old={id:uuid(),nome:'old-worker',purpose:'virtus',intent:'warm'};
+ b.enqueue(old,'old',{ready:()=>{entered();return readiness}});await readinessEntered;
+ await b.command(old.id,'old','cancel');b.enqueue({id:uuid(),nome:'cadastro',purpose:'provision',intent:'observe'},'new');
+ let timer,stop=false;try{await Promise.race([new Promise(resolve=>{const poll=()=>{if(stop)return;b.snapshot().active===1?resolve():setImmediate(poll)};poll()}),new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('canceled readiness pinned the Index')),250))]);}finally{stop=true;clearTimeout(timer);lateReady(true)}
+ assert.deepEqual(calls,['old-worker','cadastro']);assert.equal(b.snapshot().pendingCt,0);assert.ok(paths.some(p=>p.endsWith('/cancel')));assert.equal(c.operations.size,0);
+ lateReady(true);await new Promise(setImmediate);assert.equal(paths.some(p=>p.endsWith('/ready')),false);
+});
+
+test('Index cancellation interrupts ready activation and closes the offered identity without a browser effect',async()=>{
+ let entered;const readyStarted=new Promise(r=>entered=r),abort=new AbortController(),paths=[];
+ const lease={state:'granted',leaseId:uuid(),leaseGeneration:1,carrierGeneration:uuid()};
+ const c=new OperationClient({baseUrl:'https://example.com/api/carrier-v2',serverId:uuid(),fetchImpl:async url=>{
+  paths.push(url.pathname);if(url.pathname.endsWith('/ready')){entered();return new Promise(()=>{})}
+  return {ok:true,json:async()=>({ok:true,...(url.pathname.endsWith('/cancel')?{state:'canceled'}:lease)})};
+ }});
+ const task=c.acquire({operationId:uuid(),accountId:'restart',type:'virtus',eligiblePhoneIds:['p001'],signal:abort.signal});
+ await readyStarted;abort.abort(Error('worker_stopped'));await assert.rejects(task,/worker_stopped/);
+ assert.ok(paths.some(p=>p.endsWith('/cancel')));assert.equal(c.operations.size,0);assert.equal(paths.some(p=>p.endsWith('/possible-side-effect')),false);
+});
 test('fila não executa readiness, heartbeat ou efeito de negócio enquanto aguarda',async()=>{
  const c=client(),lease={leaseId:'lease',leaseGeneration:1,carrierGeneration:uuid()},requests=[];let polls=0,ready=0,waits=0;
  c.request=async(path,body)=>{requests.push({path,body});if(path.endsWith('/ready'))return {state:'active',binding:{synthetic:true},...lease};if(body?.accountId)return {state:'queued'};return ++polls<3?{state:'queued',nextPollAfterMs:2000}:{state:'granted',...lease}};

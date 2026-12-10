@@ -51,10 +51,12 @@ class OperationClient {
         if(status.state==='active')break;
         onWait(status);await this.wait(Math.max(1000,Math.min(30000,status.nextPollAfterMs||3000)),signal);
       }
-      if(!await isReady()){await this.request('/'+operationId+'/cancel',{...this.lease(status),businessResult:'not_started'});throw Error('operation_context_lost')}
+      const contextReady=await bounded(signal,this.protocolTimeoutMs,()=>isReady());
+      signal?.throwIfAborted();
+      if(!contextReady){await this.request('/'+operationId+'/cancel',{...this.lease(status),businessResult:'not_started'},signal);throw Error('operation_context_lost')}
       let ready;
       for(let n=0;n<3;n++){
-        try{ready=await this.controlRequest('/'+operationId+'/ready',this.lease(status));break}catch(e){if(!e.retryable||n===2)throw e;await this.wait(Math.max(1000,e.nextPollAfterMs||1000),signal)}
+        try{ready=await this.controlRequest('/'+operationId+'/ready',this.lease(status),signal);break}catch(e){if(!e.retryable||n===2)throw e;await this.wait(Math.max(1000,e.nextPollAfterMs||1000),signal)}
       }
       if(ready.state!=='active'||!ready.binding)throw Error('cp2_activation_unconfirmed');
       const op={operationId,status:ready,binding:ready.binding,result:'not_started',route:null,heartbeatError:null};this.operations.set(operationId,op);return op;
@@ -78,13 +80,13 @@ class OperationClient {
     const tail=task.catch(()=>{});op.controlTail=tail;
     tail.finally(()=>{if(op.controlTail===tail)delete op.controlTail});return task;
   }
-  async controlRequest(path,body){
+  async controlRequest(path,body,signal){
     const deadline=Date.now()+90000;
     for(let attempt=0;;attempt++){
-      try{return await this.request(path,body)}catch(error){
+      try{return await this.request(path,body,signal)}catch(error){
         // Busy means this control was not executed. Never replay a browser action.
         if(error.message!=='operation_control_in_flight'||Date.now()>=deadline)throw error;
-        await this.wait(Math.min(2000,500*(attempt+1)));
+        await this.wait(Math.min(2000,500*(attempt+1)),signal);
       }
     }
   }
