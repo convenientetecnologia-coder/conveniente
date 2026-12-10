@@ -301,7 +301,7 @@ function podeAbrirNovoSlot(perfil, opts = {}) {
         kind === 'close_all' ||
         (owner && /^close_all:/i.test(owner)) ||
         // Compat: admin_configure também isola abertura para evitar corrida durante injeção
-        (owner && /^admin_configure:/i.test(owner));
+        (owner && /^admin_configure:/i.test(owner) && require('./provisionAutomationPolicy').blocksPrimary(lk,{nome:perfil,operator}));
 
       if (shouldBlockOpen && !provisionLock.ownerMatchesOperator(lk.lock, operator)) {
         pushEvent({ type: "denied", reason: "maintenance_provision", perfil, owner, operator, untilMs: lk.lock && lk.lock.untilMs, kind: kind || null });

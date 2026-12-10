@@ -2311,8 +2311,7 @@ async function execStockProvision(cmd) {
   const sleepMs = (ms) => new Promise(r => setTimeout(r, Math.max(0, Number(ms) || 0)));
   const stockAuthMode = 'cookies_first';
 
-  // Hardening: lock global com TTL para isolamento total durante provisão.
-  // Evita concorrência (already_opening / slot storms) e permite hard-recovery com segurança.
+  // Serialize cadastro jobs with a TTL; unrelated accounts keep working.
   // P1 policy (humano): permitir esperar busy por mais tempo, com deadline hard (evita “reserved preso”).
   // Default anterior (8min) era curto para ambientes com muitos perfis ativos.
   const budgetMs = Math.max(30_000, Number(process.env.STOCK_PROVISION_BUDGET_MS || (20 * 60 * 1000)) || (20 * 60 * 1000));
@@ -2381,13 +2380,10 @@ async function execStockProvision(cmd) {
     } catch {}
   }
 
-  // Política ultra enterprise:
-  // - durante provisão, o 1GB/node é "emprestável" (Robe/Virtus ficam controlados)
-  // - então o headroom mínimo vira: 2GB (host) + pico de cookies (~1.5GB)
+  // Check available memory for this cadastro without reclaiming other browsers.
   const snapPolicy = ramPolicy.snapshotPolicy();
   const minFreeEnv = Math.max(0, Number(process.env.STOCK_PROVISION_MIN_FREE_MB || 0) || 0);
   const minFreeMB = minFreeEnv > 0 ? minFreeEnv : snapPolicy.reserveProvisionMB;
-  const maxHardDeactivations = Math.max(0, Number(process.env.STOCK_PROVISION_MAX_HARD_DEACTIVATIONS || 4) || 4);
   try {
     provisionAudit.append({
       event: 'stock_provision_begin',
@@ -2396,7 +2392,6 @@ async function execStockProvision(cmd) {
       actionsCount: actions.length,
       stockAuthMode,
       minFreeMB,
-      maxHardDeactivations,
       lockOwner,
       lockUntilMs: (lk && lk.lock && lk.lock.untilMs) ? lk.lock.untilMs : null
     });
@@ -2468,126 +2463,6 @@ async function execStockProvision(cmd) {
     const s = await getSysSnapshot();
     return Number(s && s.mem && s.mem.freeMB || 0) || 0;
   }
-  async function getStatusSnapshot() {
-    try { return await httpJson('/api/status'); } catch { return null; }
-  }
-
-  function computeQuiesceSnapshot(st) {
-    const perfis = Array.isArray(st && st.perfis) ? st.perfis : [];
-    const active = perfis.filter(p => p && p.nome && p.active === true);
-    const busy = active.filter(p => (p.sendLockActive === true) || (p.robeEmExecucao === true));
-    const pauseableVirtus = active.filter(p =>
-      p.virtusOnline === true &&
-      p.humanControl !== true &&
-      p.configurando !== true &&
-      p.sendLockActive !== true &&
-      p.robeEmExecucao !== true
-    );
-    const virtusOnline = active.filter(p => p.virtusOnline === true);
-    return {
-      activeCount: active.length,
-      busyCount: busy.length,
-      busyNames: busy.map(p => String(p.nome)).slice(0, 40),
-      // P1: evidência para “busy_timeout” (sem achismo)
-      busyDetails: busy.map(p => ({
-        nome: String(p && p.nome || ''),
-        trabalhando: p && p.trabalhando === true,
-        configurando: p && p.configurando === true,
-        humanControl: p && p.humanControl === true,
-        sendLockActive: p && p.sendLockActive === true,
-        robeEmExecucao: p && p.robeEmExecucao === true,
-        virtusOnline: p && p.virtusOnline === true
-      })).slice(0, 40),
-      pauseableVirtusCount: pauseableVirtus.length,
-      pauseableVirtusNames: pauseableVirtus.map(p => String(p.nome)).slice(0, 40),
-      // P1: evidência do que ainda está “pausável” (para debug de pause_timeout)
-      pauseableVirtusDetails: pauseableVirtus.map(p => ({
-        nome: String(p && p.nome || ''),
-        trabalhando: p && p.trabalhando === true,
-        configurando: p && p.configurando === true,
-        humanControl: p && p.humanControl === true,
-        sendLockActive: p && p.sendLockActive === true,
-        robeEmExecucao: p && p.robeEmExecucao === true,
-        virtusOnline: p && p.virtusOnline === true
-      })).slice(0, 40),
-      virtusOnlineCount: virtusOnline.length
-    };
-  }
-
-  async function waitForQuiesce({ out, phaseBudgetMs, waitBusyMs, waitPauseMs }) {
-    const startedAt = Date.now();
-    const maxTotal = Math.max(0, Number(phaseBudgetMs) || 0);
-    const maxBusy = Math.max(0, Number(waitBusyMs) || 0);
-    const maxPause = Math.max(0, Number(waitPauseMs) || 0);
-
-    const push = (obj) => { try { out.steps.push({ ...obj, at: Date.now() }); } catch {} };
-    const audit = (obj) => { try { provisionAudit.append({ ts: Date.now(), cmdId: (cmd && cmd.id) ? String(cmd.id) : null, batchId, ...obj }); } catch {} };
-
-    push({ step: 'quiesce_begin', waitBusyMs: maxBusy, waitPauseMs: maxPause });
-    audit({ event: 'stock_provision_quiesce_begin', waitBusyMs: maxBusy, waitPauseMs: maxPause });
-
-    // (A) Espera busy finalizar (respostas/postagens em andamento)
-    if (maxBusy > 0) {
-      const t0 = Date.now();
-      let last = null;
-      while ((Date.now() - t0) < maxBusy && (Date.now() - startedAt) < maxTotal) {
-        const st = await getStatusSnapshot();
-        const snap = computeQuiesceSnapshot(st);
-        last = snap;
-        if (snap.busyCount <= 0) break;
-        await sleep(1200);
-      }
-      const st2 = await getStatusSnapshot();
-      const snap2 = computeQuiesceSnapshot(st2);
-      push({ step: 'quiesce_busy_done', ok: snap2.busyCount <= 0, busyCount: snap2.busyCount, busyNames: snap2.busyNames, busyDetails: snap2.busyDetails });
-      audit({ event: 'stock_provision_quiesce_busy_done', ok: snap2.busyCount <= 0, busyCount: snap2.busyCount, busyNames: snap2.busyNames, busyDetails: snap2.busyDetails });
-      if (snap2.busyCount > 0) {
-        // Regra enterprise: NÃO prosseguir se não conseguiu garantir quiescência.
-        throw new Error(`busy_timeout count=${snap2.busyCount} sample=${snap2.busyNames.slice(0, 8).join(',')}`);
-      }
-    }
-
-    // (B) Espera Virtus pausado (exceto humano/config/ocupado)
-    if (maxPause > 0) {
-      const t1 = Date.now();
-      while ((Date.now() - t1) < maxPause && (Date.now() - startedAt) < maxTotal) {
-        const st = await getStatusSnapshot();
-        const snap = computeQuiesceSnapshot(st);
-        if (snap.pauseableVirtusCount <= 0) break;
-        await sleep(900);
-      }
-      const st3 = await getStatusSnapshot();
-      const snap3 = computeQuiesceSnapshot(st3);
-      push({ step: 'quiesce_pause_done', ok: snap3.pauseableVirtusCount <= 0, pauseableVirtusCount: snap3.pauseableVirtusCount, pauseableVirtusNames: snap3.pauseableVirtusNames, pauseableVirtusDetails: snap3.pauseableVirtusDetails, virtusOnlineCount: snap3.virtusOnlineCount });
-      audit({ event: 'stock_provision_quiesce_pause_done', ok: snap3.pauseableVirtusCount <= 0, pauseableVirtusCount: snap3.pauseableVirtusCount, pauseableVirtusNames: snap3.pauseableVirtusNames, pauseableVirtusDetails: snap3.pauseableVirtusDetails, virtusOnlineCount: snap3.virtusOnlineCount });
-      if (snap3.pauseableVirtusCount > 0) {
-        // P0 policy (2026-01-30): cadastro NÃO pode falhar por não conseguir "pausar Virtus".
-        // Virtus pode continuar rodando; se faltar RAM, o fluxo já tem hardRecoverRam()/ensureFreeMBWithin().
-        // Mantemos a telemetria para auditoria, mas seguimos (best-effort).
-        try {
-          push({
-            step: 'quiesce_pause_best_effort',
-            ok: true,
-            note: 'pause_timeout_ignored_best_effort',
-            pauseableVirtusCount: snap3.pauseableVirtusCount,
-            sample: snap3.pauseableVirtusNames.slice(0, 8)
-          });
-        } catch {}
-        audit({
-          event: 'stock_provision_quiesce_pause_best_effort',
-          ok: true,
-          note: 'pause_timeout_ignored_best_effort',
-          pauseableVirtusCount: snap3.pauseableVirtusCount,
-          pauseableVirtusNames: snap3.pauseableVirtusNames,
-          virtusOnlineCount: snap3.virtusOnlineCount
-        });
-      }
-    }
-
-    push({ step: 'quiesce_done', elapsedMs: Date.now() - startedAt });
-    audit({ event: 'stock_provision_quiesce_done', elapsedMs: Date.now() - startedAt });
-    return { ok: true, elapsedMs: Date.now() - startedAt };
-  }
   async function ensureFreeMBWithin(minMB, maxWaitMs) {
     const t0 = Date.now();
     let last = 0;
@@ -2599,25 +2474,6 @@ async function execStockProvision(cmd) {
     try { last = await getFreeMB(); } catch {}
     return { ok: false, freeMB: last, waitedMs: Date.now() - t0 };
   }
-  async function hardRecoverRam({ out, minMB }) {
-    // Não fecha navegador de quem está trabalhando para abrir vaga de RAM.
-    // Sem RAM livre o cadastro espera um pouco e, se continuar curto, recusa.
-    const free0 = await getFreeMB().catch(() => 0);
-    const hard = { ok: true, attempts: 0, deactivated: 0, names: [], skipped: 'no_close_working', freeMB: free0, minFreeMB: minMB };
-    out.steps.push({ step: 'hard_ram_recover_skipped', at: Date.now(), freeMB: free0, minFreeMB: minMB });
-    try {
-      provisionAudit.append({
-        event: 'hard_ram_recover_skipped',
-        cmdId: (cmd && cmd.id) ? String(cmd.id) : null,
-        batchId,
-        freeMB: free0,
-        minFreeMB: minMB,
-        reason: 'fleet_stays_working'
-      });
-    } catch {}
-    return hard;
-  }
-
   // Serializa por ação (segurança) e retorna detalhes por etapa
   const results = [];
   try {
@@ -2645,7 +2501,7 @@ async function execStockProvision(cmd) {
         steps: [],
         profileName: null,
         robeMode,
-        maintenanceMode: true,
+        maintenanceMode: false,
         lockOwner,
         lockUntilMs: lk && lk.lock && lk.lock.untilMs || null,
         budgetMs,
@@ -2691,32 +2547,9 @@ async function execStockProvision(cmd) {
         // 0) baseline telemetria
         out.steps.push({ step: 'lock_acquired', at: Date.now(), lockOwner, lockUntilMs: out.lockUntilMs });
 
-        // 0.5) Stock provision NÃO deve pausar Robe/Virtus do servidor (requisito do lead).
-        // O único guardrail necessário aqui é headroom (RAM) + supervisor slots.
-        // Se o operador quiser reativar o quiesce legado, pode ligar via env.
-        {
-          const quiesceEnabled = String(process.env.STOCK_PROVISION_QUIESCE_ENABLED || '0').trim() === '1';
-          if (quiesceEnabled) {
-            // Legacy: quiescência determinística (busy + pause).
-            const waitBusyMs = Math.max(0, Number(process.env.STOCK_PROVISION_WAIT_BUSY_MS || (10 * 60 * 1000)) || (10 * 60 * 1000));
-            const waitPauseMs = Math.max(0, Number(process.env.STOCK_PROVISION_WAIT_PAUSE_MS || (2 * 60 * 1000)) || (2 * 60 * 1000));
-            const phaseBudgetMs = Math.min(budgetLeftMs(), Math.max(20_000, waitBusyMs + waitPauseMs + 10_000));
-            await waitForQuiesce({ out, phaseBudgetMs, waitBusyMs, waitPauseMs });
-          } else {
-            try {
-              const st = await getStatusSnapshot();
-              const snap = computeQuiesceSnapshot(st);
-              provisionAudit.append({
-                event: 'stock_provision_quiesce_skipped',
-                cmdId: (cmd && cmd.id) ? String(cmd.id) : null,
-                batchId,
-                quiesceEnabled: false,
-                snap
-              });
-            } catch {}
-            out.steps.push({ step: 'quiesce_skipped', at: Date.now() });
-          }
-        }
+        // Cadastro is per-account. Legacy pause switches cannot suspend the fleet.
+        try { provisionAudit.append({event:'stock_provision_fleet_preserved',cmdId:cmd?.id||null,batchId}); } catch {}
+        out.steps.push({step:'fleet_preserved',at:Date.now()});
 
         // 1) criar perfil
         const created = await runStep('create_profile', async () => {
@@ -2812,8 +2645,6 @@ async function execStockProvision(cmd) {
         const free0 = await getFreeMB().catch(()=>0);
         out.steps.push({ step: 'pre_activate_headroom', at: Date.now(), freeMB: free0, minFreeMB });
         if (free0 < minFreeMB) {
-          const hard = await hardRecoverRam({ out, minMB: minFreeMB });
-          out.steps.push({ step: 'hard_ram_recover_done', at: Date.now(), ...hard });
           const remain = Math.min(budgetLeftMs(), 90_000);
           const ensured = await ensureFreeMBWithin(minFreeMB, remain);
           out.steps.push({ step: 'ensure_free_mb', at: Date.now(), ...ensured, minFreeMB });
@@ -2858,55 +2689,7 @@ async function execStockProvision(cmd) {
             return r5;
           });
         }
-        // Ciclo legado pós-cadastro (fallback):
-        // por padrão NÃO fecha/reabre mais; manter browser aberto reduz captcha/deslog.
-        // Se precisar voltar ao comportamento antigo, ativar STOCK_PROVISION_RECYCLE_AFTER_CONFIGURE=1.
-        const recycleAfterConfigure = (String(process.env.STOCK_PROVISION_RECYCLE_AFTER_CONFIGURE || '0').trim() === '1');
-        if (recycleAfterConfigure) {
-          await runStep('recycle_after_configure_deactivate', async () => {
-            const longTimeoutMs = Math.max(45_000, Math.min(4 * 60 * 1000, budgetLeftMs() + 20_000));
-            const r6 = await httpJson(`/api/perfis/${encodeURIComponent(nome)}/deactivate`, {
-              method: 'POST',
-              headers: { 'x-operator': lockOwner },
-              timeoutMs: longTimeoutMs,
-              retries: 0,
-              body: { reason: 'stock_provision_post_configure_recycle', policy: 'preserveDesired' }
-            });
-            if (!r6 || r6.ok === false) throw new Error((r6 && r6.error) ? String(r6.error) : 'recycle_deactivate_failed');
-            return r6;
-          });
-          await runStep('recycle_after_configure_activate', async () => {
-            const deadlineAt = Date.now() + Math.max(20_000, Math.min(90_000, budgetLeftMs() + 10_000));
-            let attempts = 0;
-            let lastErr = '';
-            while (Date.now() < deadlineAt) {
-              attempts++;
-              const longTimeoutMs = Math.max(20_000, Math.min(45_000, budgetLeftMs() + 10_000));
-              const r7 = await httpJson(`/api/perfis/${encodeURIComponent(nome)}/activate`, {
-                method: 'POST',
-                headers: { 'x-operator': lockOwner },
-                timeoutMs: longTimeoutMs,
-                retries: 0,
-                body: {}
-              });
-              if (r7 && r7.ok !== false) return { ...r7, attempts };
-              lastErr = (r7 && r7.error) ? String(r7.error) : 'recycle_activate_failed';
-              if (!/kill_guard_until/i.test(lastErr)) throw new Error(lastErr);
-              await sleep(2000);
-            }
-            throw new Error(lastErr || 'recycle_activate_failed_timeout');
-          });
-        } else {
-          out.steps.push({ step: 'recycle_after_configure_skipped', at: Date.now() });
-          try {
-            provisionAudit.append({
-              event: 'stock_provision_recycle_skipped',
-              cmdId: (cmd && cmd.id) ? String(cmd.id) : null,
-              batchId,
-              profileName: nome
-            });
-          } catch {}
-        }
+        // Start this account without an extra deactivate/reactivate cycle.
         await runStep('start_work', async () => {
           // The API owns a shared 25-minute admission/start budget for stock
           // provision. Keep its HTTP caller alive until that result arrives.

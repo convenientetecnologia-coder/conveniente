@@ -11,7 +11,7 @@ test('login/configure remain exclusive to their target, not to the fleet',()=>{
   assert.equal(blocksPrimary(locked(kind,'target'),{nome:'other'}),false);
   assert.equal(blocksPrimary(locked(kind,'target')),false);
   assert.equal(blocksPrimary(locked(kind,'target'),{nome:'target',operator:'fixture'}),false);
-  assert.equal(blocksPrimary(locked(kind)),true);
+  assert.equal(blocksPrimary(locked(kind)),false);
  }
 });
 test('explicit open-all/close-all and unknown maintenance locks remain host scoped',()=>{
@@ -20,4 +20,10 @@ test('explicit open-all/close-all and unknown maintenance locks remain host scop
   assert.equal(blocksPrimary(locked(kind)),true);
  }
  assert.equal(blocksPrimary({active:false}),false);
+});
+
+test('legacy login/configure locks without a target never suspend the host',()=>{
+ for(const owner of ['configure:legacy','admin_configure:legacy','login_remediate:legacy']){
+  assert.equal(blocksPrimary({active:true,lock:{owner}},{nome:'serving'}),false);
+ }
 });

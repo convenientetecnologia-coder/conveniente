@@ -16,9 +16,10 @@ test('close-all still blocks proxy opening; direct mode keeps its existing globa
  const closed=await invoke({kind:'close_all'});assert.equal(closed.response.ok,false);assert.match(closed.response.error,/open_all_lock_busy/);assert.equal(closed.desired.perfis.ready.active,false);assert.equal(closed.releases,0);
  const direct=await invoke({proxy:false});assert.equal(direct.response.ok,false);assert.equal(direct.acquires,1);assert.equal(direct.releases,0);
 });
-test('stock lock exempts only independent proxy openings of accounts whose cadastro is complete',()=>{
+test('stock lock exempts independent openings of accounts whose cadastro is complete on either network',()=>{
  const {mayOpenAlongsideStock}=require('./virtusProxyOpenQueue');assert.equal(mayOpenAlongsideStock({proxy:true,pending:false,kind:'stock_provision'}),true);
- for(const extra of [{proxy:false},{pending:true},{kind:'close_all',owner:'close_all:fixture'}])assert.equal(mayOpenAlongsideStock({proxy:true,pending:false,kind:'stock_provision',...extra}),false);
+ assert.equal(mayOpenAlongsideStock({proxy:false,pending:false,kind:'stock_provision'}),true);
+ for(const extra of [{pending:true},{kind:'close_all',owner:'close_all:fixture'}])assert.equal(mayOpenAlongsideStock({proxy:true,pending:false,kind:'stock_provision',...extra}),false);
 });
 test('supervisor permits independent proxy openings past stock lock, while pending cadastro stays isolated',()=>{
  const supervisor=fs.readFileSync(path.join(__dirname,'supervisor.js'),'utf8'),start=supervisor.indexOf('function podeAbrirNovoSlot('),end=supervisor.indexOf('  // Checagem de RAM',start);

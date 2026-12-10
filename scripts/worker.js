@@ -8815,7 +8815,7 @@ async function activateOnce(nome, source = '', operator = '', {networkPurpose='a
           kind === 'renew_then_close' ||
           (owner && /^close_all:/i.test(owner)) ||
           (owner && /^renew_then_close:/i.test(owner)) ||
-          (owner && /^admin_configure:/i.test(owner));
+          (owner && /^admin_configure:/i.test(owner) && require('./provisionAutomationPolicy').blocksPrimary(cur,{nome,operator:op}));
 
         if (shouldBlockOpen && !provisionLock.ownerMatchesOperator(cur.lock, op)) {
           robeMeta[nome] = robeMeta[nome] || {};
@@ -14608,7 +14608,6 @@ const handlers = {
         opts.skipAttempt1InjectCookies === true ||
         String(opts.skipAttempt1InjectCookies || '').toLowerCase() === 'true'
       );
-      const maxHardDeactivations = Math.max(0, Number(opts.maxHardDeactivations || 2) || 2);
       const waitBusyMs = Math.max(0, Number(opts.waitBusyMs || 120000) || 120000);
       const overrideHumanHold = (opts.overrideHumanHold === true || opts.overrideHumanHold === 1 || String(opts.overrideHumanHold || '').toLowerCase() === 'true');
       const totalTimeoutMs = Math.max(60_000, Number(opts.totalTimeoutMs || 0) || (8 * 60 * 1000));
@@ -14747,7 +14746,6 @@ const handlers = {
           nome: String(nome || ''),
           operator: op,
           minFreeMB,
-          maxHardDeactivations,
           waitBusyMs,
           totalTimeoutMs,
           stageTimeoutMs,
@@ -14799,7 +14797,7 @@ const handlers = {
       };
       // Importante: `pausedVirtus` e `prevConfigurando` precisam estar acessíveis no `finally`
       // (const dentro do try → ReferenceError no finally → configurando ficava TRUE para sempre).
-      let pausedVirtus = []; // [{ nome, wasWorking }]
+      const pausedVirtus = []; // [{ nome, wasWorking }]
       let prevConfigurando = false;
       try {
       // 0.5) se este login_remediate foi explicitamente disparado (operador), pode limpar humanHold para permitir execução.
@@ -14866,7 +14864,6 @@ const handlers = {
       ctrl.configurando = true;
 
       // Login/cookie não pausa a frota e não fecha navegador de quem está trabalhando.
-      pausedVirtus = [];
       pushStep({ step: 'virtus_paused', count: 0, skipped: 'fleet_stays_working' });
       const closedForRam = [];
       try {
@@ -15426,10 +15423,6 @@ const handlers = {
           } catch { return false; }
         };
 
-        for (const it of pausedVirtus) {
-          if (!it || !it.nome) continue;
-          if (it.wasWorking === true) tryResume(it.nome);
-        }
         if (success && targetWasWorking === true) {
           tryResume(String(nome));
         }
@@ -15445,7 +15438,6 @@ const handlers = {
         const opts2 = (options && typeof options === 'object') ? options : {};
         const closeAfterSuccess = shouldCloseAfterLoginRemediateSuccess(opts2);
         const startAfterSuccess = !(opts2.startAfterSuccess === false || opts2.startAfterSuccess === 0 || String(opts2.startAfterSuccess||'').toLowerCase()==='false');
-        const reopenClosedForRam = !(opts2.reopenClosedForRam === false || opts2.reopenClosedForRam === 0 || String(opts2.reopenClosedForRam||'').toLowerCase()==='false');
 
         if (success && closeAfterSuccess) {
           pushStep({ step: 'post_success_close_target_begin' });
@@ -15464,24 +15456,6 @@ const handlers = {
             }
           } catch {}
           pushStep({ step: 'post_success_close_target_done' });
-        }
-
-        if (success && reopenClosedForRam && Array.isArray(closedForRam) && closedForRam.length) {
-          // Já foram fechados com policy=preserveDesired; o worker agenda reopenAt.
-          // Aqui apenas “dá um empurrão” para reabrir mais cedo de forma gradual, sem reentrar em locks.
-          const nudged = [];
-          const now = Date.now();
-          for (let i = 0; i < closedForRam.length; i++) {
-            const n = String(closedForRam[i] || '').trim();
-            if (!n) continue;
-            try {
-              robeMeta[n] = robeMeta[n] || {};
-              const when = now + 1500 + (i * 1200);
-              if (!robeMeta[n].reopenAt || robeMeta[n].reopenAt > when) robeMeta[n].reopenAt = when;
-              nudged.push(n);
-            } catch {}
-          }
-          pushStep({ step: 'reopen_closed_for_ram_nudged', count: nudged.length, names: nudged.slice(0, 30) });
         }
 
         if (success && startAfterSuccess) {
@@ -15587,51 +15561,6 @@ const handlers = {
         // Governança: libera permit sempre (anti-leak)
         try { if (_govPermitToken) await supervisorClient.releasePermit(_govPermitToken, { result: 'done' }).catch(()=>{}); } catch {}
 
-        // P0 fix (forense): sempre tentar retomar Virtus dos perfis pausados pela quiescência.
-        // Sem isso, um único auto_login_remediate pode derrubar "working" em massa (active=ok, virtusOffline).
-        try {
-          if (Array.isArray(pausedVirtus) && pausedVirtus.length > 0) {
-            const desiredSnap = readJsonFile(desiredPath, { perfis: {} });
-            const resumed = [];
-            try {
-              provisionAudit.append({
-                ts: Date.now(),
-                event: 'login_remediate_quiesce_resume_begin',
-                nome: String(nome || ''),
-                operator: op,
-                pausedCount: pausedVirtus.length,
-                pausedNames: pausedVirtus.map(x => x && x.nome).filter(Boolean).slice(0, 40)
-              });
-            } catch {}
-            for (const it of pausedVirtus) {
-              try {
-                if (!it || it.wasWorking !== true) continue;
-                const n = String(it.nome || '').trim();
-                if (!n) continue;
-                const want = desiredSnap && desiredSnap.perfis ? (desiredSnap.perfis[n] || {}) : {};
-                if (want && want.virtus === 'off') continue; // respeita desired
-                const c = controllers.get(n);
-                if (!c || !c.browser || !c.browser.isConnected?.()) continue;
-                if (!automationAllowed(c)) continue;
-                c.virtusEpoch = (c.virtusEpoch || 0);
-                c.virtus = startVirtusByEngine(c.browser, n, autoMode, { epoch: c.virtusEpoch });
-                c.trabalhando = true;
-                try { unfreezeCooldownIfWorking(n); } catch {}
-                resumed.push(n);
-              } catch {}
-            }
-            try {
-              provisionAudit.append({
-                ts: Date.now(),
-                event: 'login_remediate_quiesce_resumed',
-                nome: String(nome || ''),
-                operator: op,
-                resumedCount: resumed.length,
-                resumed: resumed.slice(0, 60)
-              });
-            } catch {}
-          }
-        } catch {}
       }
     }).then(async result=>{await restoreUnsubmittedBudget();await recordLoginFlow(nome,result?.ok?{verified:true}:{error:result?.error||'login_not_completed'});return finishAccountProvisioningResult(nome,result)});
     } catch(error){await restoreUnsubmittedBudget();await recordLoginFlow(nome,{error:String(error.message||error)});return await finishAccountProvisioningResult(nome,{ok:false,error:String(error.message||error)})}
@@ -18123,6 +18052,8 @@ perfis.push({
   captchaCheckpointReason,
   idVirtus,
   idVirtusReason,
+  passwordChangeRequired:man?.accountFlags?.passwordChangeRequired===true,
+  passwordChangeRequiredAt:man?.accountFlags?.passwordChangeRequiredAt||null,
   accountCodeEmail:man?.accountFlags?.accountCodeEmail===true,
   accountCodePhone:man?.accountFlags?.accountCodePhone===true,
   accountCodeWhatsapp:man?.accountFlags?.accountCodeWhatsapp===true,
