@@ -199,7 +199,10 @@ function createSwitch({ connectTimeoutMs = 30000, requireProxy = false } = {}) {
   };
 }
 
-function proveThroughRail(port) {
+function proveThroughRail(port, { target = 'oxylabs' } = {}) {
+  const endpoint = target === 'oxylabs' ? { host: 'ip.oxylabs.io', path: '/location' }
+    : target === 'ipify' ? { host: 'api.ipify.org', path: '/?format=json' } : null;
+  if (!endpoint) return Promise.reject(new Error('prove_target_invalid'));
   return new Promise((resolve, reject) => {
     const sock = net.connect(port, '127.0.0.1');
     let headerBytes = Buffer.alloc(0), settled = false, agent, request;
@@ -228,14 +231,14 @@ function proveThroughRail(port) {
       const rest = headerBytes.subarray(cut + 4);
       if (rest.length) sock.unshift(rest);
       phase = 'tls';
-      const secure = tls.connect({ socket: sock, servername: 'ip.oxylabs.io' });
+      const secure = tls.connect({ socket: sock, servername: endpoint.host });
       secure.once('secureConnect', () => { phase = 'http_headers'; });
       secure.on('error', error => finish(error));
       agent = new https.Agent({ keepAlive: false, maxSockets: 1 });
       agent.createConnection = () => secure;
       // IncomingMessage termina ao completar Content-Length/chunked; não espera
       // o túnel TCP fechar, e decodifica os chunks antes de entregar o JSON.
-      request = https.request({ hostname: 'ip.oxylabs.io', path: '/location', method: 'GET',
+      request = https.request({ hostname: endpoint.host, path: endpoint.path, method: 'GET',
         headers: { Connection: 'close' }, agent }, response => {
         phase = 'http_body';
         if (response.statusCode !== 200) {
@@ -257,7 +260,7 @@ function proveThroughRail(port) {
       request.end();
     };
     sock.on('data', onHead);
-    sock.on('connect', () => sock.write('CONNECT ip.oxylabs.io:443 HTTP/1.1\r\nHost: ip.oxylabs.io:443\r\n\r\n'));
+    sock.on('connect', () => sock.write('CONNECT ' + endpoint.host + ':443 HTTP/1.1\r\nHost: ' + endpoint.host + ':443\r\n\r\n'));
   });
 }
 

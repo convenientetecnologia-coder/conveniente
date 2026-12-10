@@ -8,12 +8,12 @@ const prove=vm.runInNewContext(source.slice(start,end)+'\nproveThroughRail',{
  // O servidor de teste fala HTTP dentro do túnel, sem exigir certificado TLS.
  tls:{connect:({socket})=>{queueMicrotask(()=>socket.emit('secureConnect'));return socket}}
 });
-async function fixture(response,action){
+async function fixture(response,action,observe=()=>{}){
  const sockets=new Set();
  const server=net.createServer(socket=>{
   sockets.add(socket);socket.on('close',()=>sockets.delete(socket));let phase=0,buffer='';
   socket.on('data',data=>{buffer+=data.toString();if(!buffer.includes('\r\n\r\n'))return;
-   buffer='';if(phase++===0)socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');else socket.write(response);
+   observe(buffer);buffer='';if(phase++===0)socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');else socket.write(response);
   });
  });server.listen(0,'127.0.0.1');await once(server,'listening');
  try{await action(server.address().port)}finally{for(const s of sockets)s.destroy();await new Promise(r=>server.close(r))}
@@ -29,4 +29,11 @@ test('prova respeita Content-Length sem precisar de FIN TCP',async()=>{
 });
 test('HTTP de erro é identificado e não vira falha de rede móvel',async()=>{
  await fixture('HTTP/1.1 429 Too Many Requests\r\nContent-Length: 2\r\n\r\n{}',async port=>assert.rejects(prove(port),/prove_http_status:429/));
+});
+
+test('lightweight IP proof stays on the supplied rail and requests JSON over its TLS tunnel',async()=>{
+ const requests=[],json='{"ip":"191.1.2.3"}';
+ await fixture('HTTP/1.1 200 OK\r\nContent-Length: '+json.length+'\r\n\r\n'+json,async port=>assert.equal(await prove(port,{target:'ipify'}),json),v=>requests.push(v));
+ assert.match(requests[0],/^CONNECT api\.ipify\.org:443 HTTP\/1\.1/);assert.match(requests[1],/^GET \/\?format=json HTTP\/1\.1/);
+ await assert.rejects(prove(1,{target:'untrusted.example'}),/prove_target_invalid/);
 });

@@ -10,3 +10,16 @@ test('Chrome recognizes both banner variants and excludes restore buttons inside
  await page.setContent('<div role="row"><span>Histórico de conversas ausente.</span><button>Restaurar agora</button></div>');assert.deepEqual(await page.evaluate(locate,'data-test-restore'),{present:false,found:false});
  }finally{await browser.close()}
 });
+
+test('Chrome ignores retained banners in hidden or clipped Messenger panes',async()=>{
+ const p=require('puppeteer-core'),browser=await p.launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',args:['--disable-background-networking']});
+ try{const page=await browser.newPage();
+  for(const wrapper of ['aria-hidden="true"','inert','style="height:0;overflow:hidden"','style="position:absolute;left:-2000px;width:300px"']){
+   await page.setContent('<section '+wrapper+'><p>O histórico da conversa está faltando</p><button>Inserir PIN</button></section><main>Marketplace</main>');
+   assert.deepEqual(await page.evaluate(locate,'data-test-restore'),{present:false,found:false},wrapper);
+  }
+  await page.setContent('<section aria-hidden="true"><p>O histórico da conversa está faltando</p><button id="hidden">Inserir PIN</button></section><section><p>O histórico da conversa está faltando</p><button id="visible">Inserir PIN</button></section>');
+  assert.equal((await page.evaluate(locate,'data-test-restore')).found,true);
+  assert.equal(await page.$eval('[data-test-restore="1"]',e=>e.id),'visible');
+ }finally{await browser.close()}
+});

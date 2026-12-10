@@ -19,3 +19,13 @@ O detector passa a reconhecer esse aviso somente no checkpoint, com o texto de a
 Na validação ao vivo, a navegação também produziu `Execution context was destroyed`. A leitura agora tolera somente erros conhecidos de troca de contexto dentro de um prazo limitado. Se o clique navegar antes de receber seu ACK, o código aguarda a nova tela sem clicar novamente. Cada leitura exige cadeira saudável. Navegação que nunca termina permanece não confirmada, sem inventar restrição ou sucesso. A bateria conjunta de fila e autenticação passou em 84 testes.
 
 A etapa seguinte observada no Arnaldo foi “Escolha uma forma de confirmar sua identidade”, oferecendo WhatsApp e SMS por controles de rádio. O detector reconhece as opções nesse checkpoint sem depender do título da etapa anterior. Texto solto sem controles, ou dentro de uma conversa, não confirma essa exigência. O replay do DOM das duas telas passou pelo clique real do manipulador e identificou ambos os canais; a bateria conjunta passou em 85 testes.
+
+## Seguimento prolongado
+
+A primeira recuperação chegou a 37 trabalhando, mas a observação continuada mostrou novas visitas atrasadas. Esse pico não foi aceito como estabilização. Também houve uma publicação nova confirmada e respostas confirmadas no CT.
+
+A captura do Natan mostrou Marketplace aberto e um aviso de restauração de histórico retido no DOM de outra área. O detector anterior aceitava tamanho positivo mesmo em contêiner oculto ou recortado, causando `Node is either not clickable or not an Element`. O detector agora exige área pintada no viewport, sem ancestrais ocultos/inertes, respeitando o recorte dos contêineres e o alvo sob o ponto central. Testes reais de Chrome reproduziram o erro anterior e verificam que somente o botão da área visível é marcado.
+
+O observador também pedia uma visita passiva imediatamente depois de uma abertura que acabara de validar a caixa. A primeira visita passa a contar seu intervalo desde essa validação, sem adiar uma abertura incompleta. O retorno humano publica sua validação atual enquanto ainda tem a cadeira, substituindo apenas evidência antiga de caixa incompleta; falhas mantêm a conta não confirmada.
+
+Os registros do Natan também mostraram duas esperas de 20 segundos pelos cabeçalhos da consulta de localização `ip.oxylabs.io`, antes de a terceira tentativa responder. O Virtus precisa apenas de uma prova HTTPS de IP; agora usa `api.ipify.org` pelo mesmo túnel da cadeira, fonte já verificada pela saúde do celular. Os fluxos que precisam de ASN continuam com o endpoint original. Não há saída direta, remoção de TLS, aumento de capacidade ou aprovação sem prova. A bateria final desses ajustes passou em 94 testes.

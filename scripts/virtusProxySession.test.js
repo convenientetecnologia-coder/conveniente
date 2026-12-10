@@ -21,6 +21,18 @@ async function operationalFixture(observerDependencies={}){
  const page={url:()=> 'https://www.facebook.com/messages',on:()=>{},setOfflineMode:async offline=>{if(!offline)session.noteNetwork()},waitForFunction:async()=>{}};session.attach({pages:async()=>[page],on:()=>{},once:()=>{},isConnected:()=>true});return {session,calls,page};
 }
 
+test('a freshly verified startup inbox counts toward the first passive visit interval',async()=>{
+ let tick,runs=0;const {session}=await operationalFixture({setObserverInterval:fn=>{tick=fn;return {unref(){}}},clearObserverInterval(){}});
+ session.noteInbox({ok:true,state:'marketplace_ready'});session.run=async()=>{runs++};
+ session.startObserver();await tick();assert.equal(runs,0);assert.equal(session.snapshot().observer.skipReason,'revisit_interval');await session.close();
+});
+
+test('an unverified startup is still repaired immediately after observer registration',async()=>{
+ let tick;const intents=[];const {session}=await operationalFixture({setObserverInterval:fn=>{tick=fn;return {unref(){}}},clearObserverInterval(){}});
+ session.noteInbox({ok:false,state:'incomplete',reason:'startup_loading'});session.run=async intent=>{intents.push(intent)};
+ session.startObserver();await tick();assert.deepEqual(intents,['warm']);await session.close();
+});
+
 test('queued work repairs a reconciled inbox on its own chair when the passive observer is busy',async()=>{
  const {session,calls}=await operationalFixture({setObserverInterval:()=>({unref(){}}),clearObserverInterval(){}});let prepared=0,worked=0;
  session.noteInbox({ok:false,state:'incomplete',reason:'transport_reconciled_requires_inbox_check'});

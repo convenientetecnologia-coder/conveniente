@@ -2,7 +2,22 @@
 function locate(marker){
  const norm=t=>String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
  const warning=t=>/o historico da conversa esta faltando|historico de conversas ausente|chat history (?:is )?missing/.test(norm(t));
- const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'&&s.opacity!=='0'&&e.getAttribute('aria-hidden')!=='true'};
+ const visible=e=>{
+  if(e.closest('[aria-hidden="true"],[inert],[hidden]'))return false;
+  const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+  if(r.width<=2||r.height<=2||s.display==='none'||s.visibility==='hidden'||s.opacity==='0')return false;
+  let left=Math.max(0,r.left),top=Math.max(0,r.top),right=Math.min(innerWidth,r.right),bottom=Math.min(innerHeight,r.bottom);
+  // Messenger retains previous panes in the DOM. Positive element bounds do
+  // not prove that a banner is painted inside its clipped parent containers.
+  for(let parent=e.parentElement;parent;parent=parent.parentElement){
+   const ps=getComputedStyle(parent),pr=parent.getBoundingClientRect();
+   if(/hidden|auto|scroll|clip/.test(ps.overflowX)){left=Math.max(left,pr.left+parent.clientLeft);right=Math.min(right,pr.left+parent.clientLeft+parent.clientWidth)}
+   if(/hidden|auto|scroll|clip/.test(ps.overflowY)){top=Math.max(top,pr.top+parent.clientTop);bottom=Math.min(bottom,pr.top+parent.clientTop+parent.clientHeight)}
+  }
+  if(right-left<=2||bottom-top<=2)return false;
+  const hit=document.elementFromPoint((left+right)/2,(top+bottom)/2);
+  return !!hit&&(hit===e||e.contains(hit));
+ };
  const outsideMessages=e=>!e.closest('[role="row"],[role="feed"]');
  const scopedWarning=e=>outsideMessages(e)&&!e.querySelector('[role="row"],[role="feed"]')&&norm(e.innerText).length<500&&warning(e.innerText);
  const present=[...document.querySelectorAll('p,span,[role="alert"]')].some(e=>visible(e)&&scopedWarning(e));

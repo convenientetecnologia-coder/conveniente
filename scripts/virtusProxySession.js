@@ -21,7 +21,9 @@ async function create({nome,onState=()=>{},dependencies={}}){
    if(!bootstrapOutcome&&startupFinished&&trace.intent==='warm'&&trace.endedAt){bootstrapOutcome={at:trace.endedAt,ok:trace.checkConfirmed===true,reason:trace.reason||trace.outcome};onState(api.snapshot())}
    await (dependencies.onTrace||(value=>require('./virtusTurnEvidence').record(nome,value)))(trace);
   },beforeDisconnect:async()=>{if(browser)for(const page of await browser.pages())try{await page.setOfflineMode(true)}catch{}},acquire:({intent,signal,readOnly})=>cp2.begin({nome,purpose:'virtus',intent,urgent:readOnly===true,messageIsolation:true,observationRecovery:(readOnly||['warm','observe','engaged'].includes(intent))&&!!deliveryLedger.accountBlocked?.(nome),hotUntil:Math.floor(activity.snapshot().hotUntil/1000),signal,isReady:dependencies.isReady||(()=>accountStillWanted(nome))}),prove:async()=>{
-   const raw=await rails.proveThroughRail(port);let payload;try{payload=JSON.parse(raw)}catch{throw Error('virtus_proxy_invalid_proof')}
+   // Virtus needs a TLS exit-IP proof, not the posting provider's ASN lookup.
+   // Use the same lightweight source already checked by phone health.
+   const raw=await rails.proveThroughRail(port,{target:'ipify'});let payload;try{payload=JSON.parse(raw)}catch{throw Error('virtus_proxy_invalid_proof')}
    const proof=rails.readExit(payload);if(!proof.ip)throw Error('virtus_proxy_missing_ip');return proof;
   }});
   let bootResolve,bootReady,bootReject;
@@ -227,6 +229,10 @@ async function create({nome,onState=()=>{},dependencies={}}){
    stopObserver(version){if(version!==undefined&&version!==observerVersion)return;observerOptions=null;(dependencies.clearObserverInterval||clearInterval)(timer);timer=null},
    startObserver({canObserve=()=>true,prepareInbox=async()=>{},describeGuard=()=>null}={}){
     observerOptions={canObserve,prepareInbox,describeGuard};const version=++observerVersion;
+    // The warm startup already collected and verified this inbox. Schedule
+    // the first passive visit from that proof, rather than immediately adding
+    // a second turn for every browser when the opening barrier is released.
+    if(!lastObserveAttemptAt&&lastInbox?.ok===true&&Number.isFinite(lastInbox.at))lastObserveAttemptAt=lastInbox.at;
     if(timer)return version;
     const tick=async()=>{
       const options=observerOptions;observerLastTickAt=Date.now();
