@@ -22,13 +22,13 @@ class OperationClient {
     const url=new URL(this.url);url.pathname=this.url.pathname.replace(/\/$/,'')+'/v2/operations'+path;
     return bounded(signal,this.requestTimeoutMs,async requestSignal=>{
       const response=await this.fetch(url,{method:body===undefined?'GET':'POST',headers:this.headers(),body:body===undefined?undefined:JSON.stringify(body),signal:requestSignal});
-      const data=await response.json();if(!response.ok||data.ok!==true){const e=Error(data.error||'cp2_http_failure');e.retryable=!!data.retryable;e.nextPollAfterMs=data.nextPollAfterMs;throw e}return data;
+      const data=await require('./httpResponse').decode(response);if(!response.ok||data.ok!==true){const e=Error(data.error||'cp2_http_failure');e.retryable=response.status!==401&&response.status!==403&&(!!data.retryable||response.status>=500);e.nextPollAfterMs=data.nextPollAfterMs;throw e}return data;
     });
   }
   async capabilities(signal){
     const url=new URL(this.url);url.pathname=this.url.pathname.replace(/\/$/,'')+'/capabilities';
     return bounded(signal,this.requestTimeoutMs,async requestSignal=>{
-      const response=await this.fetch(url,{headers:this.headers(),signal:requestSignal});const data=await response.json();
+      const response=await this.fetch(url,{headers:this.headers(),signal:requestSignal});const data=await require('./httpResponse').decode(response);
       if(!response.ok||data.ok!==true)throw Error(data.error||'cp2_capabilities_unavailable');return data;
     });
   }

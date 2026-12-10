@@ -36,3 +36,10 @@ test('stopping an unfinished Virtus runtime is technical, not a failed password'
  assert.equal(require('./accountProvisioningState').restriction('configure_virtus_stop_timeout'),null);
  assert.equal(require('./loginFlowState').summarize({loginFlow:{stage:'incomplete',error:'configure_virtus_stop_timeout'}}).key,'technical_wait');
 });
+
+test('proxy proof timeouts and temporary HTML are deferrals, not exhausted cookie/password attempts',()=>{
+ const {settle}=require('./accountProvisioningState');
+ for(const error of ['prove_timeout:http_headers','prove_timeout:proxy_connect','prove_timeout:tls','cp2_http_invalid_json:530',"Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON"]){assert.equal(isTransient(error),true,error);assert.equal(require('./accountProvisioningState').restriction(error),null)}
+ assert.equal(isTransient('cp2_http_invalid_json:401'),false);assert.equal(isTransient('cp2_http_invalid_json:404'),false);
+ return (async()=>{const d={perfis:{a:{provisioningPending:true,provisioningAttempts:4}}};await settle([{profileName:'a',ok:false,error:'prove_timeout:http_headers'}],{update:async f=>f(d),now:()=>1000});assert.equal(d.perfis.a.provisioningPending,true);assert.equal(d.perfis.a.provisioningAttempts,4);assert.equal(d.perfis.a.provisioningResult,undefined)})();
+});

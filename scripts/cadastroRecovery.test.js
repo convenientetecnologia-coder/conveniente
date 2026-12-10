@@ -98,3 +98,20 @@ test('a fresh interrupted relogin without an old cadastro result gets recovery w
  assert.equal(eligible(d.perfis.a,m),false);
  assert.equal(eligible({credentialRecoveryVersion:5},{...m,accountFlags:{...m.accountFlags,accountCodeEmail:true}}),false);
 });
+
+test('HTML/proxy failures exhausted by the old classifier get exactly one recovery with the real password budget preserved',async()=>{
+ const m={...manifest,stockAccountId:42,accountFlags:{loginAttemptCount:1},loginFlow:{at:100,error:'prove_timeout:http_headers',stage:'incomplete'}};
+ let d={perfis:{a:{credentialRecoveryVersion:5,provisioningResult:{state:'failed',error:'prove_timeout:http_headers',at:100}}}};const old=structuredClone(d.perfis.a.provisioningResult);
+ assert.deepEqual(await recover({snapshot:structuredClone(d),read:async()=>m,update:async f=>{d=f(d)},now:()=>200}),['a']);assert.equal(d.perfis.a.cadastroTransportRecoveryVersion,1);assert.deepEqual(d.perfis.a.credentialRecoveryPreviousResult,old);assert.equal(m.accountFlags.loginAttemptCount,1);
+ d.perfis.a.provisioningPending=false;d.perfis.a.provisioningResult=old;assert.equal(eligible(d.perfis.a,m),false);
+ assert.equal(eligible({...d.perfis.a,cadastroTransportRecoveryVersion:0},{...m,accountFlags:{loginAttemptCount:3}}),false);
+});
+
+test('a waiting admission interrupted by a worker restart resumes once; a current live wait never duplicates',async()=>{
+ const m={...manifest,stockAccountId:42,loginFlow:{at:100,stage:'waiting_proxy'},accountFlags:{loginRequired:true}};
+ let d={perfis:{a:{active:false,credentialRecoveryVersion:5}}};
+ assert.equal(eligible(d.perfis.a,m,{bootAt:99}),false);
+ assert.deepEqual(await recover({snapshot:structuredClone(d),read:async()=>m,update:async f=>{d=f(d)},bootAt:150,now:()=>200}),['a']);assert.equal(d.perfis.a.cadastroAdmissionRecoveryAt,100);
+ d.perfis.a.provisioningPending=false;assert.equal(eligible(d.perfis.a,m,{bootAt:150}),false);
+ assert.equal(eligible({active:false},{...m,accountFlags:{captchaCheckpoint:true}},{bootAt:150}),false);
+});

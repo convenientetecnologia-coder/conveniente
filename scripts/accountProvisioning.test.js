@@ -67,7 +67,8 @@ test('painel usa execução real, e cadastro pendente nunca é anunciado online'
  assert.ok(marker>0);
  const expression=source.slice(marker,marker+1600).match(/virtusOnline: ([^\r\n]+),/)[1];
  for(const pending of [true,false])for(const configuring of [true,false])for(const runtime of [true,false]){
-  const online=vm.runInNewContext(expression,{nome:'test',isAccountProvisioningPending:()=>pending,controllers:new Map([['test',{configurando:configuring,virtus:runtime}]])});
+  const accountWork=require('./accountWorkStatus').assess({want:{provisioningPending:pending},ctrl:{configurando:configuring,trabalhando:true,virtus:runtime}});
+  const online=vm.runInNewContext(expression,{accountWork});
   assert.equal(online,!pending&&!configuring&&runtime);
  }
 });

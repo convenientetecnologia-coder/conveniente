@@ -30,8 +30,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
   const port=await rail.listen();
   operation=await cp2.begin({nome,purpose:'provision',authenticationRecovery:true,signal:abort.signal,isReady:async()=>!closed,onWait:publish});
   acquiredAt=now();noteStage('proxy_proof');rail.flip(operation.hop);assertHealthy();
-  const raw=await rails.proveThroughRail(port),proof=rails.readExit(JSON.parse(raw));
-  if(!proof.ip)throw Error('cadastro_proxy_proof_missing');
+  await require('./cadastroProxyProof').prove({rail:rails,port,assertHealthy,noteStage,sleep:dependencies.sleep});
   assertHealthy();state='online';publish();
   noteStage('browser_start');
   const api={noteStage,proxyServer:'127.0.0.1:'+port,snapshot,assertHealthy,

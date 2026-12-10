@@ -10,10 +10,10 @@ test('a queued ordinary reply preempts an unassigned cold observation, without p
  let current=0,peak=0,first=true,now=1000;const calls=[],b=new Coordinator({clock:()=>now,acquire:async o=>{peak=Math.max(peak,++current);calls.push(o.nome);try{if(o.nome==='cold'&&first){first=false;o.onWait({state:'queued'});return await new Promise((resolve,reject)=>o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true}))}return handle()}finally{current--}}});
  b.enqueue(job('cold'),'w');await wait();b.enqueue(job('reply','virtus','reply'),'w');await b.sweep();await settled(b,2);assert.deepEqual(calls,['cold','reply','cold']);assert.equal(peak,1);
 });
-test('queued cadastro yields to all ready primary work before requesting again',async()=>{
- let current=0,peak=0,attempts=0;const calls=[],b=new Coordinator({acquire:async o=>{peak=Math.max(peak,++current);calls.push(o.nome);try{if(o.purpose==='provision'&&++attempts===1){o.onWait({state:'queued'});return await new Promise((resolve,reject)=>o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true}))}return handle()}finally{current--}}});
- b.enqueue(job('register','provision'),'w');await wait();b.enqueue(job('post','publish'),'w');b.enqueue(job('visit'),'w');await b.sweep();await settled(b,3);
- assert.deepEqual(calls,['register','post','visit','register']);assert.equal(peak,1);
+test('queued cadastro keeps admission ahead of ordinary visits and posting',async()=>{
+ let current=0,peak=0,attempts=0,grant;const calls=[],b=new Coordinator({acquire:async o=>{peak=Math.max(peak,++current);calls.push(o.nome);try{if(o.purpose==='provision'&&++attempts===1){o.onWait({state:'queued'});return await new Promise((resolve,reject)=>{grant=()=>resolve(handle());o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true})})}return handle()}finally{current--}}});
+ b.enqueue(job('register','provision'),'w');await wait();b.enqueue(job('post','publish'),'w');b.enqueue(job('visit'),'w');await b.sweep();assert.equal(b.acquiring.abort.signal.aborted,false);grant();await settled(b,3);
+ assert.deepEqual(calls,['register','post','visit']);assert.equal(peak,1);
 });
 async function settled(b,count){for(let i=0;i<500;i++){if([...b.jobs.values()].filter(j=>['granted','failed','canceled','closed'].includes(j.state)).length>=count)return;await wait()}throw Error('broker did not settle')}
 function handle(){let phase='active',confirmed=false,closed=false;return {operationId:crypto.randomUUID(),hop:{host:'127.0.0.1',port:41000},snapshot:()=>({healthy:!closed,phase,result:confirmed?'confirmed':'not_started'}),possibleSideEffect:async()=>{},confirm:async()=>{confirmed=true},close:async()=>{phase='release_requested';closed=true},reconcileClosed:async()=>phase==='closed',proof(){phase='closed'}}}
@@ -44,7 +44,7 @@ test('Index serializes CT acquisition for all workers while allowing multiple ac
 test('Index chooses a ready reply before cold observation and preserves aged work',async()=>{
  const order=[];let now=100000;const b=new Coordinator({clock:()=>now,acquire:async options=>{order.push(options.nome);return handle()}});
  b.enqueue(job('cold'),'w1');b.enqueue(job('signup','provision'),'w2');b.enqueue(job('reply','virtus','reply'),'w3');
- await settled(b,3);assert.deepEqual(order,['reply','cold','signup']);
+ await settled(b,3);assert.deepEqual(order,['reply','signup','cold']);
  const aged=new Coordinator({clock:()=>now,acquire:async options=>{order.push(options.nome);return handle()}});
  const cold=job('old-cold');aged.enqueue(cold,'w1');now+=180000;aged.poll(cold.id,'w1');aged.enqueue(job('new-reply','virtus','reply'),'w2');await settled(aged,2);assert.deepEqual(order.slice(-2),['new-reply','old-cold']);
 });
@@ -124,9 +124,9 @@ test('a queued posting request keeps its place when there is no eligible Virtus 
 
 test('aged secondary work cannot overtake either Virtus or publication',async()=>{
  let now=1000;const calls=[],b=new Coordinator({clock:()=>now,acquire:async o=>{calls.push(o.nome);return handle()}});
- const secondary=['provision','id','renew'].map(purpose=>job(purpose,purpose));
+ const secondary=['id','renew'].map(purpose=>job(purpose,purpose));
  for(const row of secondary)b.enqueue(row,'w');now+=86400000;for(const row of secondary)b.poll(row.id,'w');
- b.enqueue(job('visit'),'w');b.enqueue(job('posting','publish'),'w');await settled(b,5);
+ b.enqueue(job('visit'),'w');b.enqueue(job('posting','publish'),'w');await settled(b,4);
  assert.ok(calls.slice(0,2).includes('posting'));assert.ok(calls.slice(0,2).includes('visit'));
 });
 
@@ -151,4 +151,17 @@ test('a slow release cannot prevent the separate silent-admission watchdog from 
  let now=1000,unhealthy=false,finishClose,signal,firstAttempt=true;const h=handle();h.snapshot=()=>({healthy:!unhealthy,phase:'active'});h.close=()=>new Promise(r=>finishClose=r);
  const b=new Coordinator({clock:()=>now,stallMs:100,acquire:async o=>{if(o.nome==='active')return h;if(firstAttempt){firstAttempt=false;signal=o.signal;return new Promise((resolve,reject)=>o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true}))}return handle()}});
  b.enqueue(job('active'),'w');await settled(b,1);unhealthy=true;const sweeping=b.sweep();await wait();b.enqueue(job('silent'),'w');await wait();now+=101;await b.sweep();assert.equal(signal.aborted,true);finishClose();await sweeping;await wait();
+});
+
+test('cadastro preempts only ungranted passive/posting requests, one CT request at a time',async()=>{
+ for(const purpose of ['virtus','publish']){
+  let first=true,pending=0,peak=0;const calls=[],b=new Coordinator({acquire:async o=>{peak=Math.max(peak,++pending);calls.push(o.nome);try{if(o.nome==='regular'&&first){first=false;o.onWait({state:'queued'});return await new Promise((resolve,reject)=>o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true}))}return handle()}finally{pending--}}});
+  b.enqueue(job('regular',purpose),'w');await wait();b.enqueue(job('register','provision'),'w');await b.sweep();await settled(b,2);assert.deepEqual(calls,['regular','register','regular']);assert.equal(peak,1);
+ }
+});
+
+test('cadastro yields to a ready conversation once and then finishes admission despite new ordinary replies',async()=>{
+ let attempts=0,grant;const calls=[],b=new Coordinator({acquire:async o=>{calls.push(o.nome);if(o.purpose==='provision'){attempts++;o.onWait({state:'queued'});return new Promise((resolve,reject)=>{grant=()=>resolve(handle());o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true})})}return handle()}});
+ b.enqueue(job('register','provision'),'w');await wait();b.enqueue(job('first','virtus','reply'),'w');await b.sweep();for(let i=0;i<100&&attempts<2;i++)await wait();assert.equal(attempts,2);
+ b.enqueue(job('second','virtus','reply'),'w');await b.sweep();assert.equal(b.acquiring.abort.signal.aborted,false);grant();await settled(b,3);assert.deepEqual(calls,['register','first','register','second']);
 });

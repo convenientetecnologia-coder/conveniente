@@ -13685,6 +13685,10 @@ const handlers = {
       const mustHaveProvisionLock = String(process.env.CONFIGURE_REQUIRE_PROVISION_LOCK || '1').trim() === '1';
       if (mustHaveProvisionLock) {
         try {
+          if(isStockProvision){
+            const admission=require('./cadastroAdmissionLock').ensure(provisionLock,op);
+            if(!admission.ok)return {ok:false,error:admission.error};
+          }
           if (!provisionLock.isActive()) {
             // Contrato enterprise: configure deve rodar sob provisionLock para bloquear Robe/nurse e evitar flapping.
             // (A rota API já adquire lock; stock_provision e login_remediate também usam lock global próprio.)
@@ -20328,7 +20332,7 @@ function kickCadastroRetry() {
   setImmediate(() => { resumeOneCadastro(nome).catch(() => {}).finally(() => { cadastroRetryBusy = false; }); });
 }
 async function resumeOneCadastro(nome) {
-  const owner = 'stock_provision:cadastro_retry';
+  const owner = require('./cadastroAdmissionLock').owner();
   let locked = false;
   try {
     const current = readJsonFile(desiredPath, { perfis: {} });
@@ -20405,7 +20409,7 @@ async function nurseTick() {
     // the same posting later inside startRobeDynamic.
     if(!require('./proxyOpenBatch').holds())robeQueue.tick();
     if(!_cadastroCredentialRecoveryDone){
-      await require('./cadastroRecovery').recover({snapshot:readJsonFile(desiredPath,{perfis:{}}),read:n=>manifestStore.read(n),update:fn=>fileStore.withDesiredFileLockUpdate(fn),allow:inShard,audit:row=>provisionAudit.append(row)});
+      await require('./cadastroRecovery').recover({snapshot:readJsonFile(desiredPath,{perfis:{}}),read:n=>manifestStore.read(n),update:fn=>fileStore.withDesiredFileLockUpdate(fn),allow:inShard,bootAt:BUILD_INFO.startedAt,audit:row=>provisionAudit.append(row)});
       _cadastroCredentialRecoveryDone=true;
     }
 

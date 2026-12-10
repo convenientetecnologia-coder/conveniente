@@ -1,6 +1,7 @@
 'use strict';
 function isTransient(error) {
  const value=String(error||'');
+ if(isAdmissionTransport(value))return true;
  if(/^supervisor_denied(?::|$)/i.test(value))return true;
  if(/^login_welcome_|^login_post_submit_surface_unconfirmed$/.test(value))return true;
  if(/^(?:cookie_session_unconfirmed|still_login_required:(?:messenger_page_not_available|probe_failed))$/.test(value))return true;
@@ -32,4 +33,5 @@ function retryPlan(record, output, now=Date.now()) {
  const delay=Math.min(300000,30000*2**Math.min(4,retryCount-1));
  return {...record,payload:{...record.payload,actions:retry},stockAccountIds:retry.map(a=>Number(a.stockAccountId||a.stock_account_id)),retryCount,nextAttemptAt:now+delay};
 }
-module.exports={isTransient,retryPlan};
+function isAdmissionTransport(error){return /^(?:prove_timeout:(?:proxy_connect|tls|http_headers|http_body)|cadastro_proxy_proof_(?:missing|unconfirmed)|cp2_http_invalid_json:(?:200|5\d\d))$/.test(String(error||''))||/^Unexpected token ['"]<['"].*not valid JSON/.test(String(error||''));}
+module.exports={isTransient,retryPlan,isAdmissionTransport};
