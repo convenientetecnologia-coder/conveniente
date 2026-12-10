@@ -1,13 +1,14 @@
 # Cadastro e cadeiras
 
-O Index mantém um único pedido de cadeira pendente por servidor. Respostas e
-ações humanas mantêm urgência; cadastro vem antes de visitas comuns, abertura
-passiva, postagem e manutenção. O CT aplica a mesma prioridade antes de equilibrar
+O Index mantém um único pedido de cadeira pendente por servidor. Ações humanas
+explícitas mantêm prioridade; cadastro vem antes de respostas automáticas,
+visitas comuns, abertura passiva, postagem e manutenção. O CT aplica a mesma prioridade antes de equilibrar
 servidores, considerando somente proxies disponíveis e autorizados para o tipo
 de trabalho. Uma cadeira já concedida nunca é retirada para atender outro pedido.
 
-Um cadastro aguardando na fila pode ceder uma vez para uma resposta comum, mas
-novas respostas comuns não devem cancelar repetidamente a mesma admissão.
+Um cadastro aguardando na fila não cede para novas solicitações automáticas de
+Virtus ou Robe. Uma solicitação automática ainda sem cadeira pode retornar à fila
+para permitir a admissão do cadastro; operações que já receberam cadeira continuam.
 
 Cada retentativa de cadastro tem seu próprio proprietário do lock do servidor.
 Após receber a cadeira, o cadastro renova seu orçamento de lock antes de iniciar

@@ -4,6 +4,7 @@
 async function inspect({browser,assertHealthy=require('./interactionLease').assert}){
  if(!browser?.isConnected?.())return {ok:false,error:'inspection_browser_closed'};
  const session=browser.__ctVirtusProxy;
+ const cadastro=browser.__ctCadastroProxy;
  const capture=async()=>{
   const pages=await browser.pages(),page=pages.find(p=>/facebook\.com\/messages|messenger\.com/.test(p.url()))||pages.find(p=>/facebook\.com/.test(p.url()));
   if(!page)return {ok:false,error:'inspection_page_missing'};
@@ -20,6 +21,7 @@ async function inspect({browser,assertHealthy=require('./interactionLease').asse
   assertHealthy(page);
   return {ok:true,inspection:true,at:Date.now(),observed,screenshotBase64:image.length<=180000?Buffer.from(image).toString('base64'):null,imageError:image.length>180000?'inspection_image_too_large':null};
  };
+ if(cadastro){cadastro.assertHealthy();return capture();}
  if(!session)return {ok:false,error:'inspection_requires_proxy_session'};
  const state=session.snapshot();
  if(state.state==='online'&&session.turn?.lease?.snapshot()?.healthy===true)return capture();

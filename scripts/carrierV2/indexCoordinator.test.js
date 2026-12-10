@@ -2,9 +2,9 @@
 const test=require('node:test'),assert=require('node:assert/strict'),crypto=require('node:crypto'),{Coordinator}=require('./indexCoordinator');
 const job=(nome,purpose='virtus',intent='observe')=>({id:crypto.randomUUID(),nome,purpose,intent});
 const wait=()=>new Promise(setImmediate);
-test('a new reply is selected ahead of an hour-old regular queue',async()=>{
+test('a new reply is selected ahead of an hour-old posting queue',async()=>{
  let now=1000;const calls=[],b=new Coordinator({clock:()=>now,acquire:async o=>{calls.push(o.nome);return handle()}});
- const old=job('old','provision');b.enqueue(old,'w');now+=3600000;b.poll(old.id,'w');b.enqueue(job('reply','virtus','reply'),'w');await settled(b,2);assert.deepEqual(calls,['reply','old']);
+ const old=job('old','publish');b.enqueue(old,'w');now+=3600000;b.poll(old.id,'w');b.enqueue(job('reply','virtus','reply'),'w');await settled(b,2);assert.deepEqual(calls,['reply','old']);
 });
 test('a queued ordinary reply preempts an unassigned cold observation, without parallel acquisition',async()=>{
  let current=0,peak=0,first=true,now=1000;const calls=[],b=new Coordinator({clock:()=>now,acquire:async o=>{peak=Math.max(peak,++current);calls.push(o.nome);try{if(o.nome==='cold'&&first){first=false;o.onWait({state:'queued'});return await new Promise((resolve,reject)=>o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true}))}return handle()}finally{current--}}});
@@ -31,9 +31,9 @@ test('opening preference never interrupts an existing chair or a ready account o
  assert.deepEqual(order,['a','b']);assert.equal(original.snapshot().phase,'active');assert.equal(b.snapshot().queued,1);
 });
 test('human resume intent is prioritized before opening, provision and ordinary visits',async()=>{
- const order=[],b=new Coordinator({acquire:async options=>{order.push(options.intent);return handle()}});
+ const order=[],b=new Coordinator({acquire:async options=>{order.push(options.nome);return handle()}});
  b.enqueue(job('cold','virtus','observe'),'w');b.enqueue(job('opening','virtus','warm'),'w');b.enqueue(job('signup','provision','observe'),'w');b.enqueue(job('reply','virtus','reply'),'w');b.enqueue(job('resume','virtus','human'),'w');
- await settled(b,5);assert.deepEqual(order.slice(0,2),['human','reply']);
+ await settled(b,5);assert.deepEqual(order.slice(0,3),['resume','signup','reply']);
 });
 test('Index serializes CT acquisition for all workers while allowing multiple active chairs',async()=>{
  let pending=0,peak=0;const b=new Coordinator({acquire:async options=>{peak=Math.max(peak,++pending);assert.equal(await options.isReady(),true);await wait();pending--;return handle()}});
@@ -41,10 +41,10 @@ test('Index serializes CT acquisition for all workers while allowing multiple ac
  await settled(b,105);assert.equal(peak,1);assert.equal(b.snapshot().active,105);assert.equal(b.snapshot().pendingCt,0);
  // Physical capacity remains the CT's responsibility; this fixture grants every request.
 });
-test('Index chooses a ready reply before cold observation and preserves aged work',async()=>{
+test('Index chooses cadastro before ready replies and preserves reply priority over cold work',async()=>{
  const order=[];let now=100000;const b=new Coordinator({clock:()=>now,acquire:async options=>{order.push(options.nome);return handle()}});
  b.enqueue(job('cold'),'w1');b.enqueue(job('signup','provision'),'w2');b.enqueue(job('reply','virtus','reply'),'w3');
- await settled(b,3);assert.deepEqual(order,['reply','signup','cold']);
+ await settled(b,3);assert.deepEqual(order,['signup','reply','cold']);
  const aged=new Coordinator({clock:()=>now,acquire:async options=>{order.push(options.nome);return handle()}});
  const cold=job('old-cold');aged.enqueue(cold,'w1');now+=180000;aged.poll(cold.id,'w1');aged.enqueue(job('new-reply','virtus','reply'),'w2');await settled(aged,2);assert.deepEqual(order.slice(-2),['new-reply','old-cold']);
 });
@@ -153,15 +153,15 @@ test('a slow release cannot prevent the separate silent-admission watchdog from 
  b.enqueue(job('active'),'w');await settled(b,1);unhealthy=true;const sweeping=b.sweep();await wait();b.enqueue(job('silent'),'w');await wait();now+=101;await b.sweep();assert.equal(signal.aborted,true);finishClose();await sweeping;await wait();
 });
 
-test('cadastro preempts only ungranted passive/posting requests, one CT request at a time',async()=>{
- for(const purpose of ['virtus','publish']){
+test('cadastro preempts ungranted automatic work, one CT request at a time',async()=>{
+ for(const [purpose,intent,urgent] of [['virtus','observe',false],['publish','observe',false],['virtus','reply',false],['virtus','reply',true]]){
   let first=true,pending=0,peak=0;const calls=[],b=new Coordinator({acquire:async o=>{peak=Math.max(peak,++pending);calls.push(o.nome);try{if(o.nome==='regular'&&first){first=false;o.onWait({state:'queued'});return await new Promise((resolve,reject)=>o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true}))}return handle()}finally{pending--}}});
-  b.enqueue(job('regular',purpose),'w');await wait();b.enqueue(job('register','provision'),'w');await b.sweep();await settled(b,2);assert.deepEqual(calls,['regular','register','regular']);assert.equal(peak,1);
+  b.enqueue({...job('regular',purpose,intent),urgent},'w');await wait();b.enqueue(job('register','provision'),'w');await b.sweep();await settled(b,2);assert.deepEqual(calls,['regular','register','regular']);assert.equal(peak,1);
  }
 });
 
-test('cadastro yields to a ready conversation once and then finishes admission despite new ordinary replies',async()=>{
+test('cadastro finishes admission despite continuous ordinary and urgent automatic replies',async()=>{
  let attempts=0,grant;const calls=[],b=new Coordinator({acquire:async o=>{calls.push(o.nome);if(o.purpose==='provision'){attempts++;o.onWait({state:'queued'});return new Promise((resolve,reject)=>{grant=()=>resolve(handle());o.signal.addEventListener('abort',()=>reject(o.signal.reason),{once:true})})}return handle()}});
- b.enqueue(job('register','provision'),'w');await wait();b.enqueue(job('first','virtus','reply'),'w');await b.sweep();for(let i=0;i<100&&attempts<2;i++)await wait();assert.equal(attempts,2);
- b.enqueue(job('second','virtus','reply'),'w');await b.sweep();assert.equal(b.acquiring.abort.signal.aborted,false);grant();await settled(b,3);assert.deepEqual(calls,['register','first','register','second']);
+ b.enqueue(job('register','provision'),'w');await wait();b.enqueue(job('first','virtus','reply'),'w');await b.sweep();assert.equal(attempts,1);
+ b.enqueue({...job('second','virtus','reply'),urgent:true},'w');await b.sweep();assert.equal(b.acquiring.abort.signal.aborted,false);grant();await settled(b,3);assert.deepEqual(calls,['register','second','first']);
 });

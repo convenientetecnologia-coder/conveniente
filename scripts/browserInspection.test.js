@@ -15,3 +15,12 @@ test('lost chair prevents both DOM and screenshot capture',async()=>{
  const browser={isConnected:()=>true,pages:async()=>[page],__ctVirtusProxy:{snapshot:()=>({state:'online'}),turn:{lease:{snapshot:()=>({healthy:true})}}}};
  await assert.rejects(inspect({browser,assertHealthy:()=>{throw Error('offline')}}),/offline/);assert.equal(touched,0);
 });
+
+test('cadastro inspection reuses its healthy authentication chair and never requests a human chair',async()=>{
+ let checked=0,touched=0;
+ const page={url:()=> 'https://mbasic.facebook.com/login/',evaluate:async()=>{touched++;return {path:'/login/'}},screenshot:async()=>Buffer.from('jpeg')};
+ const browser={isConnected:()=>true,pages:async()=>[page],__ctCadastroProxy:{assertHealthy:()=>checked++}};
+ const out=await inspect({browser,assertHealthy:()=>checked++});assert.equal(out.inspection,true);assert.equal(touched,1);assert.equal(checked,4);
+ browser.__ctCadastroProxy.assertHealthy=()=>{throw Error('cadastro_proxy_transport_unhealthy')};
+ await assert.rejects(inspect({browser,assertHealthy:()=>checked++}),/transport_unhealthy/);assert.equal(touched,1);
+});

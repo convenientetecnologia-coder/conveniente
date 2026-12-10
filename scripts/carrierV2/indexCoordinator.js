@@ -1,5 +1,5 @@
 'use strict';
-const priority=job=>job.urgent?100000:job.intent==='reply'||job.intent==='human'?120:job.purpose==='provision'?90:job.intent==='warm'?60:job.intent==='engaged'?30:0;
+const priority=job=>job.intent==='human'?300:job.purpose==='provision'?250:job.urgent?200:job.intent==='reply'?120:job.intent==='warm'?60:job.intent==='engaged'?30:0;
 const primary=job=>['virtus','publish','provision'].includes(job.purpose);
 class Coordinator{
  constructor({acquire,clock=Date.now,audit=()=>{},limit=2000,stallMs=180000,queuedYieldMs=30000,openingPending=()=>false}={}){
@@ -13,7 +13,7 @@ class Coordinator{
   const existing=this.jobs.get(input.id);if(existing){this.owned(input.id,owner);if(existing.nome!==input.nome||existing.purpose!==input.purpose||existing.intent!==(input.intent||'observe'))throw Error('proxy_job_conflict');existing.seen=this.clock();return this.public(existing)}
   this.prune();if(this.jobs.size>=this.limit)throw Error('proxy_index_queue_full');
   const job={id:input.id,nome:input.nome,purpose:input.purpose,intent:input.intent||'observe',urgent:input.urgent===true&&input.purpose==='virtus'&&input.intent==='reply',hotUntil:Number(input.hotUntil)||0,messageIsolation:input.messageIsolation===true,observationRecovery:input.observationRecovery===true,authenticationRecovery:input.authenticationRecovery===true,owner,ready,alive,at:this.clock(),seen:this.clock(),state:'queued',abort:new AbortController(),tail:Promise.resolve()};
-  this.jobs.set(job.id,job);this.event('queued',job);if(job.urgent&&this.acquiring&&!this.acquiring.urgent&&!this.acquiring.handle){this.acquiring.requeueAfterYield=true;this.acquiring.abort.abort(Error('proxy_priority_yield'));this.event('priority_yield',this.acquiring,{forJob:job.id})}this.kick();return this.public(job);
+  this.jobs.set(job.id,job);this.event('queued',job);if(job.urgent&&this.acquiring&&!this.acquiring.urgent&&!this.acquiring.handle&&this.acquiring.purpose!=='provision'&&this.acquiring.intent!=='human'){this.acquiring.requeueAfterYield=true;this.acquiring.abort.abort(Error('proxy_priority_yield'));this.event('priority_yield',this.acquiring,{forJob:job.id})}this.kick();return this.public(job);
  }
  owned(id,owner){const job=this.jobs.get(id);if(!job)throw Error('proxy_job_not_found');if(job.owner!==owner)throw Error('proxy_job_owner_mismatch');return job}
  poll(id,owner){const job=this.owned(id,owner);job.seen=this.clock();return this.public(job)}
@@ -29,7 +29,7 @@ class Coordinator{
   // Finish the actual opening barrier before spending another warm turn on
   // accounts that already completed startup. Granted chairs are untouched.
   const opening=primaryQueue.find(j=>j.purpose==='virtus'&&j.intent==='warm'&&this.openingPending(j.nome));
-  const job=queue.find(j=>j.urgent)||queue.find(j=>j.intent==='human')||queue.find(j=>j.purpose==='virtus'&&j.intent==='reply')||queue.find(j=>j.purpose==='provision')||opening||(preferred&&(!primaryQueue.length||primary(preferred))?preferred:null)||primaryQueue[0]||queue[0];if(!job)return;
+  const job=queue.find(j=>j.intent==='human')||queue.find(j=>j.purpose==='provision')||queue.find(j=>j.urgent)||queue.find(j=>j.purpose==='virtus'&&j.intent==='reply')||opening||(preferred&&(!primaryQueue.length||primary(preferred))?preferred:null)||primaryQueue[0]||queue[0];if(!job)return;
   this.nextAfterYield=null;
   if(!job.alive()||now-job.seen>90000){job.state='canceled';job.ended=now;this.event('canceled',job,{reason:'worker_unavailable'});this.kick();return}
   this.acquiring=job;job.state='acquiring';job.acquireStartedAt=this.clock();job.progressAt=this.clock();job.waitState='requesting';this.event('requesting',job);
@@ -73,7 +73,7 @@ class Coordinator{
  async sweep(){
   const pending=this.acquiring;
   const registration=[...this.jobs.values()].find(j=>j.state==='queued'&&j.purpose==='provision'&&!this.activeAccounts.has(j.nome)&&j.alive()&&this.clock()-j.seen<=90000);
-  if(registration&&pending?.state==='acquiring'&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&!pending.urgent&&pending.intent!=='human'&&!(pending.purpose==='virtus'&&pending.intent==='reply')&&pending.purpose!=='provision'){
+  if(registration&&pending?.state==='acquiring'&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&pending.intent!=='human'&&pending.purpose!=='provision'){
    this.nextAfterYield=registration.id;pending.requeueAfterYield=true;this.event('cadastro_priority_yield',pending,{forJob:registration.id});pending.abort.abort(Error('proxy_cadastro_priority_yield'));
   }
   const primaryReady=[...this.jobs.values()].filter(j=>j.state==='queued'&&primary(j)&&!this.activeAccounts.has(j.nome)&&j.alive()&&this.clock()-j.seen<=90000).sort((a,b)=>Number(b.urgent)-Number(a.urgent)||priority(b)-priority(a)||a.at-b.at)[0];
@@ -83,7 +83,7 @@ class Coordinator{
    this.nextAfterYield=primaryReady.id;pending.requeueAfterYield=true;this.event('primary_priority_yield',pending,{forJob:primaryReady.id});pending.abort.abort(Error('proxy_primary_priority_yield'));
   }
   const reply=[...this.jobs.values()].filter(j=>j.state==='queued'&&j.purpose==='virtus'&&j.intent==='reply'&&!this.activeAccounts.has(j.nome)&&j.alive()&&this.clock()-j.seen<=90000).sort((a,b)=>Number(b.urgent)-Number(a.urgent)||a.at-b.at)[0];
-  if(reply&&pending?.state==='acquiring'&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&!pending.urgent&&pending.intent!=='human'&&!(pending.purpose==='virtus'&&pending.intent==='reply')&&(!['publish','provision'].includes(pending.purpose)||(pending.queuedYields||0)<1)){
+  if(reply&&pending?.state==='acquiring'&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&!pending.urgent&&pending.intent!=='human'&&pending.purpose!=='provision'&&!(pending.purpose==='virtus'&&pending.intent==='reply')&&(pending.purpose!=='publish'||(pending.queuedYields||0)<1)){
    this.nextAfterYield=reply.id;pending.requeueAfterYield=true;if(['publish','provision'].includes(pending.purpose))pending.queuedYields=(pending.queuedYields||0)+1;this.event('reply_priority_yield',pending,{forJob:reply.id});pending.abort.abort(Error('proxy_reply_priority_yield'));
   }
   if(pending?.state==='acquiring'&&!pending.handle&&!pending.abort.signal.aborted&&pending.waitState==='queued'&&pending.purpose==='publish'&&pending.intent!=='human'&&!pending.urgent&&(pending.queuedYields||0)<1&&this.clock()-pending.acquireStartedAt>=this.queuedYieldMs){
@@ -106,7 +106,7 @@ class Coordinator{
    }catch(error){job.error=String(error.message||error)}
   }this.prune();this.kick()}finally{this.sweeping=false}
  }
- snapshot(){const jobs=[...this.jobs.values()];return {owner:'index',schedulingPolicy:'primary-business-cadastro-v2',pendingCt:this.acquiring?1:0,acquiringTicket:this.acquiring?.id||null,activeAccounts:[...this.activeAccounts],queued:jobs.filter(j=>j.state==='queued').length,active:jobs.filter(j=>j.state==='granted').length,releasing:jobs.filter(j=>j.state==='releasing').length,jobs:jobs.filter(j=>!j.ended||j===this.acquiring).map(j=>({ticket:j.id,nome:j.nome,purpose:j.purpose,intent:j.intent,state:j.state,hasHandle:!!j.handle,closing:!!j.closing,aborted:j.abort.signal.aborted,error:j.error||null,requeueAfterYield:!!j.requeueAfterYield,workerSeenAgeMs:this.clock()-j.seen,waitMs:this.clock()-j.at,waitState:j.waitState||null,silentMs:j===this.acquiring?this.clock()-j.progressAt:null}))}}
+ snapshot(){const jobs=[...this.jobs.values()];return {owner:'index',schedulingPolicy:'cadastro-first-v3',pendingCt:this.acquiring?1:0,acquiringTicket:this.acquiring?.id||null,activeAccounts:[...this.activeAccounts],queued:jobs.filter(j=>j.state==='queued').length,active:jobs.filter(j=>j.state==='granted').length,releasing:jobs.filter(j=>j.state==='releasing').length,jobs:jobs.filter(j=>!j.ended||j===this.acquiring).map(j=>({ticket:j.id,nome:j.nome,purpose:j.purpose,intent:j.intent,state:j.state,hasHandle:!!j.handle,closing:!!j.closing,aborted:j.abort.signal.aborted,error:j.error||null,requeueAfterYield:!!j.requeueAfterYield,workerSeenAgeMs:this.clock()-j.seen,waitMs:this.clock()-j.at,waitState:j.waitState||null,silentMs:j===this.acquiring?this.clock()-j.progressAt:null}))}}
 }
 let singleton;
 function instance(){if(!singleton){singleton=new Coordinator({audit:row=>require('../provisionAudit').append(row),openingPending:require('./openingAdmission').reader()});const timer=setInterval(()=>singleton.sweep().catch(()=>{}),5000);timer.unref()}return singleton}
