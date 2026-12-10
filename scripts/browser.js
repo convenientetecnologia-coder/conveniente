@@ -7975,7 +7975,7 @@ async function hackedAssistStep(page, { newPassword = '', maxWaitMs = 45_000, tr
   const start = Date.now();
   const budget = Math.max(2_000, Number(maxWaitMs || 0) || 0);
   const minTries = Math.max(1, Number(tries || 0) || 0);
-  const pass = String(newPassword || '').trim();
+  const pass = ''; // Password creation belongs to the operator.
   try {
     const href = (page && typeof page.url === 'function') ? (page.url() || '') : '';
     const isFbOrMsg = /(^https?:\/\/)?(www\.)?(facebook|messenger)\.com/i.test(href);
@@ -7984,6 +7984,8 @@ async function hackedAssistStep(page, { newPassword = '', maxWaitMs = 45_000, tr
 
   const attemptOnce = async () => {
     try {
+      const security=await page.evaluate(require('./accountSecurityGate').inspect);
+      if(security.state==='password')return {ok:false,error:'account_security:password_change_required'};
       return await page.evaluate((pass) => {
         function norm(s){ try{ return (s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase(); }catch{return String(s||'').toLowerCase();} }
         const bodyTxt = norm(document.body ? (document.body.innerText || document.body.textContent || '') : '');

@@ -1475,6 +1475,12 @@ module.exports = (app, workerClient, fileStore) => {
 
       // Atualiza manifest (fonte de verdade do perfil)
       let cookiesUpdated = false;
+      let authUpdate = null;
+      const prepareStockAuth = (before, after) => {
+        const next = require('./passwordRenewal').prepareUpdate(before, after);
+        authUpdate = next.stockAuthUpdate?.pending ? next.stockAuthUpdate : null;
+        return next;
+      };
       if (cookiesInput) {
         const cookiesArr = require('./utils').normalizeCookies(cookiesInput);
         if (
@@ -1487,23 +1493,25 @@ module.exports = (app, workerClient, fileStore) => {
         cookiesUpdated = true;
         await manifestStore.update(nome, (m) => {
           m = m || {};
+          const before = { ...m };
           m.cookies = cookiesArr;
           if (label) m.label = label;
           if (login != null) m.login = login;
           if (password != null) m.password = password;
           if (twoFaIn) m.twoFa = twoFaIn;
           if (recoveryEmailIn) m.recoveryEmail = recoveryEmailIn;
-          return applyPreset(m);
+          return prepareStockAuth(before, applyPreset(m));
         });
       } else {
         await manifestStore.update(nome, (m) => {
           m = m || {};
+          const before = { ...m };
           if (label) m.label = label;
           if (login != null) m.login = login;
           if (password != null) m.password = password;
           if (twoFaIn) m.twoFa = twoFaIn;
           if (recoveryEmailIn) m.recoveryEmail = recoveryEmailIn;
-          return applyPreset(m);
+          return prepareStockAuth(before, applyPreset(m));
         });
       }
 
@@ -1529,8 +1537,22 @@ module.exports = (app, workerClient, fileStore) => {
         } catch {}
       }
 
-      // Se cookies mudaram, SOMENTE reinjeta via configure (worker) quando explicitamente solicitado.
-      if (cookiesUpdated && applyCookies) {
+      // Store auth changes before queuing cadastro. Only its healthy chair may
+      // touch the browser. An unacknowledged push can safely retry this step.
+      if (authUpdate) {
+        const saved = await manifestStore.read(nome);
+        if (saved?.stockAuthUpdate?.id !== authUpdate.id) throw Error('stock_auth_update_not_saved');
+        await fileStore.withDesiredFileLockUpdate(d => {
+          if (!d.perfis?.[nome]) throw Error('perfil inexistente');
+          d.perfis[nome] = require('./passwordRenewal').queue(d.perfis[nome], authUpdate);
+          return d;
+        });
+        await manifestStore.update(nome, m => m.stockAuthUpdate?.id === authUpdate.id
+          ? { ...m, stockAuthUpdate: { ...m.stockAuthUpdate, pending: false, queuedAt: Date.now() } } : m);
+      }
+
+      // Compatibility for an explicit apply request with unchanged credentials.
+      if (!authUpdate && cookiesUpdated && applyCookies) {
         try {
           const resp = await workerClient.sendWorkerCommand('configure', { nome }, { timeoutMs: 180000 });
           if (!resp || resp.ok !== true) {
@@ -1544,7 +1566,8 @@ module.exports = (app, workerClient, fileStore) => {
       return res.json({
         ok: true,
         cookiesUpdated: !!cookiesUpdated,
-        applied: !!(cookiesUpdated && applyCookies),
+        applied: !!(!authUpdate && cookiesUpdated && applyCookies),
+        loginQueued: !!authUpdate,
         uaPresetId: presetApplied ? String(presetApplied.id) : null
       });
     } catch (e) {

@@ -6,7 +6,7 @@ function admissionRescue(want,manifest,bootAt){
  return {transport,abandoned};
 }
 function eligible(want,manifest,{bootAt=0}={}){
- if(!want||want.provisioningPending||want.humanHold)return false;
+ if(!want||want.provisioningPending||want.humanHold||manifest?.accountFlags?.passwordChangeRequired)return false;
  const flow=manifest?.loginFlow||{};
  const rescue=admissionRescue(want,manifest,bootAt);
  const freshTechnical=require('./stockProvisionRetry').isTransient(flow.error)&&Number(flow.at)>Number(want.credentialRecoveryFlowAt||0)&&Number(flow.at)>Number(want.provisioningResult?.at||0);

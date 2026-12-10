@@ -9,6 +9,8 @@ function inspect(){
  const dialog=[...document.querySelectorAll('[role="dialog"],[aria-modal="true"]')].filter(visible).find(e=>prompt.test(norm(e.innerText)));
  const security=headings.some(t=>prompt.test(t))||(!social&&prompt.test(text)&&/restringimos sua conta|pode ter sido (?:invadida|hackeada)|provar que esta conta|belongs to you/.test(text));
  const gateText=dialog?norm(dialog.innerText):!social?text:headings.join(' ');
+ const newPassword=/agora crie uma nova senha|inserir nova senha|(?:now )?create a new password/.test(gateText);
+ if(!social&&newPassword&&(/(?:sua )?(?:antiga|old) senha|senha.{0,30}nao e mais segura|old password|no longer secure|salvar alteracoes|save changes/.test(gateText)||[...document.querySelectorAll('input[type="password"]')].some(visible)))return {state:'password',reason:'password_change_required'};
  if(!social&&/verifique seu email|verifique seu e-mail|check your email|confirm your email/.test(text)&&/codigo|code/.test(text)&&[...document.querySelectorAll('input')].some(visible))return {state:'code',email:true,reason:'account_code_email'};
  const verification=security||!social&&/\/checkpoint|\/two_step_verification|\/auth_platform/.test(location.pathname);
  if(verification&&/selfie.{0,50}video|video.{0,50}selfie|grave (?:um|uma).{0,25}video/.test(gateText))return {state:'selfie',reason:'identity_confirm_selfie'};
@@ -32,7 +34,7 @@ async function check({page,nome,advance=true,clock=Date.now,sleep=ms=>new Promis
   const until=clock()+timeoutMs;let readySince=null;
   while(clock()<until){
    await sleep(500);current=await page.evaluate(inspect);
-   if(['entry','code','selfie','device'].includes(current.state))break;
+   if(['entry','code','selfie','device','password'].includes(current.state))break;
    if(current.state==='none'){if(readySince===null)readySince=clock();if(clock()-readySince>=2000)break}else readySince=null;
   }
  }
@@ -49,15 +51,16 @@ async function check({page,nome,advance=true,clock=Date.now,sleep=ms=>new Promis
     if(scope===document&&[...document.querySelectorAll('[role="grid"],[role="feed"]')].some(visible))return false;
     for(const e of scope.querySelectorAll('button,[role="button"],a[role="link"]')){const r=e.getBoundingClientRect(),s=getComputedStyle(e);if(r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&['comecar','iniciar etapas de seguranca','get started','start security steps'].includes(norm(e.getAttribute('aria-label')||e.innerText))){e.click();return true}}return false;
    });
-   if(clicked){const until=clock()+timeoutMs;let readySince=null;while(clock()<until){await sleep(500);current=await page.evaluate(inspect);if(['code','selfie','device'].includes(current.state))break;if(current.state==='none'){if(readySince===null)readySince=clock();if(clock()-readySince>=2000)break}else readySince=null;}}
+   if(clicked){const until=clock()+timeoutMs;let readySince=null;while(clock()<until){await sleep(500);current=await page.evaluate(inspect);if(['code','selfie','device','password'].includes(current.state))break;if(current.state==='none'){if(readySince===null)readySince=clock();if(clock()-readySince>=2000)break}else readySince=null;}}
   }
  }
- if(['selfie','code','device'].includes(current.state)){await persist(nome,current);return {ok:false,...current};}
+ if(['selfie','code','device','password'].includes(current.state)){await persist(nome,current);return {ok:false,...current};}
  if(current.state!=='none')return {ok:false,...current,reason:'security_step_unconfirmed'};
  return {ok:true,state:'ready'};
 }
 async function save(nome,state){
  await require('./manifestStore').update(nome,man=>{man=man||{};const f=man.accountFlags=man.accountFlags||{};
+  if(state.state==='password')return require('./passwordRenewal').mark(man);
   if(state.state==='code'){f.accountCodeEmail=state.email===true;f.accountCodePhone=state.phone===true;f.accountCodeWhatsapp=state.whatsapp===true;f.accountCodeAt=Date.now();f.accountCodeReason=state.reason;f.identityRequired=false;f.identitySubmitted=false;}
   else if(state.state==='selfie'){f.identityRequired=true;f.identityRequiredAt=Date.now();f.identityRequiredSource='account_security_gate';}
   // Operator policy: an explicit device-unlock mismatch joins the existing
@@ -70,6 +73,7 @@ async function save(nome,state){
 }
 function fromFlags(flags={}){
  if(flags.banned)return 'banned';
+ if(flags.passwordChangeRequired)return 'password_change_required';
  if(flags.accountCodeEmail||flags.accountCodePhone||flags.accountCodeWhatsapp)return 'account_code';
  if(flags.identityRequired||flags.identitySubmitted)return 'identity_required';
  if(flags.captchaCheckpoint)return 'captcha_checkpoint';

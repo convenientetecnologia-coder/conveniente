@@ -1,6 +1,7 @@
 'use strict';
 const retry = require('./stockProvisionRetry');
 const labels = {
+  awaiting_new_password: 'Aguardando nova senha',
   queued: 'Login: na fila', waiting_proxy: 'Login: aguardando proxy', cookies: 'Login: cookies',
   continue: 'Login: continuar', continue_loading: 'Login: carregando após continuar', password: 'Login: senha', credentials: 'Login: e-mail e senha',
   verifying: 'Login: verificando', welcome_loading: 'Login: concluindo boas-vindas', technical_wait: 'Login: falha técnica',
@@ -29,6 +30,7 @@ function evolve(previous, event, now = Date.now()) {
 }
 function summarize(profile) {
   const p = profile || {}, reason = String(p.loginReason || '').toLowerCase();
+  if(p.passwordChangeRequired)return {key:'awaiting_new_password',label:labels.awaiting_new_password,cls:'warn',at:p.passwordChangeRequiredAt||null,error:null};
   if (p.accountCodeEmail || p.accountCodePhone || p.accountCodeWhatsapp || p.whatsappConfirm || p.banned || p.captchaCheckpoint || p.marketplaceDisabled || p.twoFactor || p.idVirtus || p.identityRequired || p.identitySubmitted || /captcha|checkpoint|identity|two_factor|2fa|consent|hacked_review|password_reset/.test(reason)&&p.loginFlow?.error!=='account_security:device_unlock_required') return null;
   const flow = p.loginFlow || {};
   const confirmedAt = Number(p.authenticatedAt || 0);

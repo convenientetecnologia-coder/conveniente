@@ -9,6 +9,7 @@ function inspect() {
   if (!document.body || document.readyState === 'loading') return { kind: 'loading' };
   const text = String(document.body.innerText || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   if (/err_(internet_disconnected|proxy_connection_failed|tunnel_connection_failed|connection_reset)/.test(text)) return { kind: 'network_error' };
+  if(/agora crie uma nova senha|inserir nova senha|(?:now )?create a new password/.test(text)&&/(^|\.)(facebook|messenger)\.com$/.test(location.hostname)&&![...document.querySelectorAll('[role="grid"],[role="feed"]')].some(visible))return {kind:'password_change_required'};
   const inputs = [...document.querySelectorAll('input')].filter(visible);
   if (inputs.some(e => /pin/i.test(e.getAttribute('aria-label') || '') || e.id === 'mw-numeric-code-input-prevent-composer-focus-steal')) return { kind: 'pin' };
   const password = inputs.find(e => e.name === 'pass' || e.id === 'pass' || e.type === 'password');
@@ -27,7 +28,7 @@ async function submit(page, { login, password, openFresh, onProgress = async () 
   const probe = async () => {
     while(Date.now()-stageStarted<stageTimeoutMs){
       await require('./interactionLease').wait(page);
-      try { return await page.evaluate(inspect); }
+      try { const state=await page.evaluate(inspect);if(state.kind==='password_change_required')throw Error('account_security:password_change_required');return state; }
       catch(error){
         if(!/execution context was destroyed|cannot find context|cannot find execution context|inspected target navigated|context.*destroyed/i.test(String(error.message||error)))throw error;
         await new Promise(r=>setTimeout(r,250));

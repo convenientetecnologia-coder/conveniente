@@ -2151,12 +2151,13 @@ function refuseOutsideCadastroMark(nome) {
 }
 
 async function recordLoginFlow(nome,event){
- await manifestStore.update(nome,m=>(m?.accountFlags?.captchaCheckpoint===true||m?.accountFlags?.whatsappConfirm===true||m?.accountFlags?.accountCodeEmail===true||m?.accountFlags?.accountCodePhone===true||m?.accountFlags?.accountCodeWhatsapp===true)?m:({...m,loginFlow:require('./loginFlowState').evolve(m?.loginFlow,event)}));
+ await manifestStore.update(nome,m=>(m?.accountFlags?.passwordChangeRequired===true||m?.accountFlags?.captchaCheckpoint===true||m?.accountFlags?.whatsappConfirm===true||m?.accountFlags?.accountCodeEmail===true||m?.accountFlags?.accountCodePhone===true||m?.accountFlags?.accountCodeWhatsapp===true)?m:({...m,loginFlow:require('./loginFlowState').evolve(m?.loginFlow,event)}));
  if(event?.error&&require('./stockProvisionRetry').isTransient(event.error))_cadastroCredentialRecoveryDone=false;
 }
 
 async function setLoginRequiredFlag(nome, { reason = '', source = '' } = {}) {
   if(/^(?:account_security:)?(?:account_code_|device_unlock_required$)/.test(String(reason)))return;
+  if(require('./passwordRenewal').required(reason))return;
   if(require('./stockProvisionRetry').isTransient(reason))return;
   if (refuseOutsideCadastroMark(nome)) return;
   // Guardrail enterprise: identidade (selfie/vídeo) não deve virar "loginRequired" genérico.
@@ -2246,6 +2247,7 @@ async function setLoginRequiredFlag(nome, { reason = '', source = '' } = {}) {
 // Regra enterprise: NÃO re-tentar automaticamente em loop; só "Retomar trabalho" libera nova tentativa.
 async function setLoginRemediateFailedFlag(nome, { reason = '', source = '', stage = '' } = {}) {
   if(/^(?:account_security:)?(?:account_code_|device_unlock_required$)/.test(String(reason)))return;
+  if(require('./passwordRenewal').required(reason))return;
   if(require('./stockProvisionRetry').isTransient(reason))return;
   try {
     await manifestStore.update(nome, (man) => {
@@ -12545,6 +12547,10 @@ async function completeAccountProvisioning(nome, source, {verifiedAuth=false}={}
 }
 
 async function finishAccountProvisioningResult(nome,result){
+  if(require('./passwordRenewal').required(result?.error)) {
+    await manifestStore.update(nome,m=>require('./passwordRenewal').mark(m));
+    invalidateAccountFlagsCache(nome);
+  }
   if (result?.ok !== true && ['captcha_checkpoint','checkpoint_captcha','captcha_after_cookie_continue_password'].includes(result?.error)) {
     await setCaptchaCheckpointFlag(nome, {
       reason: result.error,
@@ -13640,6 +13646,7 @@ const handlers = {
 },
 
   async configure({ nome, operator, manualAuthRecovery = /^admin_configure:/.test(String(operator||'')) } = {}) {
+    if((await readAccountFlags(nome)).passwordChangeRequired)return {ok:false,error:'account_security:password_change_required'};
     if (!require('./accountProvisioningState').cadastroIsWriting()) {
       const bound = this && typeof this.configure === 'function' ? this.configure.bind(this) : null;
       if (bound) return require('./accountProvisioningState').runAsCadastro(() => bound({ nome, operator, manualAuthRecovery }));
@@ -14579,6 +14586,7 @@ const handlers = {
   // ===== NOVO: login_remediate (cookies -> login/senha -> humano) =====
   async login_remediate({ nome, operator, options } = {}) {
     if(options?.inspectOnly===true)return require('./browserInspection').inspect({browser:controllers.get(nome)?.browser});
+    if((await readAccountFlags(nome)).passwordChangeRequired)return {ok:false,error:'account_security:password_change_required'};
     if (!require('./accountProvisioningState').cadastroIsWriting()) {
       const bound = this && typeof this.login_remediate === 'function' ? this.login_remediate.bind(this) : null;
       if (bound) return require('./accountProvisioningState').runAsCadastro(() => bound({ nome, operator, options }));
@@ -18062,7 +18070,7 @@ perfis.push({
   lastSwapAt: robeMeta[nome]?.lastSwapAt || null,
   lastSwapPeer: robeMeta[nome]?.lastSwapPeer || null,
   swapCooldown: typeof robeMeta[nome]?.swapCooldown === 'number' ? robeMeta[nome].swapCooldown : null,
-  whyNotOpen: (man?.accountFlags?.accountCodeEmail||man?.accountFlags?.accountCodePhone||man?.accountFlags?.accountCodeWhatsapp)?'account_code':robeMeta[nome]?.whyNotOpen || null,
+  whyNotOpen: man?.accountFlags?.passwordChangeRequired?null:(man?.accountFlags?.accountCodeEmail||man?.accountFlags?.accountCodePhone||man?.accountFlags?.accountCodeWhatsapp)?'account_code':robeMeta[nome]?.whyNotOpen || null,
   loginRequired,
   loginReason,
   loginSource,

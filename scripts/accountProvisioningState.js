@@ -9,6 +9,7 @@ function manualRetry(want){
  return {...keep,provisioningPending:true,provisioningAttempts:0,provisioningNextAt:0,provisioningPreviousResult:result};
 }
 function restriction(error){
+ if(require('./passwordRenewal').required(error))return 'password_change_required';
  if(require('./stockProvisionRetry').isTransient(error))return null;
  const e=String(error||'').toLowerCase();
  if(/^(?:login_form_not_found|login_result_missing|login_submit_failed|session_not_saved)$/.test(e))return null;

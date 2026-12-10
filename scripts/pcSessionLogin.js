@@ -1143,6 +1143,7 @@ async function waitForLoginImageCaptcha(page) {
 }
 
 async function attemptCredentialRelogin(page, nome, { login, password, onProgress = async () => {} } = {}) {
+  await require('./accountSecurityGate').assertAllowed(page,nome);
   const user = String(login || '').trim();
   const pass = String(password || '').trim();
   if (!user || !pass) return { ok: false, error: 'missing_credentials' };
