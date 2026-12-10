@@ -10,5 +10,9 @@ test('Chrome detects both observed card layouts without dialogs and excludes mes
   await page.setContent('<main><section><h2>PIN incorreto inserido muitas vezes</h2><p>Ao criar um novo backup, você salva as mensagens deste dispositivo.</p><div role="button" aria-label="Criar novo backup" tabindex="0"><span>Criar novo backup</span></div></section></main>');assert.equal((await page.evaluate(inspect)).kind,'pin_attempts_exhausted');
   await page.setContent('<main><section><h2>Você pode tentar novamente em 1 hora, 50 minutos, 55 segundos</h2><p>Você tem mais 1 tentativa para inserir o PIN.</p><button>Usar código de uso único</button></section></main>');assert.equal((await page.evaluate(inspect)).kind,'pin_retry_cooldown');
   for(const html of ['<div role="row"><h2>PIN incorreto inserido muitas vezes</h2><button>Criar novo backup</button></div>','<section style="display:none"><h2>PIN incorreto inserido muitas vezes</h2><button>Criar novo backup</button></section>','<div role="row">PIN incorreto inserido muitas vezes</div><button>Criar novo backup</button>']){await page.setContent(html);assert.equal((await page.evaluate(inspect)).present,false);}
+  for(const wrapper of ['aria-hidden="true"','inert','style="height:0;overflow:hidden"','style="position:absolute;left:-2000px;width:300px"']){
+   await page.setContent('<section '+wrapper+'><h2>PIN incorreto inserido muitas vezes</h2><button>Criar novo backup</button></section><main>Marketplace</main>');
+   assert.equal((await page.evaluate(inspect)).present,false,wrapper);
+  }
  }finally{await browser.close()}
 });
