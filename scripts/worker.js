@@ -1861,6 +1861,13 @@ async function captureLoginRequiredEvidence(nome, page, lr) {
 
 const lockProfileAction = require('./profileActionLock').createProfileActionLock({onWait:detail=>provisionAudit.append({ts:Date.now(),event:'profile_action_waiting',...detail})}).run;
 const admitDeltaReply = require('./replyIngress').create();
+const admitDeltaCityCollect = require('./replyIngress').create({reason:'account_city_collect_inflight'});
+const priorityProfileAction = require('./proxyPriorityAdmission').create({
+  lock:lockProfileAction,
+  getProxy:nome=>controllers.get(nome)?.browser?.__ctVirtusProxy,
+  cancelPending:nome=>require('./carrierV2/indexClient').cancelPending(nome),
+  skipPosting:nome=>robeQueue.skip?.(nome),
+});
 
 // Guarda dedupe de entrada de comandos reply por conta (anti-triplicação em falso-timeout IPC).
 const __deltaReplyIngressIdsByAccount = new Map(); // nome -> Set(client_message_id)
@@ -15601,7 +15608,7 @@ const handlers = {
     const boot = await __deltaAwaitHostBootReady();
     if (!boot.ready) return { ok: false, error: 'host_boot_not_ready' };
     if(require('./proxyOpenBatch').holds())return {ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'};
-    return admitDeltaReply(nome,()=>lockProfileAction(nome, async () => {
+    return admitDeltaReply(nome,()=>priorityProfileAction(nome,'reply', async () => {
       if(require('./proxyOpenBatch').holds())return {ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'};
       const n = String(nome || '').trim();
       const tk = String(thread_key || '').trim();
@@ -15809,7 +15816,7 @@ const handlers = {
   }) {
     const boot = await __deltaAwaitHostBootReady();
     if (!boot.ready) return { ok: false, error: 'host_boot_not_ready' };
-    return lockProfileAction(nome, async () => {
+    return admitDeltaCityCollect(nome,()=>lockProfileAction(nome, async () => {
       const n = String(nome || '').trim();
       const tk = String(thread_key || '').trim();
       if (!n || !tk) return { ok: false, error: 'missing_nome_or_thread_key' };
@@ -15863,7 +15870,7 @@ const handlers = {
         try { logger.warn('[DELTA][HANDS] delta-force-city-collect-task exception', { nome: n, thread_key: tk, error: err }); } catch {}
         return { ok: false, error: err || 'force_collect_exception', account_login: n, thread_key: tk };
       }
-    });
+    }));
   },
 
   async ['anuncio-coleta-task']({ coletaId, conta, url, nome: nomeRota }) {
@@ -15988,7 +15995,7 @@ const handlers = {
       if (opened?.ok !== true) return opened;
       manualBrowserOpened=true;
     }
-    return lockProfileAction(nome, async () => {
+    return priorityProfileAction(nome,'human', async () => {
       logger.info('[HANDLER] invoke_human chamada', { nome });
 
       const withTimeout = (p, ms, label) => {
@@ -16271,7 +16278,8 @@ const handlers = {
   async ['human-resume']({ nome, noReconcile, proxyTurnOwned=false }) {
     const proxy=controllers.get(nome)?.browser?.__ctVirtusProxy;
     if(proxy){
-      return lockProfileAction(nome,()=>require('./proxyHumanControl').resume({ctrl:controllers.get(nome),
+      if(controllers.get(nome)?._proxyHumanResuming)return {ok:false,error:'human_resume_in_progress'};
+      return priorityProfileAction(nome,'human',()=>require('./proxyHumanControl').resume({ctrl:controllers.get(nome),
         read:()=>readJsonFile(desiredPath,{perfis:{}}).perfis?.[nome],
         update:fn=>fileStore.withDesiredFileLockUpdate(d=>{d.perfis=d.perfis||{};d.perfis[nome]=fn(d.perfis[nome]||{});return d}),
         guard:on=>syncDeltaHumanHoldBrowserGuard(nome,on,{reason:'proxy_manual_resume'}),

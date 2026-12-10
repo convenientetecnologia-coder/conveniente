@@ -107,7 +107,11 @@ async function create({nome,onState=()=>{},dependencies={}}){
     // A ready reply must request its higher-priority chair immediately instead
     // of waiting behind a passive visit that has not received any chair yet.
     if(intent==='reply')turn.cancelWaitingObservation();
-    return turn.run(intent,async lease=>{
+    // Queued runtime work can keep canObserve() false. Let that existing work
+    // repair an unverified inbox through the same bounded warm priority, rather
+    // than waiting for a separate observer that cannot start until it finishes.
+    const repair=['observe','engaged'].includes(intent)&&(!lastInbox||['incomplete','recovering_browser_document'].includes(lastInbox.state));
+    return turn.run(repair?'warm':intent,async lease=>{
       activeLease=lease;rotationPolicy=lease.snapshot().rotation||rotationPolicy;visitIntent=intent;visitReplied=false;
       try{
         const reconnectAt=Date.now();connectedAt=reconnectAt;

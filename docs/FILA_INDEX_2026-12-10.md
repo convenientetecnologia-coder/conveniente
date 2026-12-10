@@ -37,3 +37,28 @@ A coleta prolongada mostrou que alternar apenas pelo número de concessões não
 A política `cadastro-first-fair-v5` considera também os trabalhos longos ainda ativos: com dois deles em execução e caixa esperando há pelo menos cinco minutos, a próxima seleção protege a caixa atrasada. Humano, cadastro e coleta final urgente continuam antes dessa proteção. Uma recuperação recente de abertura/caixa incompleta ganha uma admissão prioritária finita; não perde essa admissão para respostas comuns, mas continua sujeita à prioridade de cadastro e coleta final. Recuperações contam no limite de duas concessões, para não perpetuarem uma fila própria. Nenhuma cadeira em andamento é cortada.
 
 Os testes preservam o contrato de uma única aquisição remota por servidor, vários trabalhos ativos, liberação/reconciliação, abertura inicial e isolamento de cadastro. A bateria conjunta passou em 103 testes. O ajuste complementar do detector de restrição de PIN também exclui áreas inertes/recortadas da interface; seu conjunto específico passou em 17 testes. Esses testes não substituem a confirmação da política carregada e a observação da frota após aplicar o pacote.
+# Continuação: espera anterior ao lock da conta
+
+Os registros reais de `profile_action_waiting` da Mãe 2 mostraram a conta
+`goiania-1796916878827` retida por `delta-force-city-collect-task` por mais de
+45 minutos. A tarefa aguardava admissão `observe`, enquanto novas coletas,
+uma resposta e o comando humano aguardavam o mesmo lock. Cancelar a espera
+somente dentro do comando humano não podia liberar seu antecessor.
+
+O worker agora cancela admissões passivas ainda sem cadeira antes de entrar
+no lock para uma resposta prioritária. Para humano/retorno, também cancela
+pedidos locais ainda não concedidos e remove postagem ainda na fila.
+Trabalhos com cadeira concedida continuam até a liberação normal. Coletas
+de cidade duplicadas por conta são rejeitadas como em andamento, permitindo
+ao CT retentar sem acumular cópias atrás de um timeout de IPC.
+
+Quando a caixa está incompleta ou seu transporte foi reconciliado, a tarefa
+de observação já existente pede a prioridade finita `warm` para conferir a
+caixa. Isso evita depender de um observador que não pode iniciar enquanto
+a fila interna está ocupada pela própria tarefa. Respostas e restrições
+confirmadas não são promovidas para essa prioridade de recuperação.
+
+Há testes com o lock e o turno reais para espera cancelada, cadeira ativa
+preservada, coletas duplicadas e recuperação com fila ocupada. O teste de
+admissão da recuperação falhou antes da mudança. A aplicação e a prova em
+execução devem ser registradas após observar a Mãe 2.

@@ -57,6 +57,26 @@ test('healthy inbox does not add another preparation to queued work',async()=>{
  assert.equal(await session.run('observe',async()=>true),true);assert.equal(await session.run('reply',async()=>true),true);await session.close();
 });
 
+test('a busy runtime repairing its unverified inbox requests warm admission without changing the action',async()=>{
+ for(const intent of ['observe','engaged']) {
+  const {session}=await operationalFixture({setObserverInterval:()=>({unref(){}}),clearObserverInterval(){}});
+  const acquire=session.turn.acquire,intents=[];session.turn.acquire=options=>{intents.push(options.intent);return acquire(options)};
+  session.noteInbox({ok:false,state:'incomplete',reason:'transport_reconciled_requires_inbox_check'});
+  session.startObserver({canObserve:()=>false,prepareInbox:async()=>({ok:true,state:'marketplace_ready'})});
+  let ran=0;assert.equal(await session.run(intent,async()=>{ran++;return 'collected'}),'collected');
+  assert.deepEqual(intents,['warm']);assert.equal(ran,1);assert.equal(session.snapshot().lastInbox.ok,true);await session.close();
+ }
+});
+
+test('repair priority does not promote replies or an account with an actual restriction',async()=>{
+ const {session}=await operationalFixture();const acquire=session.turn.acquire,intents=[];
+ session.turn.acquire=options=>{intents.push(options.intent);return acquire(options)};
+ session.noteInbox({ok:false,state:'incomplete'});await session.run('reply',async()=>true);
+ session.noteInbox({ok:false,state:'blocked',health:'pin'});await session.run('observe',async()=>true);
+ session.noteInbox({ok:true,state:'marketplace_ready'});await session.run('engaged',async()=>true);
+ assert.deepEqual(intents,['reply','observe','engaged']);await session.close();
+});
+
 test('a ready reply repairs a broken live document despite an older successful inbox check',async()=>{
  const {session,page,calls}=await operationalFixture({setObserverInterval:()=>({unref(){}}),clearObserverInterval(){}});
  let prepared=0,replied=0;
@@ -158,7 +178,7 @@ test('ready reply supersedes an ungranted passive visit without touching its bro
   const {session,calls}=await operationalFixture();const acquire=session.turn.acquire;
   let entered,passiveAction=false,replyAction=false,passiveAborted=false;
   const waiting=new Promise(resolve=>entered=resolve),cleanup=new AbortController();
-  session.turn.acquire=opts=>opts.intent===intent?new Promise((resolve,reject)=>{
+  session.turn.acquire=opts=>['warm','observe','engaged'].includes(opts.intent)?new Promise((resolve,reject)=>{
    opts.signal.addEventListener('abort',()=>{passiveAborted=true;reject(opts.signal.reason)},{once:true});entered();
   }):acquire(opts);
   const passive=session.run(intent,async()=>{passiveAction=true},{signal:cleanup.signal});
