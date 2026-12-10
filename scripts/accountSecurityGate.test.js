@@ -23,7 +23,25 @@ for(const state of [{state:'code',phone:true,whatsapp:false,reason:'account_code
 test('security entry gets one bounded attempt; an unresolved screen never becomes healthy',async()=>{
  let now=0,clicks=0;const page={evaluate:async fn=>fn===gate.inspect?{state:'entry'}:(clicks++,true)};
  const options={nome:'test',page,clock:()=>now,sleep:async ms=>now+=ms,persist:async()=>{throw Error('not an identified restriction')}};
- assert.equal((await gate.check(options)).ok,false);assert.equal(clicks,1);assert.equal(now,45000);
+ assert.equal((await gate.check(options)).ok,false);assert.equal(clicks,1);assert.equal(now,120000);
+});
+
+test('security heading can precede its button, then the next code screen may load slowly on the same attempt',async()=>{
+ let now=0,clickedAt=null,saved,clicks=0;
+ const code={state:'code',phone:true,whatsapp:true,reason:'account_code_phone_whatsapp'};
+ const page={evaluate:async fn=>{
+  if(fn!==gate.inspect){clicks++;clickedAt=now;return true;}
+  if(clickedAt!==null)return now-clickedAt<60000?{state:'security'}:code;
+  return now<90000?{state:'security'}:{state:'entry'};
+ }};
+ const out=await gate.check({page,nome:'slow',clock:()=>now,sleep:async ms=>now+=ms,persist:async(n,value)=>saved=value});
+ assert.equal(now,150000);assert.equal(clicks,1);assert.equal(out.ok,false);assert.deepEqual(saved,code);assert.equal(out.reason,'account_code_phone_whatsapp');
+});
+
+test('a security page whose controls never mount stays unconfirmed, never becomes an invented restriction',async()=>{
+ let now=0;const page={evaluate:async()=>({state:'security'})};
+ const out=await gate.check({page,clock:()=>now,sleep:async ms=>now+=ms,persist:async()=>{throw Error('not a confirmed restriction')}});
+ assert.equal(now,120000);assert.equal(out.reason,'security_step_unconfirmed');assert.equal(out.ok,false);
 });
 test('ordinary page does not persist a restriction or click',async()=>{
  const result=await gate.check({nome:'test',page:{evaluate:async fn=>{assert.equal(fn,gate.inspect);return {state:'none'}}},persist:async()=>{throw Error('unexpected restriction')}});

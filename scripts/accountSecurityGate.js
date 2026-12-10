@@ -23,8 +23,18 @@ function inspect(){
  return entry?{state:'entry',reason:'account_security_entry'}:security?{state:'security',reason:'account_security_unresolved'}:{state:'none'};
 }
 const attempted=new WeakMap();
-async function check({page,nome,advance=true,clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),persist=save}){
+async function check({page,nome,advance=true,clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),persist=save,timeoutMs=120000}){
  let current=await page.evaluate(inspect);
+ // The checkpoint title and its controls mount separately. A recognized
+ // security page without its Start button is an unfinished step, not a verdict.
+ if(current.state==='security'&&advance){
+  const until=clock()+timeoutMs;let readySince=null;
+  while(clock()<until){
+   await sleep(500);current=await page.evaluate(inspect);
+   if(['entry','code','selfie'].includes(current.state))break;
+   if(current.state==='none'){if(readySince===null)readySince=clock();if(clock()-readySince>=2000)break}else readySince=null;
+  }
+ }
  if(current.state==='entry'&&advance){
   const last=attempted.get(page);
   if(last===undefined||clock()-last>=45000){
@@ -38,7 +48,7 @@ async function check({page,nome,advance=true,clock=Date.now,sleep=ms=>new Promis
     if(scope===document&&[...document.querySelectorAll('[role="grid"],[role="feed"]')].some(visible))return false;
     for(const e of scope.querySelectorAll('button,[role="button"],a[role="link"]')){const r=e.getBoundingClientRect(),s=getComputedStyle(e);if(r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&['comecar','iniciar etapas de seguranca','get started','start security steps'].includes(norm(e.getAttribute('aria-label')||e.innerText))){e.click();return true}}return false;
    });
-   if(clicked){const until=clock()+45000;let readySince=null;while(clock()<until){await sleep(500);current=await page.evaluate(inspect);if(['code','selfie'].includes(current.state))break;if(current.state==='none'){if(readySince===null)readySince=clock();if(clock()-readySince>=2000)break}else readySince=null;}}
+   if(clicked){const until=clock()+timeoutMs;let readySince=null;while(clock()<until){await sleep(500);current=await page.evaluate(inspect);if(['code','selfie'].includes(current.state))break;if(current.state==='none'){if(readySince===null)readySince=clock();if(clock()-readySince>=2000)break}else readySince=null;}}
   }
  }
  if(['selfie','code'].includes(current.state)){await persist(nome,current);return {ok:false,...current};}
