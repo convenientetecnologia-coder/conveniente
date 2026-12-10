@@ -15,10 +15,11 @@ function inspect(){
  if(!social&&/verifique seu email|verifique seu e-mail|check your email|confirm your email/.test(text)&&/codigo|code/.test(text)&&[...document.querySelectorAll('input')].some(visible))return {state:'code',email:true,reason:'account_code_email'};
  const verification=security||!social&&/\/checkpoint|\/two_step_verification|\/auth_platform/.test(location.pathname);
  if(verification&&/selfie.{0,50}video|video.{0,50}selfie|grave (?:um|uma).{0,25}video/.test(gateText))return {state:'selfie',reason:'identity_confirm_selfie'};
- if(security&&/codigo|code/.test(gateText)){
+ if(verification&&/codigo|code/.test(gateText)){
   const options=social&&!dialog?[]:[...(dialog||document).querySelectorAll('button,[role="button"],label,[role="radio"],li')].filter(visible).map(e=>norm(e.innerText));
-  const phone=options.some(t=>/codigo|code/.test(t)&&/telefone|phone/.test(t))||/(?:receb\w*|envi\w*|receive|send).{0,45}(?:codigo|code).{0,45}(?:telefone|phone)/.test(gateText);
-  const whatsapp=options.some(t=>/codigo|code/.test(t)&&/whatsapp/.test(t))||/(?:receb\w*|envi\w*|receive|send).{0,45}(?:codigo|code).{0,45}whatsapp/.test(gateText);
+  const codeControls=[...(dialog||document).querySelectorAll('input,[role="radio"]')].some(visible);
+  const phone=options.some(t=>/codigo|code/.test(t)&&/telefone|phone|\bsms\b/.test(t))||codeControls&&/(?:telefone|phone|\bsms\b).{0,80}(?:codigo|code)|(?:codigo|code).{0,80}(?:telefone|phone|\bsms\b)/.test(gateText);
+  const whatsapp=options.some(t=>/codigo|code/.test(t)&&/whatsapp/.test(t))||codeControls&&/whatsapp.{0,80}(?:codigo|code)|(?:codigo|code).{0,80}whatsapp/.test(gateText);
   if(phone||whatsapp)return {state:'code',phone,whatsapp,reason:phone&&whatsapp?'account_code_phone_whatsapp':phone?'account_code_phone':'account_code_whatsapp'};
  }
  const starts=['comecar','iniciar etapas de seguranca','get started','start security steps','continuar','continue'];

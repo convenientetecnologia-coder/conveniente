@@ -1,10 +1,10 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),gate=require('./accountSecurityGate');
 const vm=require('node:vm');
-function screen({heading='Robson, verifique suas informações de login para desbloquear sua Conta Meta',social=false,labelOnly=false,disabled=false,buttonPresent=true,buttonText='Começar',pathname='/checkpoint/828281030927956/',bodyText=null}={}){
+function screen({heading='Robson, verifique suas informações de login para desbloquear sua Conta Meta',social=false,labelOnly=false,disabled=false,buttonPresent=true,buttonText='Começar',pathname='/checkpoint/828281030927956/',bodyText=null,codeInputs=false}={}){
  const node=text=>({innerText:text,getBoundingClientRect:()=>({width:400,height:100}),closest:()=>null,getAttribute:()=>null});
  const title=node(heading),button={...node(labelOnly?'':buttonText),disabled,getAttribute:k=>k==='aria-label'&&labelOnly?buttonText:null};
- const document={body:{innerText:bodyText||heading+' Sua conta foi bloqueada porque pode ter sido hackeada. Começar'},querySelectorAll:selector=>selector.includes('h1,h2')?[title]:selector==='[role="grid"],[role="feed"]'?(social?[node('feed')]:[]):selector==='[role="dialog"],[aria-modal="true"]'?[]:selector==='button,[role="button"],a[role="link"]'?(buttonPresent?[button]:[]):[]};
+ const document={body:{innerText:bodyText||heading+' Sua conta foi bloqueada porque pode ter sido hackeada. Começar'},querySelectorAll:selector=>selector.includes('h1,h2')?[title]:selector==='input,[role="radio"]'?(codeInputs?[node('radio')]:[]):selector==='[role="grid"],[role="feed"]'?(social?[node('feed')]:[]):selector==='[role="dialog"],[aria-modal="true"]'?[]:selector==='button,[role="button"],a[role="link"]'?(buttonPresent?[button]:[]):[]};
  const inspect=vm.runInNewContext('('+gate.inspect.toString()+')',{document,location:{hostname:'www.facebook.com',pathname},getComputedStyle:()=>({display:'block',visibility:'visible'})});
  return inspect();
 }
@@ -21,13 +21,21 @@ test('observed protect-account checkpoint recognizes Continue and does not miscl
  assert.equal(screen({...options,pathname:'/messages/',heading:'Conversa'}).state,'none');
 });
 
-test('the actual Continue click guard advances protection only on its verified checkpoint and persists the next explicit code requirement',async()=>{
+test('observed Choose identity method checkpoint identifies SMS and WhatsApp radio choices without an earlier screen heading',()=>{
+ const options={heading:'Escolha uma forma de confirmar sua identidade',bodyText:'Escolha uma forma de confirmar sua identidade Arnaldo Guedes Facebook WhatsApp Receber o código em +5511000000000 SMS Receber o código em +5511000000000 Continuar',buttonText:'Continuar',codeInputs:true};
+ const result=screen(options);assert.equal(result.state,'code');assert.equal(result.phone,true);assert.equal(result.whatsapp,true);assert.equal(result.reason,'account_code_phone_whatsapp');
+ assert.equal(screen({...options,heading:'Conversa',pathname:'/messages/',social:true}).state,'none');
+ assert.equal(screen({...options,codeInputs:false}).state,'none');
+});
+
+test('the actual Continue click and next-screen DOM inspection identify the observed code choices on the same flow',async()=>{
  let clicked=false,saved,now=0;const node=text=>({innerText:text,getBoundingClientRect:()=>({width:400,height:100}),closest:()=>null,getAttribute:()=>null});
- const button={...node('Continuar'),disabled:false,click:()=>{clicked=true}},title=node(protectionHeading);
- const document={body:{innerText:protectionBody},querySelectorAll:selector=>selector.includes('h1,h2')?[title]:selector==='button,[role="button"],a[role="link"]'?[button]:[]};
+ const button={...node('Continuar'),disabled:false,click:()=>{clicked=true}};
+ const choiceText='Escolha uma forma de confirmar sua identidade Arnaldo Guedes Facebook WhatsApp Receber o código em +5511000000000 SMS Receber o código em +5511000000000 Continuar';
+ const document={body:{get innerText(){return clicked?choiceText:protectionBody}},querySelectorAll:selector=>selector.includes('h1,h2')?[node(clicked?'Escolha uma forma de confirmar sua identidade':protectionHeading)]:selector==='input,[role="radio"]'?(clicked?[node('radio')]:[]):selector==='button,[role="button"],a[role="link"]'?[button]:[]};
  const sandbox={document,location:{hostname:'www.facebook.com',pathname:'/checkpoint/828281030927956/'},getComputedStyle:()=>({display:'block',visibility:'visible'})};
- const code={state:'code',email:true,reason:'account_code_email'};
- const page={evaluate:async fn=>fn===gate.inspect&&clicked?code:vm.runInNewContext('('+fn.toString()+')()',sandbox)};
+ const code={state:'code',phone:true,whatsapp:true,reason:'account_code_phone_whatsapp'};
+ const page={evaluate:async fn=>JSON.parse(JSON.stringify(vm.runInNewContext('('+fn.toString()+')()',sandbox)))};
  const result=await gate.check({page,nome:'fixture',clock:()=>now,sleep:async ms=>now+=ms,persist:async(n,state)=>{saved=state}});
  assert.equal(clicked,true);assert.equal(result.ok,false);assert.deepEqual(saved,code);
 });
