@@ -9,6 +9,27 @@ const http = require('node:http');
 const { once } = require('node:events');
 const { createDirectSwitch } = require('./robeRail.js');
 
+test('reconnecting browser traffic cannot use the route before the exit proof, and another rail stays independent', async () => {
+  const requests=[],peers=new Set();
+  const proxy=net.createServer(socket=>{peers.add(socket);socket.on('close',()=>peers.delete(socket));socket.on('error',()=>{});socket.once('data',chunk=>{requests.push(chunk.toString().split('\r\n')[0]);socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')})});
+  proxy.listen(0,'127.0.0.1');await once(proxy,'listening');
+  const gate=createDirectSwitch({requireProxy:true}),other=createDirectSwitch({requireProxy:true});
+  await gate.listen();await other.listen();
+  const hop={host:'127.0.0.1',port:proxy.address().port,user:'',pass:''};
+  async function connect(rail,host){const socket=net.connect(rail.port(),'127.0.0.1');socket.on('error',()=>{});await once(socket,'connect');socket.write(`CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\n\r\n`);const [chunk]=await once(socket,'data');socket.destroy();return chunk.toString()}
+  try{
+    gate.flip(hop,{proofHost:'api.ipify.org'});other.flip(hop);
+    assert.match(await connect(gate,'www.facebook.com'),/502 Bad Gateway/);
+    assert.equal(requests.length,0);
+    assert.match(await connect(gate,'api.ipify.org'),/200 Connection Established/);
+    assert.match(await connect(other,'www.facebook.com'),/200 Connection Established/);
+    assert.equal(gate.proofGateSnapshot().blocked,1);
+    gate.allowTraffic();
+    assert.match(await connect(gate,'www.facebook.com'),/200 Connection Established/);
+    assert.equal(requests.filter(x=>x.includes('www.facebook.com')).length,2);
+  }finally{await gate.close();await other.close();for(const socket of peers)socket.destroy();await new Promise(resolve=>proxy.close(resolve))}
+});
+
 test('sessão que exige proxy recusa CONNECT sem rota em vez de sair direto', async () => {
   let contacted=false;
   const target=net.createServer(socket=>{contacted=true;socket.destroy();});

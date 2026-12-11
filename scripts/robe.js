@@ -4419,6 +4419,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
   let sawBeforeUnloadDialog = false;
   let abortedByCooldown = false;
   let abortedByClose = false;
+  let abortedByRuntimeRecovery = false;
   let cooldownApplied = false; // controla se o cooldown já foi aplicado no catch
   // login_required: preserva aba create p/ remediação.
   // MKT Desativado: FECHA aba create (economia) e sobe throw → humano na aba 0.
@@ -4509,6 +4510,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         });
         browser = robeRailHandle.browser;
       } catch (e) {
+        if(e?.message==='proxy_runtime_recovery_priority')throw e;
         const err = new Error('proxy_mobile_unavailable');
         err.PROXY_PUBLISH = true;
         throw err;
@@ -5222,6 +5224,10 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
   // - em falha/abort sem publicação, apenas liberamos a reserva para não travar o pool.
   // Isso evita "esgotar" fotos por retentativas/erros técnicos.
   } catch (e) {
+    if(!postFlowStarted&&e?.message==='proxy_runtime_recovery_priority'){
+      abortedByRuntimeRecovery=true;
+      return {ok:false,skipped:true,published:false,reason:'proxy_runtime_recovery_priority'};
+    }
     if (!published && e?.message === 'proxy_job_canceled' && require('./carrierV2/indexClient').isClosing(nome)) {
       abortedByClose = true;
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'canceled_before_chair', reason: 'profile_closing' });
@@ -5383,6 +5389,10 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     } catch {}
 
     // ABORTO ABSOLUTO: Não executa nada pós-fluxo ao detectar limit_posting
+    if(abortedByRuntimeRecovery){
+      stepLog.appendJSONL(nome,'robe',{attempt:attId,step:'yielded_before_chair',reason:'proxy_runtime_recovery_priority'});
+      return {ok:false,skipped:true,published:false,reason:'proxy_runtime_recovery_priority'};
+    }
     if (limitPostingHit) {
       try { if (page) await safeClosePage(page, { nome, reason: 'limit_posting' }); } catch {}
       try { await sweepAboutBlankPages(browser, { nome }); } catch {}

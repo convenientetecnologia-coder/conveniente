@@ -43,6 +43,7 @@ function createSwitch({ connectTimeoutMs = 30000, requireProxy = false } = {}) {
   if (!Number.isSafeInteger(connectTimeoutMs) || connectTimeoutMs < 1) throw Error('invalid_connect_timeout');
   const sockets = new Set();
   let upstream = null;
+  let proofHost = null, proofBlocked = 0;
   let bytesToProxy = 0;
   const traffic = { directUp: 0, directDown: 0, proxyUp: 0, proxyDown: 0 };
   let boundPort = 0;
@@ -78,6 +79,11 @@ function createSwitch({ connectTimeoutMs = 30000, requireProxy = false } = {}) {
     const host = colon > 0 ? raw.slice(0, colon) : raw;
     const port = colon > 0 ? Number(raw.slice(colon + 1)) || 443 : 443;
     const hop = upstream;
+    if (proofHost && (host.toLowerCase() !== proofHost || port !== 443)) {
+      proofBlocked++;
+      client.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
     if (!hop && requireProxy) {
       client.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
@@ -186,7 +192,9 @@ function createSwitch({ connectTimeoutMs = 30000, requireProxy = false } = {}) {
   return {
     listen,
     port() { return boundPort; },
-    flip(next) { upstream = next || null; cut(); },
+    flip(next, {proofHost: nextProofHost = null} = {}) { upstream = next || null; proofHost = next ? nextProofHost : null; proofBlocked = 0; cut(); },
+    allowTraffic() { proofHost = null; },
+    proofGateSnapshot() { return {active: !!proofHost, blocked: proofBlocked}; },
     phoneHop: null,
     setPhoneHop(hop) { this.phoneHop = hop || null; if (this.phoneHop) upstream = this.phoneHop; },
     backToDirect() { upstream = this.phoneHop || null; cut(); },

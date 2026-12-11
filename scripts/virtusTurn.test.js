@@ -16,6 +16,17 @@ test('late action must settle before a recovered transport can run another visit
  }finally{clearTimeout(keep)}
 });
 function fixture(overrides={}){const calls=[],rail={flip:h=>calls.push(h?'connect':'disconnect'),trafficSnapshot:()=>({directUp:0,directDown:0}),close:async()=>calls.push('rail_closed')};const lease={operationId:'fixture',hop:{port:1},snapshot:()=>({healthy:true}),close:async()=>calls.push('release')};return {calls,turn:new VirtusTurn({rail,acquire:async()=>{calls.push('acquire');return lease},prove:async()=>calls.push('prove'),...overrides})}}
+
+test('the browser gate opens only after a successful proof on a healthy chair',async()=>{
+ for(const valid of [true,false]){
+  const calls=[],rail={flip:(hop,options)=>{calls.push(hop?'proof_only':'offline');if(hop)assert.equal(options.proofHost,'api.ipify.org')},allowTraffic:()=>calls.push('browser_allowed'),proofGateSnapshot:()=>({blocked:3}),trafficSnapshot:()=>({}),close:async()=>{}};
+  const turn=new VirtusTurn({rail,acquire:async()=>({hop:{port:1},snapshot:()=>({healthy:true}),close:async()=>calls.push('release')}),prove:async()=>{calls.push('proof');if(!valid)throw Error('invalid_proof')}});
+  const action=()=>{calls.push('browser_action');return {ok:true}};
+  if(valid){await turn.run('observe',action);assert.deepEqual(calls,['proof_only','proof','browser_allowed','browser_action','offline','release'])}
+  else{await assert.rejects(turn.run('observe',action),/invalid_proof/);assert.deepEqual(calls,['proof_only','proof','offline','release'])}
+  assert.equal(turn.lastTurn.proofBlockedConnections,3);
+ }
+});
 test('sem cadeira não executa ação; desconecta antes de devolver capacidade',async()=>{const f=fixture();await f.turn.run('observe',async()=>{f.calls.push('collect');return {ok:true}});assert.deepEqual(f.calls,['acquire','connect','prove','collect','disconnect','release']);assert.equal(f.turn.snapshot().state,'offline');assert.ok(f.turn.snapshot().lastCheckedAt)});
 test('falha da prova não deixa ação usar rede e ainda encerra lease',async()=>{const f=fixture({prove:async()=>{throw Error('proof_failed')}});await assert.rejects(f.turn.run('reply',async()=>f.calls.push('send')),/proof_failed/);assert.equal(f.calls.includes('send'),false);assert.equal(f.calls.at(-1),'release');assert.equal(f.turn.snapshot().state,'offline')});
 test('duas tarefas da mesma conta nunca usam o navegador simultaneamente',async()=>{let active=0,peak=0;const f=fixture();const action=async()=>{peak=Math.max(peak,++active);await new Promise(setImmediate);active--};await Promise.all([f.turn.run('observe',action),f.turn.run('reply',action)]);assert.equal(peak,1);assert.equal(f.calls.filter(x=>x==='release').length,2)});

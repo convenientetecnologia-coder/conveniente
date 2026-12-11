@@ -1,5 +1,18 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),{Coordinator}=require('./indexCoordinator'),worker=require('./indexClient');
+
+test('runtime repair yields an ungranted posting without canceling a waiting reply from the same account',async()=>{
+ let queued=0,ready;const both=new Promise(resolve=>ready=resolve);
+ const request=async m=>{if(m.action==='enqueue'){if(++queued===2)ready();return {ok:true,state:'queued'}}return {ok:true,state:'canceled'}};
+ const replyStop=new AbortController();
+ const posting=worker.begin({nome:'runtime-yield-fixture',purpose:'publish'},{request,pollMs:60000});posting.catch(()=>{});
+ const reply=worker.begin({nome:'runtime-yield-fixture',purpose:'virtus',intent:'reply',signal:replyStop.signal},{request,pollMs:60000});reply.catch(()=>{});
+ await both;
+ assert.equal(worker.cancelPending('runtime-yield-fixture',{purpose:'publish',reason:'proxy_runtime_recovery_priority'}),1);
+ await assert.rejects(posting,/proxy_runtime_recovery_priority/);
+ assert.equal(await Promise.race([reply.then(()=>false,()=>false),Promise.resolve(true)]),true);
+ replyStop.abort(Error('test-cleanup'));await assert.rejects(reply,/test-cleanup/);
+});
 test('single IPC status failure is unhealthy until the same operation receives a fresh status',async()=>{
  let timer,fail=false;const state={healthy:true,absoluteDeadline:Math.floor(Date.now()/1000)+60};
  const remote=await worker.begin({nome:'fixture',purpose:'publish'},{request:async m=>{

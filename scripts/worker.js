@@ -20837,7 +20837,14 @@ async function nurseTick() {
         // The session's recovery timer owns proof of release and reopening.
         if(proxySession.turn.closed)continue;
         if(isProfileOpening(nome)||proxyOpeningCoordinator.running.has(nome))continue;
-        if(want.active===true&&!ctrl.virtus&&!ctrl._virtusStarting&&!ctrl.configurando&&!ctrl.humanControl&&!want.humanHold&&!isRobeBusy(nome)){
+        if(want.active===true&&!ctrl.virtus&&!ctrl._virtusStarting&&!ctrl.configurando&&!ctrl.humanControl&&!want.humanHold){
+          if(isRobeBusy(nome)){
+            // A failed runtime must not wait behind its own posting admission.
+            // Only ungranted posting requests are yielded; active work is intact.
+            const yielded=require('./carrierV2/indexClient').cancelPending(nome,{purpose:'publish',reason:'proxy_runtime_recovery_priority'});
+            if(yielded)try{provisionAudit.append({ts:Date.now(),event:'virtus_runtime_yield_pending_post',nome,yielded})}catch{}
+            continue;
+          }
           ctrl._virtusStarting=true;
           const initialize=()=>startVirtusByEngine(ctrl.browser,nome,autoMode,{epoch:ctrl.virtusEpoch||0});
           const start=Promise.resolve().then(initialize); // runtime startup owns its proxy turn; never nest another turn here

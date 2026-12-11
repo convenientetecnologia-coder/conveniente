@@ -28,11 +28,14 @@ class VirtusTurn {
     combined.throwIfAborted();this.lease=borrowedLease||await this.acquire({intent,signal:combined,readOnly});admission.granted=true;
     this.lastTurn.acquiredAt=this.clock();this.lastTurn.operationId=this.lease.operationId||null;this.lastTurn.outcome='acquired';
     if(this.closed)throw Error('virtus_turn_closed');combined.throwIfAborted();
-    this.rail.flip(this.lease.hop);
+    // A persistent Chrome can retry sockets independently of page offline mode.
+    // Admit only the exit-proof endpoint until this exact chair is proved.
+    this.rail.flip(this.lease.hop,{proofHost:'api.ipify.org'});
     await require('./virtusTransportProof').run({prove:()=>this.prove(),healthy:()=>this.lease?.snapshot().healthy!==false,signal:combined,clock:this.clock,onRetry:result=>{this.lastTurn.proofRetry=result;this.onState(this.snapshot())}});
     this.lastTurn.provedAt=this.clock();this.lastTurn.outcome='working';
     if(this.lease.snapshot().healthy===false)throw Error('virtus_transport_unhealthy');
     combined.throwIfAborted();
+    this.rail.allowTraffic?.();
     this.set('online');let healthTimer;
     try{
       const unhealthy=new Promise((_,reject)=>{healthTimer=setInterval(()=>{
@@ -47,6 +50,7 @@ class VirtusTurn {
 
    }catch(error){this.failure=String(error.message||error);this.lastTurn.outcome='failed';this.lastTurn.reason=this.failure;throw error}
    finally{
+    const proofGate=this.rail.proofGateSnapshot?.();if(proofGate)this.lastTurn.proofBlockedConnections=proofGate.blocked;
     // Disconnect browser sockets BEFORE releasing the seat. No direct fallback.
     try{await this.beforeDisconnect()}catch(error){this.failure=String(error.message||error)}finally{this.rail.flip(null);this.set('releasing')}
     try{if(this.lease){await this.lease.close();if(this.closed){this.recoveryLease=this.lease;this.recoveryReleased=true}}}
