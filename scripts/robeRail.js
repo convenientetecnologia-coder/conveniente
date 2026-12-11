@@ -509,7 +509,10 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
         phoneUsed = true;
         rail.flip(await require('./phoneProxyMode').hopForPublish(nome, { deadlineAt }));
       } else throw Error('phone_proxy_not_configured');
-      const raw = await proveThroughRail(port);
+      // Isolated flows require a proven mobile exit IP. ASN/geolocation is
+      // diagnostic here, so its provider must not prevent Chrome from starting.
+      // Legacy flows that actually check ASN retain the default lookup.
+      const raw = await proveThroughRail(port, { target: 'ipify' });
       let parsed;
       try { parsed = JSON.parse(raw); } catch {
         const match = String(raw).match(/\{[\s\S]*\}/);

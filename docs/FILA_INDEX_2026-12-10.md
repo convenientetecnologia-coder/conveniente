@@ -62,3 +62,31 @@ Há testes com o lock e o turno reais para espera cancelada, cadeira ativa
 preservada, coletas duplicadas e recuperação com fila ocupada. O teste de
 admissão da recuperação falhou antes da mudança. A aplicação e a prova em
 execução devem ser registradas após observar a Mãe 2.
+
+## Prova do Robe e sincronização presa após reconexão
+
+Na versão `f120195f`, uma resposta de `teresina-1796310269275` foi confirmada
+no CT. O lote terminou com 40 navegadores, chegando a 38 trabalhando; as
+três caixas que perderam transporte recuperaram-se automaticamente. Uma
+conta nova entrou durante a observação e revelou outra condição: lista com
+cinco conversas, sem loading, mas seis requisições pendentes de uma cadeira
+anterior (idades de 382–386 segundos, conexão atual com 107 segundos). Duas
+conferências mantiveram essa evidência sem forçar o contador.
+
+A recuperação agora permite um único reload por cadeira nesse caso: depois
+de ao menos 90 segundos de espera e 60 segundos sem mudança na lista,
+rede recente, DOM completo e diagnósticos cobrindo todas as pendências,
+todas anteriores à conexão atual. Não ignora requisições recentes, não
+remove pendências para aprovar a caixa e repete toda a validação após o
+reload. A regra existente de perda de cadeira continua impedindo o reload.
+
+A tentativa do Robe `70c3537a-9922-4c85-be9d-e6d65964b620` terminou antes
+de Chrome: `prove_timeout:http_headers`, cerca de 60 segundos na fase
+`proof`, 539 bytes enviados e 2868 recebidos, nenhum efeito de publicação.
+A admissão isolada só exige IP de saída, mas consultava um provedor de
+geolocalização. Passa a usar a mesma prova HTTPS de IP já usada pelo Virtus,
+através da cadeira concedida. O fluxo legado que verifica ASN mantém seu
+endpoint e sua regra. TLS, concessão e encerramento da cadeira continuam
+obrigatórios; a falha da prova continua impedindo abrir Chrome.
+
+Os dois testes de reprodução falharam antes destas alterações.
