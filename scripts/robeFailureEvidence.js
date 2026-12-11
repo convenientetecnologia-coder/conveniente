@@ -1,0 +1,41 @@
+'use strict';
+
+// Read only after a failed composer step; never click, navigate or submit.
+function probe() {
+  const painted = el => {
+    for (let n = el; n; n = n.parentElement) {
+      const style = getComputedStyle(n);
+      if (n.hidden || n.hasAttribute('inert') || n.getAttribute('aria-hidden') === 'true' || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 2 && r.height > 2;
+  };
+  const label = el => String(el.getAttribute('aria-label') || el.innerText || el.textContent || '').trim().slice(0, 180);
+  const locationInputs = [...document.querySelectorAll('input')]
+    .filter(el => /localiza[cç][aã]o|location/i.test(el.getAttribute('aria-label') || el.getAttribute('placeholder') || '') && painted(el))
+    .slice(0, 4).map(el => ({value: String(el.value || '').slice(0, 180), role: el.getAttribute('role'), controls: el.getAttribute('aria-controls'), expanded: el.getAttribute('aria-expanded'), invalid: el.getAttribute('aria-invalid')}));
+  return {
+    url: location.protocol === 'chrome-error:' ? 'chrome-error://chromewebdata/' : location.origin + location.pathname,
+    readyState: document.readyState,
+    text: String(document.body?.innerText || '').slice(-4000),
+    fileInputs: document.querySelectorAll('input[type="file"]').length,
+    locationInputs,
+    options: [...document.querySelectorAll('[role="option"]')].filter(painted).slice(0, 12).map(label),
+    listboxes: [...document.querySelectorAll('[role="listbox"]')].filter(painted).slice(0, 4).map(el => ({id: el.id, text: String(el.innerText || '').slice(0, 400)})),
+    controls: [...document.querySelectorAll('button,[role="button"],[role="combobox"]')].filter(painted).slice(0, 40).map(el => ({label: label(el), role: el.getAttribute('role'), disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true'})),
+    busy: [...document.querySelectorAll('[role="progressbar"],[aria-busy="true"]')].some(painted)
+  };
+}
+
+async function read(page, {timeoutMs = 5000} = {}) {
+  require('./interactionLease').assert(page);
+  let timer;
+  try {
+    return await Promise.race([
+      page.evaluate(probe),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Error('robe_failure_capture_timeout')), timeoutMs); })
+    ]);
+  } finally { clearTimeout(timer); }
+}
+
+module.exports = {probe, read};

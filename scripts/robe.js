@@ -5240,6 +5240,14 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       return { ok: false, skipped: true, reason: outcome, published: false, postPublishId: postPublishIdResult, log: stepLogArr };
     }
     logger.error('Erro em fluxo Robe', { nome }, e);
+    if (page && /^(?:robe_location_|photo_upload_unconfirmed:|create_form_not_ready)/.test(String(e?.message || ''))) {
+      try {
+        const evidence = await require('./robeFailureEvidence').read(page);
+        stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'robe_failure_evidence', error: String(e.message).slice(0, 180), evidence });
+      } catch (captureError) {
+        stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'robe_failure_capture_unavailable', error: String(captureError?.message || captureError).slice(0, 180) });
+      }
+    }
     if (e && e.LIMIT_POSTING === true) {
       limitPostingHit = true;
       // Nada mais além de já ter pausado/logado/fechado

@@ -700,21 +700,19 @@ async function detectIdWizardScreen(page) {
 
 async function recordIdFailure(page, nome, source, error) {
   try {
+    require('./interactionLease').assert(page);
     const snapshot = await page.evaluate(() => ({
       url: location.href,
       readyState: document.readyState,
       text: String(document.body && document.body.innerText || '').slice(-7000),
-      controls: Array.from(document.querySelectorAll('button,[role="button"],[role="radio"],input')).map(el => ({
+      controls: Array.from(document.querySelectorAll('button,[role="button"],[role="radio"],input')).slice(0, 80).map(el => ({
         role: el.getAttribute('role'), aria: el.getAttribute('aria-label'),
         text: String(el.innerText || '').slice(0, 100), type: el.type,
         tabindex: el.getAttribute('tabindex'), disabled: el.disabled || el.getAttribute('aria-disabled'),
         visible: !!(el.getBoundingClientRect().width && el.getBoundingClientRect().height)
       }))
     }));
-    const dir = path.join(__dirname, '..', 'dados', 'diag', 'id', String(nome));
-    fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `${Date.now()}_failure.json`);
-    fs.writeFileSync(file, JSON.stringify({ error, snapshot }, null, 2));
+    const file = require('./idFailureSnapshot').write(path.join(__dirname, '..', 'dados', 'diag', 'id'), nome, { error, snapshot });
     logEvt(nome, source, 'wizard_failure_snapshot', { error, file });
   } catch {}
 }
@@ -2421,6 +2419,11 @@ async function isSuccessScreen(page) {
 async function waitForSuccessScreen(page, { maxMs, deadlineAt }) {
   const start = Date.now();
   while (Date.now() - start < maxMs && deadlineLeft(deadlineAt) > 0) {
+    // Loss of the route is not absence of a Facebook submission receipt.
+    // Wait on the existing chair without touching the page while unhealthy.
+    await require('./interactionLease').wait(page, { timeoutMs: Math.min(30000, maxMs - (Date.now() - start), deadlineLeft(deadlineAt)) });
+    if (Date.now() - start >= maxMs || deadlineLeft(deadlineAt) <= 0) return false;
+    await detectIdWizardScreen(page);
     if (await isSuccessScreen(page)) return true;
     await sleep(2000);
   }
@@ -2500,6 +2503,7 @@ async function closeSuccessDialog(page, { deadlineAt } = {}) {
  * Pós-Enviar: espera 1–120s+ → (Pronto se “em andamento”) → Fechar.
  */
 async function finishAfterEnviar(page, { nome, source, deadlineAt } = {}) {
+  await require('./interactionLease').wait(page, { timeoutMs: Math.min(30000, deadlineLeft(deadlineAt)) });
   const sendError = await readUploadProblem(page);
   if (sendError && (sendError.hit === 'ocorreu um erro' || sendError.hit === 'problemas tecnicos')) {
     logEvt(nome, source, 'wizard_enviar_erro', { snippet: sendError.snippet || '' });
@@ -2507,6 +2511,7 @@ async function finishAfterEnviar(page, { nome, source, deadlineAt } = {}) {
   }
   let success = await waitForSuccessScreen(page, { maxMs: POLL_SUCCESS_MS, deadlineAt });
   if (!success && deadlineLeft(deadlineAt) > 15000) {
+    await require('./interactionLease').wait(page, { timeoutMs: Math.min(30000, deadlineLeft(deadlineAt)) });
     logEvt(nome, source, 'wizard_refresh_retry', {});
     try {
       await page.reload({ waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
@@ -3451,12 +3456,13 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
       };
     }
     if (!openedOk) {
+      await recordIdFailure(page, nome, source, 'open_listing_failed');
       logEvt(nome, source, 'open_listing_failed', {
         method: (scan && scan.method) || null,
         durationMs: Date.now() - startedAt
       });
       const fail = { ok: false, error: 'open_listing_failed' };
-      await setMarketplaceDocFlag(nome, { reason: fail.error, text: 'Nao abriu o anuncio com acao necessaria.' });
+      await setMarketplaceDocFlag(nome, { reason: fail.error, text: 'A etapa de identidade do anuncio nao ficou disponivel.' });
       return fail;
     }
 
@@ -3518,10 +3524,11 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
     return fail;
   } catch (e) {
     const msg = (e && e.message) || String(e);
+    await recordIdFailure(page, nome, source, msg);
     logEvt(nome, source, 'auto_exception', { error: String(msg).slice(0, 220), durationMs: Date.now() - startedAt });
     const fail = { ok: false, error: msg };
     if (shouldMarkDocError(fail)) {
-      await setMarketplaceDocFlag(nome, { reason: 'marketplace_doc_error', text: String(msg).slice(0, 400) });
+      await setMarketplaceDocFlag(nome, { reason: String(msg).slice(0, 180), text: String(msg).slice(0, 400) });
     }
     return fail;
   } finally {
@@ -3638,6 +3645,7 @@ async function runHumanVerifyId({ page, nome, deadlineAt } = {}) {
     }
 
     if (!openedOk) {
+      if (scan && scan.found) await recordIdFailure(page, nome, source, 'open_listing_failed');
       logEvt(nome, source, 'human_no_action', {
         durationMs: Date.now() - startedAt,
         found: !!(scan && scan.found),
@@ -3646,7 +3654,7 @@ async function runHumanVerifyId({ page, nome, deadlineAt } = {}) {
       });
       const fail = { ok: false, error: (scan && scan.found) ? 'open_listing_failed' : 'no_action_needed' };
       if (shouldMarkDocError(fail)) {
-        await setMarketplaceDocFlag(nome, { reason: fail.error, text: 'Nao abriu o anuncio com acao necessaria.' });
+        await setMarketplaceDocFlag(nome, { reason: fail.error, text: 'A etapa de identidade do anuncio nao ficou disponivel.' });
       }
       return fail;
     }
@@ -3679,10 +3687,11 @@ async function runHumanVerifyId({ page, nome, deadlineAt } = {}) {
     return fail;
   } catch (e) {
     const msg = (e && e.message) || String(e);
+    await recordIdFailure(page, nome, source, msg);
     logEvt(nome, source, 'human_exception', { error: String(msg).slice(0, 220) });
     const fail = { ok: false, error: msg, marked: false };
     if (shouldMarkDocError(fail)) {
-      await setMarketplaceDocFlag(nome, { reason: 'marketplace_doc_error', text: String(msg).slice(0, 400) });
+      await setMarketplaceDocFlag(nome, { reason: String(msg).slice(0, 180), text: String(msg).slice(0, 400) });
     }
     return fail;
   } finally {
