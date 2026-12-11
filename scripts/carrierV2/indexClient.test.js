@@ -22,6 +22,23 @@ test('single IPC status failure is unhealthy until the same operation receives a
  fail=true;await timer();assert.equal(remote.snapshot().healthy,false);assert.equal(remote.snapshot().statusError,'timeout');assert.equal(remote.snapshot().closed,false);
  fail=false;await timer();assert.equal(remote.snapshot().healthy,true);assert.equal(remote.snapshot().statusError,null);assert.equal(remote.operationId,'same');await remote.close();
 });
+test('status waits through a sixteen-second Index pause within the existing thirty-second freshness limit',async()=>{
+ let timer,statusTimeout;
+ const remote=await worker.begin({nome:'slow-index-fixture',purpose:'virtus',intent:'observe'},{request:async(message,timeoutMs)=>{
+  if(message.action==='status'){
+   statusTimeout=timeoutMs;
+   let reply,deadline;
+   try{return await Promise.race([new Promise(resolve=>reply=setTimeout(()=>resolve({ok:true,state:'granted',snapshot:{healthy:true,absoluteDeadline:Date.now()/1000+90}}),16000)),new Promise((_,reject)=>deadline=setTimeout(()=>reject(Error('timeout')),timeoutMs))])}
+   finally{clearTimeout(reply);clearTimeout(deadline)}
+  }
+  return {ok:true,state:'granted',operationId:'same-slow-chair',snapshot:{healthy:true,absoluteDeadline:Date.now()/1000+90}};
+ },setTimer:fn=>{timer=fn;return{unref(){}}},clearTimer(){}});
+ await timer();
+ assert.equal(remote.snapshot().healthy,true);
+ assert.equal(remote.snapshot().statusError,null);
+ assert.equal(statusTimeout,30000);
+ assert.equal(remote.operationId,'same-slow-chair');await remote.close();
+});
 test('worker declares work; Index obtains, confirms and releases the actual chair',async()=>{
  const events=[];let phase='active',proved=false,readyCalls=0,cleared=0;
  const broker=new Coordinator({acquire:async options=>{events.push('index_acquire');assert.equal(await options.isReady(),true);return {operationId:'fixture-operation',hop:{host:'127.0.0.1',port:41004},snapshot:()=>({phase,healthy:true}),possibleSideEffect:async()=>events.push('index_effect'),confirm:async()=>events.push('index_confirm'),close:async()=>{events.push('index_release');phase='release_requested'},reconcileClosed:async()=>proved}}});

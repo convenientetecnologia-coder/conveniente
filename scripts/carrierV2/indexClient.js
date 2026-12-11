@@ -10,7 +10,7 @@ async function ready(id){const entry=readiness.get(id);return !!entry&&!entry.si
 async function begin(options,{request=ipc.request,pollMs=1000,setTimer=setInterval,clearTimer=clearInterval}={}){
  if(isClosing(options.nome))throw Error('proxy_job_canceled');
  const id=crypto.randomUUID(),job={id,nome:options.nome,purpose:options.purpose,intent:options.intent||'observe',urgent:options.urgent===true,hotUntil:options.hotUntil||0,messageIsolation:options.messageIsolation===true,observationRecovery:options.observationRecovery===true,authenticationRecovery:options.authenticationRecovery===true};
- const rpc=async(action,extra={})=>{const timeoutMs=['effect','confirm','close','cancel','reconcile'].includes(action)?120000:15000;const response=await request({type:'proxy:job',action,ticket:id,job,...extra},timeoutMs);if(!response?.ok)throw Error(response?.error||'proxy_index_unavailable');return response};
+ const rpc=async(action,extra={})=>{const timeoutMs=['effect','confirm','close','cancel','reconcile'].includes(action)?120000:action==='status'?30000:15000;const response=await request({type:'proxy:job',action,ticket:id,job,...extra},timeoutMs);if(!response?.ok)throw Error(response?.error||'proxy_index_unavailable');return response};
  const localAbort=new AbortController(),signal=options.signal?AbortSignal.any([options.signal,localAbort.signal]):localAbort.signal;
  readiness.set(id,{nome:options.nome,purpose:options.purpose,isReady:options.isReady||(()=>true),signal,cancel:reason=>localAbort.abort(Error(reason||'proxy_job_canceled'))});let granted=null;
  try{
