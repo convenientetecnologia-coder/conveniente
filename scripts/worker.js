@@ -25397,6 +25397,16 @@ function __deltaIsRecentInsertUpsertMirrorDuplicate(st, text, op, nowMs = Date.n
   }
   return false;
 }
+function __deltaProxyRuntimeHealth(ctrl) {
+  const proxy = ctrl?.browser?.__ctVirtusProxy;
+  if (!proxy) return { usable: true, verified: false };
+  try {
+    const state = proxy.snapshot();
+    const guard = state?.observer?.guard;
+    const usable = state?.observer?.registered === true && guard?.running === true && guard.epochOk !== false;
+    return { usable, verified: usable && state?.lastInbox?.ok === true };
+  } catch { return { usable: false, verified: false }; }
+}
 async function __deltaResolveVirtusRunner(nome, { need = 'greeting' } = {}) {
   try {
     if (isAccountProvisioningPending(nome) || controllers.get(nome)?.configurando === true) return null;
@@ -25427,7 +25437,10 @@ async function __deltaResolveVirtusRunner(nome, { need = 'greeting' } = {}) {
     };
 
     const direct = await resolveRunner(ctrl.virtus);
-    if (direct && typeof direct[requiredFn] === 'function') {
+    if (controllers.get(nome) !== ctrl || isProfileHumanHeld(nome) || isAccountProvisioningPending(nome) || ctrl.configurando === true) return null;
+    const directHealth = __deltaProxyRuntimeHealth(ctrl);
+    if (direct && typeof direct[requiredFn] === 'function' && directHealth.usable) {
+      if (directHealth.verified) ctrl.trabalhando = true;
       try { __deltaAttachCityCollectSettledHandler(direct); } catch {}
       return direct;
     }
@@ -25486,7 +25499,9 @@ async function __deltaResolveVirtusRunner(nome, { need = 'greeting' } = {}) {
       bootInterlockBeforeNavigate: bypassInterlockForReply ? null : ({ page }) => __deltaPrepareBootInterlockEar(nome, page),
       bootInterlockIsEarReady: bypassInterlockForReply ? null : (page) => __deltaIsBootEarReady(nome, page),
     });
-    const booted = await resolveRunner(ctrl.virtus);
+    const pendingRuntime = ctrl.virtus;
+    const booted = await resolveRunner(pendingRuntime);
+    if (controllers.get(nome) !== ctrl || ctrl.virtus !== pendingRuntime) return null;
     // Se humano entrou durante o boot, mata o runtime recém-criado e entrega null.
     if (isProfileHumanHeld(nome)) {
       try { await _stopVirtusRunnerMaybePromise(ctrl.virtus); } catch {}
@@ -25494,7 +25509,9 @@ async function __deltaResolveVirtusRunner(nome, { need = 'greeting' } = {}) {
       try { await syncDeltaHumanHoldBrowserGuard(nome, true, { reason: 'unified_boot_aborted_human_hold' }); } catch {}
       return null;
     }
-    if (booted && typeof booted[requiredFn] === 'function') {
+    const bootHealth = __deltaProxyRuntimeHealth(ctrl);
+    if (booted && typeof booted[requiredFn] === 'function' && bootHealth.usable) {
+      if (bootHealth.verified) ctrl.trabalhando = true;
       try { __deltaAttachCityCollectSettledHandler(booted); } catch {}
       try {
         logger.info('[DELTA][UNIFIED_BOOT] Runtime Delta unificado em ctrl.virtus por evidência de rede', {
@@ -25515,6 +25532,11 @@ async function __deltaResolveVirtusRunner(nome, { need = 'greeting' } = {}) {
         }
       } catch {}
       return booted;
+    }
+    try { await _stopVirtusRunnerMaybePromise(pendingRuntime); } catch {}
+    if (ctrl.virtus === pendingRuntime) {
+      ctrl.virtus = null;
+      ctrl.trabalhando = false;
     }
     return null;
   } catch {

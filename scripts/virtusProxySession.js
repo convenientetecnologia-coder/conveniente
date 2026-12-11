@@ -80,9 +80,15 @@ async function create({nome,onState=()=>{},dependencies={}}){
       }).finally(()=>{runtimeStartupPending=null;if(bootFinishRequested){startupFinished=true;bootResolve()}});
       return runtimeStartupPending;
     }
-    let runner;
-    await api.run('warm',async()=>{lastInbox=null;runner=await action();return lastInbox||{ok:false,state:'incomplete',reason:'startup_inbox_unconfirmed'}},{startup:true});
-    return runner;
+    // A resumed runtime can be requested by Robe cleanup, a queued reply and
+    // the nurse at the same time. Share the entire leased initialization, not
+    // only the initial boot, and release the shared promise after settlement.
+    runtimeStartupPending=Promise.resolve().then(async()=>{
+      let runner;
+      await api.run('warm',async()=>{lastInbox=null;runner=await action();return lastInbox||{ok:false,state:'incomplete',reason:'startup_inbox_unconfirmed'}},{startup:true});
+      return runner;
+    }).finally(()=>{runtimeStartupPending=null;if(bootFinishRequested){startupFinished=true;bootResolve()}});
+    return runtimeStartupPending;
    },
    noteIncoming(at,threadKey){
     at=Number(at);activity.incoming(at);

@@ -286,3 +286,22 @@ test('overlapping first-start calls share one initializer and a failed initializ
  await Promise.all([assert.rejects(first,/initializer_failed/),assert.rejects(second,/initializer_failed/)]);await session.turn.tail;
  assert.equal(session.snapshot().lastInbox.ok,false);assert.equal(session.snapshot().lastInbox.reason,'initializer_failed');assert.equal(session.snapshot().lastTurn.checkConfirmed,undefined);assert.equal(calls.filter(c=>c==='release').length,1);await session.close();
 });
+
+test('overlapping runtime restarts share one initializer and one chair after bootstrap has finished',async()=>{
+ const {session,calls}=await operationalFixture();session.finishBoot();let finish,attempts=0;
+ const gate=new Promise(resolve=>finish=resolve),runner={stop(){}};
+ const action=async()=>{attempts++;await gate;session.noteInbox({ok:true,state:'marketplace_ready'});return runner};
+ const first=session.withRuntimeStartup(action),second=session.withRuntimeStartup(action);
+ await new Promise(setImmediate);assert.equal(attempts,1);finish();
+ assert.equal(await first,runner);assert.equal(await second,runner);assert.equal(attempts,1);
+ assert.equal(calls.filter(c=>c==='release').length,1);await session.close();
+});
+
+test('failed shared restart settles both callers and permits a later fresh initialization',async()=>{
+ const {session,calls}=await operationalFixture();session.finishBoot();let attempts=0;
+ const action=async()=>{attempts++;throw Error('restart_failed')};
+ await Promise.all([assert.rejects(session.withRuntimeStartup(action),/restart_failed/),assert.rejects(session.withRuntimeStartup(action),/restart_failed/)]);
+ assert.equal(attempts,1);assert.equal(session.snapshot().state,'offline');
+ assert.equal(await session.withRuntimeStartup(async()=>{session.noteInbox({ok:true,state:'marketplace_ready'});return 'recovered'}),'recovered');
+ assert.equal(calls.filter(c=>c==='release').length,2);await session.close();
+});
