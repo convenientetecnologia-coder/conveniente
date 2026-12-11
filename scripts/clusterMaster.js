@@ -20,6 +20,19 @@ const indexProxyCoordinator = require('./carrierV2/indexCoordinator').instance()
 
 function newMsgId() { return Math.random().toString(36).slice(2); }
 
+function cellChannelAlive(child) {
+  const socket = child && child.socket;
+  return !!(child && !child.deadHandled && child.pid > 0 && socket &&
+    !socket.destroyed && !socket.connecting &&
+    Number(socket.__ctCellPid) === Number(child.pid) && cellRegistry.pidAlive(child.pid));
+}
+
+function cellLiveForStatus(child) {
+  if (cellChannelAlive(child)) return true;
+  const owner = child ? cellRegistry.tcpListenPid(child.port) : 0;
+  return !!(owner > 0 && (cellLifecycle.isProvenCellEntryPid(owner) || cellLifecycle.isLikelyCellListenPid(owner)));
+}
+
 function resolveClusterSilentConsole() {
   try {
     if (logger && typeof logger.isSilentConsole === 'function') return !!logger.isSilentConsole();
@@ -336,6 +349,7 @@ async function createCluster() {
     if (timer) { clearTimeout(timer); cellReconnectTimers.delete(idx); }
     child.socket = sock;
     current.socket = sock;
+    sock.__ctCellPid = Number(child.pid) || null;
     try { sock.setNoDelay(true); } catch {}
     child.netSend = (obj) => writeJsonLine(sock, obj);
     current.netSend = child.netSend;
@@ -1034,6 +1048,9 @@ async function createCluster() {
       for (let i = 0; i < children.length; i++) {
         const c = children[i];
         if (!c || c.deadHandled) continue;
+        // The already verified process still owns this connected socket.
+        // netstat + WMIC/CIM on every healthy tick can stall chair heartbeats.
+        if (cellChannelAlive(c)) { c._goneAt = 0; continue; }
         const owner = cellRegistry.tcpListenPid(c.port);
         if (owner > 0 && (cellLifecycle.isProvenCellEntryPid(owner) || cellLifecycle.isLikelyCellListenPid(owner))) {
           if (Number(c.pid) !== owner) {
@@ -1564,8 +1581,7 @@ async function createCluster() {
 
       for (const i of uniqIdx) {
         const slot = children[i];
-        const owner = slot ? cellRegistry.tcpListenPid(slot.port) : 0;
-        const liveChild = !!(owner > 0 && (cellLifecycle.isProvenCellEntryPid(owner) || cellLifecycle.isLikelyCellListenPid(owner)));
+        const liveChild = cellLiveForStatus(slot);
         const fb = readNodeStatusFile(i);
         if (fb && fb.json && Array.isArray(fb.json.perfis)) {
           const ageSec = Math.round((fb.ageMs || 0) / 1000);
@@ -1951,6 +1967,7 @@ async function createCluster() {
     const started = [];
     await Promise.all(children.map(async (c, idx) => {
       if (cellLifecycle.isCellsStopped()) return;
+      if (cellChannelAlive(c)) { started.push(idx + 1); return; }
       const port = c.port || cellRegistry.portForIdx(idx);
       const owner = cellRegistry.tcpListenPid(port);
       if (owner > 0 && (cellLifecycle.isProvenCellEntryPid(owner) || cellLifecycle.isLikelyCellListenPid(owner))) {
