@@ -2692,11 +2692,17 @@ function __edgeRecoverDurableReplies() {
   if(!__edgeUsesProxyDelivery())return;
   const ledger=require('./scripts/virtusDeliveryLedger');
   if(Date.now()-__edgeDeliveryMaintenanceAt>=3600000){ledger.maintain?.();__edgeDeliveryMaintenanceAt=Date.now();}
-  const eligible=rec=>!!rec.nome&&__edgeUsesProxyDelivery(rec.nome)&&__edgeIsProfileRuntimeReadySync(rec.nome)&&!__edgeIsProfileHumanHeldSync(rec.nome)&&!__edgeDeltaReplyAccountInFlight.has(rec.nome);
+  const eligibility=new Map();
+  const eligible=rec=>{
+    if(!rec.nome||__edgeDeltaReplyAccountInFlight.has(rec.nome))return false;
+    if(!eligibility.has(rec.nome))eligibility.set(rec.nome,__edgeUsesProxyDelivery(rec.nome)&&__edgeIsProfileRuntimeReadySync(rec.nome)&&!__edgeIsProfileHumanHeldSync(rec.nome));
+    return eligibility.get(rec.nome);
+  };
   for(const rec of [...ledger.listReceipts({limit:32,eligible}),...ledger.listDue({limit:32,eligible})]) {
     const account=String(rec.nome||''),cmdId=String(rec.id||rec.client_message_id||'');
-    if(!account||!cmdId||!__edgeUsesProxyDelivery(account)||!__edgeIsProfileRuntimeReadySync(account)||__edgeIsProfileHumanHeldSync(account))continue;
+    if(!account||!cmdId)continue;
     if(__edgeDeltaReplyAccountInFlight.has(account)||__edgeDeltaReplyAccountInFlight.size>=__EDGE_DELTA_REPLY_MAX_PARALLEL)continue;
+    if(!__edgeUsesProxyDelivery(account)||!__edgeIsProfileRuntimeReadySync(account)||__edgeIsProfileHumanHeldSync(account))continue;
     try {
       ledger.prepareRetry({account,id:String(rec.client_message_id||rec.id),thread:rec.thread_key,text:rec.texto_resposta});
       __edgeDeltaReplyAccountInFlight.set(account,{startedAt:Date.now(),cmdId,thread_key:rec.thread_key});

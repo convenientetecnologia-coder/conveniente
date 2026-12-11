@@ -160,11 +160,10 @@ let __nodeCmds = [];
 function pidExistsOnSystem(pid) {
   const n = Math.floor(Number(pid) || 0);
   if (!(n > 4)) return false;
-  const listed = silentExec('tasklist.exe', ['/FI', 'PID eq ' + n, '/FO', 'CSV', '/NH'], 2500);
-  const t = String(listed || '').trim();
-  if (!t) return false;
-  if (/nenhuma tarefa|no tasks are running/i.test(t)) return false;
-  return t.indexOf('"' + n + '"') >= 0;
+  // /api/cells and closure verification call this once per PID. Spawning
+  // tasklist synchronously here can freeze the Index's chair heartbeats.
+  // The shared probe already handles Windows EPERM/EACCES as a live process.
+  return cellRegistry.pidAlive(n);
 }
 
 function invalidatePidCaches() {
