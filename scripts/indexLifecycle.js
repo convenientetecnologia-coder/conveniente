@@ -36,6 +36,9 @@ let heartTimer = null;
 let bootTs = 0;
 let lastHeavyHeartbeatAt = 0;
 let heavyHeartbeatCache = null;
+let lastHeartbeatAt = 0;
+let maxHeartbeatDelayMs = 0;
+let lastHeartbeatDelayAt = null;
 
 function ensureDir() {
   try { fs.mkdirSync(DADOS, { recursive: true }); } catch {}
@@ -191,6 +194,10 @@ function writeHeartbeat() {
     if (!bootTs) bootTs = Date.now();
     const mem = process.memoryUsage();
     const now = Date.now();
+    const heartbeatDelayMs = lastHeartbeatAt ? Math.max(0, now - lastHeartbeatAt - 5000) : 0;
+    lastHeartbeatAt = now;
+    maxHeartbeatDelayMs = Math.max(maxHeartbeatDelayMs, heartbeatDelayMs);
+    if (heartbeatDelayMs >= 15000) lastHeartbeatDelayAt = now;
     const body = {
       ts: now,
       iso: new Date(now).toISOString(),
@@ -199,6 +206,9 @@ function writeHeartbeat() {
       pid: process.pid,
       ppid: process.ppid || null,
       bootTs,
+      heartbeatDelayMs,
+      maxHeartbeatDelayMs,
+      lastHeartbeatDelayAt,
       uptimeSec: Math.round(process.uptime()),
       rssMB: Math.round((mem.rss || 0) / 1048576),
       freeMB: Math.round(os.freemem() / 1048576),
@@ -210,6 +220,7 @@ function writeHeartbeat() {
       body.jsonlSizes = heavyHeartbeatCache.jsonlSizes;
     }
     writeJsonAtomic(HEART_PATH, body);
+    if (heartbeatDelayMs >= 15000) append('index_event_loop_delay', { heartbeatDelayMs, maxHeartbeatDelayMs });
     if ((now - lastHeavyHeartbeatAt) >= 60000) {
       lastHeavyHeartbeatAt = now;
       let fleet = null;

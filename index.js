@@ -416,23 +416,26 @@ async function maybeBootstrapGateBToken() {
     }
   };
 
+  let cloudflaredStartInFlight = null;
   const spawnCloudflaredToken = async (token) => {
+    if (cloudflaredStartInFlight) return cloudflaredStartInFlight;
+    cloudflaredStartInFlight = (async () => {
     try {
       const { spawn } = require('child_process');
       // Não usar "cloudflared" no PATH: queremos caminho determinístico para evitar ENOENT.
-      let keepCloudflaredPid = null;
       try {
-        if (__gateBCloudflaredChild && __gateBCloudflaredChild.exitCode == null && __gateBCloudflaredChild.pid) {
-          keepCloudflaredPid = __gateBCloudflaredChild.pid;
+        if (__isGateBCloudflaredChildAlive()) {
+          __markGateBCloudflaredStartedFromChild();
+          return true;
         }
       } catch {}
+      // CIM pode terminar depois do spawn. A limpeza precisa acabar ANTES de
+      // criar o conector; caso contrário pode matar o processo recém-criado.
       try {
-        Promise.resolve(
-          require('./scripts/orphanReaper.js').reapCloudflaredOrphans({
-            keepPid: keepCloudflaredPid,
-            reason: 'spawn_cloudflared'
-          })
-        ).catch(() => {});
+        await require('./scripts/orphanReaper.js').reapCloudflaredOrphans({
+          keepPid: null,
+          reason: 'spawn_cloudflared'
+        });
       } catch {}
       try {
         if (__isGateBCloudflaredChildAlive()) {
@@ -556,6 +559,9 @@ async function maybeBootstrapGateBToken() {
     } catch {
       return false;
     }
+    })();
+    try { return await cloudflaredStartInFlight; }
+    finally { cloudflaredStartInFlight = null; }
   };
 
   const sleepMs = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0)));

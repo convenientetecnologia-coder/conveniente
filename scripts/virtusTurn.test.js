@@ -15,6 +15,18 @@ test('late action must settle before a recovered transport can run another visit
   settle();await new Promise(setImmediate);assert.equal(await f.turn.reconcileTransport(),true);
  }finally{clearTimeout(keep)}
 });
+test('a lost chair records the control error before closing the route',async()=>{
+ let healthy=true;
+ const traces=[],f=fixture({acquire:async()=>({hop:{},snapshot:()=>({healthy,statusError:'timeout',statusAgeMs:16000,routeHealth:{heartbeatError:'request_timeout',transportError:null}}),close:async()=>{}}),onTrace:async r=>traces.push(r)});
+ const keep=setTimeout(()=>{},2000);
+ try{
+  await assert.rejects(f.turn.run('observe',async()=>{healthy=false;await new Promise(()=>{})}),/transport_lost/);
+  assert.equal(traces[0].transportStatusError,'timeout');
+  assert.equal(traces[0].transportStatusAgeMs,16000);
+  assert.equal(traces[0].transportHeartbeatError,'request_timeout');
+  assert.equal(traces[0].checkConfirmed,undefined);
+ }finally{clearTimeout(keep)}
+});
 function fixture(overrides={}){const calls=[],rail={flip:h=>calls.push(h?'connect':'disconnect'),trafficSnapshot:()=>({directUp:0,directDown:0}),close:async()=>calls.push('rail_closed')};const lease={operationId:'fixture',hop:{port:1},snapshot:()=>({healthy:true}),close:async()=>calls.push('release')};return {calls,turn:new VirtusTurn({rail,acquire:async()=>{calls.push('acquire');return lease},prove:async()=>calls.push('prove'),...overrides})}}
 
 test('the browser gate opens only after a successful proof on a healthy chair',async()=>{

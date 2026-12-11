@@ -39,7 +39,15 @@ class VirtusTurn {
     this.set('online');let healthTimer;
     try{
       const unhealthy=new Promise((_,reject)=>{healthTimer=setInterval(()=>{
-        if(this.lease?.snapshot().healthy===false){this.closed=true;this.rail.flip(null);reject(Error('virtus_transport_lost_during_turn'))}
+        const health=this.lease?.snapshot();
+        if(health?.healthy===false){
+          this.lastTurn.transportStatusError=health.statusError||null;
+          this.lastTurn.transportStatusAgeMs=health.statusAgeMs??null;
+          this.lastTurn.transportHeartbeatError=health.routeHealth?.heartbeatError||null;
+          this.lastTurn.transportError=health.routeHealth?.transportError||null;
+          this.lastTurn.transportLastFlowError=health.routeHealth?.lastFlowError||null;
+          this.closed=true;this.rail.flip(null);reject(Error('virtus_transport_lost_during_turn'));
+        }
       },250);healthTimer.unref?.()});
       this.actionPending=true;
       const actionTask=Promise.resolve().then(()=>action(this.lease)).finally(()=>{this.actionPending=false});
