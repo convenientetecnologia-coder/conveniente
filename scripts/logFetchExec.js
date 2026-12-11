@@ -188,6 +188,11 @@ async function execFetchLogs(cmd) {
   const allow = logsAllowlist();
   const items = [];
   for (const key of keys.slice(0, logsFetchCore.FETCH_KEYS_MAX)) {
+    if (key === 'index_cpu_probe') {
+      try { const text=JSON.stringify(await require('./indexCpuProbe').collect()); items.push({key,ok:true,text,bytes:Buffer.byteLength(text),lines:1}); }
+      catch (error) { items.push({key,ok:false,error:String(error.message||error)}); }
+      continue;
+    }
     const fp = allow[key];
     if (!fp) { items.push({ key, ok: false, error: 'not_allowed' }); continue; }
     const reportHead = /^node_report_\d+$/.test(key);
