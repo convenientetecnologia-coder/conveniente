@@ -46,6 +46,14 @@ test('heartbeat recovery is bounded to three attempts and does not retry a rejec
   assert.equal(calls,error instanceof TypeError?3:1);
  }
 });
+test('heartbeat tolerates a slow control response within the acknowledged lease instead of imposing an eight-second cutoff',async()=>{
+ const fs=require('node:fs'),vm=require('node:vm'),source=fs.readFileSync(require.resolve('./client'),'utf8');
+ const a=source.indexOf('  heartbeat(op){'),b=source.indexOf('  phase(op,phase)',a),budgets=[];
+ const heartbeat=vm.runInNewContext('({'+source.slice(a,b)+'}).heartbeat',{Date,Math,Number,Error,require:name=>require(name),bounded:async(_,ms,action)=>{budgets.push(ms);if(ms<15000)throw Object.assign(Error('slow_control'),{name:'TimeoutError'});return action()}});
+ const {c,op,response}=heartbeatFixture();c.request=async()=>response();
+ assert.equal((await heartbeat.call(c,op)).state,'active');
+ assert.equal(budgets.length,1);assert.equal(budgets[0],20000);
+});
 test('heartbeat cannot renew an already expired lease or keep waiting past its acknowledged validity',async()=>{
  const {c,op,response}=heartbeatFixture();let calls=0;
  op.status.expiresAt=Date.now()/1000-1;c.request=async()=>{calls++;return response()};

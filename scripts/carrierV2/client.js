@@ -97,13 +97,13 @@ class OperationClient {
     // only this control, within the last acknowledged expiry and hard limit.
     const expires=Number(op.status.expiresAt||op.status.ack?.expiresAt);
     const absolute=Number(op.status.ack?.absoluteDeadline||op.binding?.absoluteDeadline);
-    const deadline=Math.min(Date.now()+25000,...[expires,absolute].filter(n=>Number.isFinite(n)&&n>0).map(n=>n*1000-5000));
+    const deadline=Math.min(Date.now()+60000,...[expires,absolute].filter(n=>Number.isFinite(n)&&n>0).map(n=>n*1000-5000));
     for(let attempt=0;;attempt++){
       if(op.releasing)return op.status;
       const remaining=Math.floor(deadline-Date.now());
       if(remaining<1)throw Error('cp2_lease_not_active');
       try{
-        const response=await bounded(undefined,Math.min(8000,remaining),signal=>this.controlRequest('/'+op.operationId+'/heartbeat',this.lease(op.status),signal));
+        const response=await bounded(undefined,Math.min(20000,remaining),signal=>this.controlRequest('/'+op.operationId+'/heartbeat',this.lease(op.status),signal));
         const ack=response.acknowledgment;
         if(response.state!=='active'||ack?.source!=='carrier'||ack?.kind!=='heartbeat_ack'||!require('./protocol').sameIdentity(op.binding,ack)||require('./protocol').contextKeys.some(k=>op.binding[k]!==ack[k]))throw Error('cp2_lease_not_active');
         op.status=response;
