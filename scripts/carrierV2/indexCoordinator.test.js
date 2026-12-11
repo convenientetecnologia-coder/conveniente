@@ -217,3 +217,14 @@ test('continuous warm repairs cannot starve old normal visits and publishing',as
  for(let n=0;n<12;n++)b.enqueue(job('repair-'+n,'virtus','warm'),'w');await settled(b,14);
  assert.ok(calls.indexOf('old-visit')<=2,JSON.stringify(calls));assert.ok(calls.indexOf('old-post')<=5,JSON.stringify(calls));
 });
+
+test('continuous incomplete-inbox repairs cannot starve an ordinary reply already waiting',async()=>{
+ for(const agedVisits of [false,true]){
+  let now=1000;const calls=[],b=new Coordinator({clock:()=>now,acquire:async o=>{calls.push(o.nome);return handle()}});
+  if(agedVisits){const visit=job('old-visit');b.enqueue(visit,'w');now+=300001;b.poll(visit.id,'w');}
+  for(let n=0;n<20;n++)b.enqueue(job('repair-'+n,'virtus','warm'),'w');
+  b.enqueue(job('customer-reply','virtus','reply'),'w');await settled(b,agedVisits?22:21);
+  assert.ok(calls.indexOf('customer-reply')<=3,JSON.stringify(calls));
+  if(agedVisits)assert.ok(calls.indexOf('old-visit')<=2,JSON.stringify(calls));
+ }
+});

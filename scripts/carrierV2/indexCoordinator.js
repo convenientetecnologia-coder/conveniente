@@ -5,7 +5,7 @@ class Coordinator{
  constructor({acquire,clock=Date.now,audit=()=>{},limit=2000,stallMs=180000,queuedYieldMs=30000,fairWaitMs=300000,priorityBurst=2,openingPending=()=>false}={}){
   this.acquire=acquire||(async options=>{const operations=require('./accountOperation');await operations.ensureConfig();return operations.begin({...options,_indexOwned:true})});this.clock=clock;this.audit=audit;this.limit=limit;
   this.jobs=new Map();this.acquiring=null;this.activeAccounts=new Set();this.scheduled=false;this.sweeping=false;this.stallMs=stallMs;this.queuedYieldMs=queuedYieldMs;this.nextAfterYield=null;this.openingPending=openingPending;
-  this.fairWaitMs=fairWaitMs;this.priorityBurst=priorityBurst;this.priorityGrants=0;this.sequence=0;
+  this.fairWaitMs=fairWaitMs;this.priorityBurst=priorityBurst;this.priorityGrants=0;this.repairGrants=0;this.sequence=0;
  }
  event(event,job,extra={}){try{this.audit({ts:this.clock(),event:'proxy_index_'+event,nome:job.nome,purpose:job.purpose,intent:job.intent,jobId:job.id,operationId:job.handle?.operationId,...extra})}catch{}}
  public(job){return {ok:true,ticket:job.id,state:job.state,error:job.error||null,operationId:job.handle?.operationId||null,...(job.state==='granted'?{hop:job.handle.hop,snapshot:job.handle.snapshot()}:{}),...(job.state==='closed'?{closed:true}:{})}}
@@ -41,8 +41,12 @@ class Coordinator{
   // After two priority grants, let one overdue visit/opening/post reach the CT.
   // Human actions, finite cadastro and final collection keep their precedence.
   const protectedJob=capacityVisit||(this.priorityGrants>=this.priorityBurst?queue.filter(j=>(opening?j.purpose==='virtus'&&j.intent==='warm'&&this.openingPending(j.nome):j.purpose==='publish'||j.purpose==='virtus'&&!['reply','human'].includes(j.intent))&&now-j.at>=this.fairWaitMs).sort(aged)[0]:null);
-  const repair=primaryQueue.find(j=>j.purpose==='virtus'&&j.intent==='warm'&&!this.openingPending(j.nome)&&now-j.at<this.fairWaitMs);
-  const job=queue.find(j=>j.intent==='human')||queue.find(j=>j.purpose==='provision')||queue.find(j=>j.urgent)||protectedJob||repair||queue.find(j=>j.purpose==='virtus'&&j.intent==='reply')||opening||(preferred&&(!primaryQueue.length||primary(preferred))?preferred:null)||primaryQueue[0]||queue[0];if(!job)return;
+  const reply=queue.find(j=>j.purpose==='virtus'&&j.intent==='reply');
+  // Repairs are finite priority work, but a stream of new repairs must not
+  // indefinitely postpone customer replies. Protected cold visits do not
+  // reset this separate burst, otherwise repair/visit cycles starve replies.
+  const repair=(!reply||this.repairGrants<this.priorityBurst)?primaryQueue.find(j=>j.purpose==='virtus'&&j.intent==='warm'&&!this.openingPending(j.nome)&&now-j.at<this.fairWaitMs):null;
+  const job=queue.find(j=>j.intent==='human')||queue.find(j=>j.purpose==='provision')||queue.find(j=>j.urgent)||protectedJob||repair||reply||opening||(preferred&&(!primaryQueue.length||primary(preferred))?preferred:null)||primaryQueue[0]||queue[0];if(!job)return;
   job.protectedTurn=job===protectedJob;
   job.repairPriority=job===repair;
   if(job.protectedTurn)this.event('overdue_admission',job,{waitMs:now-job.at,priorityGrants:this.priorityGrants});
@@ -56,6 +60,8 @@ class Coordinator{
    if(job.abort.signal.aborted||!job.alive()){job.state='releasing';await handle.close();return}
    job.state='granted';job.seen=this.clock();this.activeAccounts.add(job.nome);
    this.priorityGrants=!job.protectedTurn&&(job.purpose==='provision'||['human','reply','warm'].includes(job.intent))?Math.min(this.priorityBurst,this.priorityGrants+1):0;
+   if(job.purpose==='virtus'&&job.intent==='warm')this.repairGrants=Math.min(this.priorityBurst,this.repairGrants+1);
+   else if(job.purpose==='virtus'&&job.intent==='reply')this.repairGrants=0;
    this.event('granted',job,{waitMs:this.clock()-job.at});
   }catch(error){if(job.requeueAfterYield&&!job.handle&&job.state!=='canceled'&&job.alive()){job.requeueAfterYield=false;job.abort=new AbortController();job.error=null;job.state='queued';return}job.error=String(error.message||error);job.state=job.handle?'releasing':job.abort.signal.aborted?'canceled':'failed';if(!job.handle)job.ended=this.clock();this.event('failed',job,{error:job.error})}
   finally{this.acquiring=null;this.kick()}
