@@ -161,6 +161,7 @@ function logsAllowlist() {
       allow[`virtus_step_${sk}`] = path.join(perfisDir, nome, 'virtus-step.log');
       allow[`virtus_turn_history_${sk}`] = path.join(perfisDir, nome, 'virtus_turn_history.json');
       allow[`robe_step_${sk}`] = path.join(perfisDir, nome, 'robe-step.log');
+      require('./idFailureLogKeys').add(allow,path.join(base,'diag','id'),nome,sk);
       // Journals contain operation/closure state, never browser credentials.
       for (const stream of ['virtus_observe', 'virtus_reply', 'virtus_human', 'publish', 'identity', 'renew', 'provision']) {
         const hash = require('crypto').createHash('sha256').update(nome + '\0' + stream).digest('hex');
