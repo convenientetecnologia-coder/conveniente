@@ -247,6 +247,19 @@ async function _stopVirtusRunnerMaybePromise(v) {
   return false;
 }
 
+async function pauseVirtusForRobe(ctrl) {
+  if (!ctrl) return false;
+  delete ctrl._virtusPausedForRobe;
+  const current = ctrl.virtus;
+  if (!current) return false;
+  const stopped = await _stopVirtusRunnerMaybePromise(current);
+  // Only a real runner deliberately stopped by this Robe owns this pause.
+  // An absent/failed runtime still needs the normal recovery path.
+  if (stopped) ctrl._virtusPausedForRobe = true;
+  if (ctrl.virtus === current) ctrl.virtus = null;
+  return stopped;
+}
+
 /**
  * Contrato Invocar humano ↔ Retomar:
  * - hold=true: browser do operador; marketplace_enforcer NÃO pode goto /messages.
@@ -11865,11 +11878,7 @@ async function robeQueuedCycle(nome, source = 'auto') {
           try { await issues.append(nome, 'mil_action', 'delta_robe_semaphore_step1_pause_runtime'); } catch {}
         }
 
-        if (ctrl && ctrl.virtus) {
-          const stopped = await _stopVirtusRunnerMaybePromise(ctrl.virtus);
-          if (stopped) virtusWasRunning = true;
-          ctrl.virtus = null;
-        }
+        if (await pauseVirtusForRobe(ctrl)) virtusWasRunning = true;
 
         try { await closeExtraPages(ctrl.browser, mainPage, nome); } catch {}
 
@@ -12048,6 +12057,7 @@ async function robeQueuedCycle(nome, source = 'auto') {
       } catch (e) {
         robeUpdateMeta(nome, { estado: 'erro', cooldownSec: await normalizeCooldown(nome) });
       } finally {
+        try { if (ctrl) delete ctrl._virtusPausedForRobe; } catch {}
         try { if (ctrl && ctrl.browser) delete ctrl.browser._robeActiveFor; } catch {}
         try {
           if (ctrl && ctrl.browser && Number(ctrl.browser._convenienteGateInFlight || 0) === 0 && ctrl.browser._suppressBlankKillUntil) {
@@ -16819,11 +16829,7 @@ const handlers = {
               try { await issues.append(nome, 'mil_action', 'delta_robe_semaphore_step1_pause_runtime_manual_play'); } catch {}
             }
 
-            if (ctrl && ctrl.virtus) {
-              const stopped = await _stopVirtusRunnerMaybePromise(ctrl.virtus);
-              if (stopped) virtusWasRunning = true;
-              ctrl.virtus = null;
-            }
+            if (await pauseVirtusForRobe(ctrl)) virtusWasRunning = true;
 
             try { await closeExtraPages(ctrl.browser, mainPage, nome); } catch {}
 
@@ -16959,6 +16965,7 @@ const handlers = {
           } catch (e) {
             robeUpdateMeta(nome, { estado: 'erro', cooldownSec: await normalizeCooldown(nome) });
           } finally {
+            try { if (ctrl) delete ctrl._virtusPausedForRobe; } catch {}
             try { if (ctrl && ctrl.browser) delete ctrl.browser._robeActiveFor; } catch {}
             try {
               if (ctrl && ctrl.browser && Number(ctrl.browser._convenienteGateInFlight || 0) === 0 && ctrl.browser._suppressBlankKillUntil) {
@@ -20839,6 +20846,7 @@ async function nurseTick() {
         if(isProfileOpening(nome)||proxyOpeningCoordinator.running.has(nome))continue;
         if(want.active===true&&!ctrl.virtus&&!ctrl._virtusStarting&&!ctrl.configurando&&!ctrl.humanControl&&!want.humanHold){
           if(isRobeBusy(nome)){
+            if(ctrl._virtusPausedForRobe===true&&ctrl.browser._robeActiveFor===nome)continue;
             // A failed runtime must not wait behind its own posting admission.
             // Only ungranted posting requests are yielded; active work is intact.
             const yielded=require('./carrierV2/indexClient').cancelPending(nome,{purpose:'publish',reason:'proxy_runtime_recovery_priority'});
