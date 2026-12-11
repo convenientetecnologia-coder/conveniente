@@ -92,8 +92,30 @@ class OperationClient {
   }
   heartbeat(op){return this.control(op,async()=>{
     if(op.releasing)return op.status;
-    const response=await this.controlRequest('/'+op.operationId+'/heartbeat',this.lease(op.status));const ack=response.acknowledgment;
-    if(response.state!=='active'||ack?.source!=='carrier'||ack?.kind!=='heartbeat_ack'||!require('./protocol').sameIdentity(op.binding,ack)||require('./protocol').contextKeys.some(k=>op.binding[k]!==ack[k]))throw Error('cp2_lease_not_active');op.status=response;return response;
+    // Renewing the same lease is idempotent. A transient HTTP reset must not
+    // tear down an otherwise valid data route on its first occurrence. Retry
+    // only this control, within the last acknowledged expiry and hard limit.
+    const expires=Number(op.status.expiresAt||op.status.ack?.expiresAt);
+    const absolute=Number(op.status.ack?.absoluteDeadline||op.binding?.absoluteDeadline);
+    const deadline=Math.min(Date.now()+25000,...[expires,absolute].filter(n=>Number.isFinite(n)&&n>0).map(n=>n*1000-5000));
+    for(let attempt=0;;attempt++){
+      if(op.releasing)return op.status;
+      const remaining=Math.floor(deadline-Date.now());
+      if(remaining<1)throw Error('cp2_lease_not_active');
+      try{
+        const response=await bounded(undefined,Math.min(8000,remaining),signal=>this.controlRequest('/'+op.operationId+'/heartbeat',this.lease(op.status),signal));
+        const ack=response.acknowledgment;
+        if(response.state!=='active'||ack?.source!=='carrier'||ack?.kind!=='heartbeat_ack'||!require('./protocol').sameIdentity(op.binding,ack)||require('./protocol').contextKeys.some(k=>op.binding[k]!==ack[k]))throw Error('cp2_lease_not_active');
+        op.status=response;
+        if(op.heartbeatRecovery&&!op.heartbeatRecovery.recoveredAt)op.heartbeatRecovery.recoveredAt=Date.now();
+        return response;
+      }catch(error){
+        const retryable=error.name==='TypeError'||error.name==='TimeoutError'||error.retryable===true;
+        if(!retryable||['carrier_ack_timeout','control_requires_reconciliation'].includes(error.message)||attempt>=2||Date.now()>=deadline)throw error;
+        op.heartbeatRecovery={retries:(op.heartbeatRecovery?.retries||0)+1,lastError:String(error.message||error).slice(0,160),at:Date.now(),recoveredAt:null};
+        await this.wait(Math.min(500*(attempt+1),Math.max(1,deadline-Date.now())));
+      }
+    }
   })}
   phase(op,phase){return this.control(op,()=>{
     if(op.releasing)throw Error('cp2_operation_closing');

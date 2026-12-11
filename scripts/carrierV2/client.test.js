@@ -24,6 +24,36 @@ test('não permite rede HTTP remota nem operação sem identificação',()=>{
  assert.throws(()=>new OperationClient({baseUrl:'https://example.com/api/carrier-v2'}),/server_id_required/);
 });
 function client(){const c=new OperationClient({baseUrl:'http://127.0.0.1/api/carrier-v2',token:'test',allowLoopbackTest:true});c.wait=async()=>{};return c;}
+function heartbeatFixture(){
+ const binding={protocolVersion:2,contractRevision:2,instanceId:uuid(),resourceId:uuid(),executorFence:1,authorityEpoch:uuid(),carrierGeneration:uuid(),operationId:uuid(),leaseId:uuid(),leaseGeneration:1,serverId:uuid()};
+ const op={operationId:binding.operationId,binding,status:{...binding,state:'active',expiresAt:Date.now()/1000+90,ack:{absoluteDeadline:Date.now()/1000+600}},result:'not_started'};
+ const response=()=>({...binding,state:'active',expiresAt:Date.now()/1000+90,ack:{absoluteDeadline:Date.now()/1000+600},acknowledgment:{...binding,source:'carrier',kind:'heartbeat_ack'}});
+ return {c:client(),op,response};
+}
+test('transient heartbeat HTTP loss retries the same lease and records recovery without a business action',async()=>{
+ const {c,op,response}=heartbeatFixture(),paths=[];
+ c.request=async path=>{paths.push(path);if(paths.length===1)throw new TypeError('fetch failed');return response()};
+ const result=await c.heartbeat(op);
+ assert.equal(result.state,'active');assert.equal(paths.length,2);
+ assert.ok(paths.every(path=>path==='/'+op.operationId+'/heartbeat'));
+ assert.equal(op.heartbeatRecovery.retries,1);assert.ok(op.heartbeatRecovery.recoveredAt);
+ assert.equal(op.heartbeatError,undefined);assert.equal(op.result,'not_started');
+});
+test('heartbeat recovery is bounded to three attempts and does not retry a rejected identity or uncertain carrier ACK',async()=>{
+ for(const error of [new TypeError('fetch failed'),Error('cp2_lease_not_active'),Error('carrier_ack_timeout')]){
+  const {c,op}=heartbeatFixture();let calls=0;c.request=async()=>{calls++;throw error};
+  await assert.rejects(c.heartbeat(op),e=>e===error);
+  assert.equal(calls,error instanceof TypeError?3:1);
+ }
+});
+test('heartbeat cannot renew an already expired lease or keep waiting past its acknowledged validity',async()=>{
+ const {c,op,response}=heartbeatFixture();let calls=0;
+ op.status.expiresAt=Date.now()/1000-1;c.request=async()=>{calls++;return response()};
+ await assert.rejects(c.heartbeat(op),/lease_not_active/);assert.equal(calls,0);
+ op.status.expiresAt=Date.now()/1000+5.06;c.request=async()=>new Promise(()=>{});
+ const keep=setTimeout(()=>{},1000),at=Date.now();
+ try{await assert.rejects(c.heartbeat(op));assert.ok(Date.now()-at<800)}finally{clearTimeout(keep)}
+});
 
 test('worker restart during readiness cannot leave the Index canceled acquisition blocking cadastro',async()=>{
  const {Coordinator}=require('./indexCoordinator');const c=client(),paths=[],calls=[];let lateReady,entered;
