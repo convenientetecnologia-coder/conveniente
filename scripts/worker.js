@@ -29229,9 +29229,14 @@ async function __deltaPumpWaitingRead(nome) {
         await sleep(15000);
         continue;
       }
-      let out = null;
+      let out = null,forwardedDuringRead=false;
       try {
-        out = await runner.enqueueReadWaitingThread({ thread_key: tk });
+        out = await runner.enqueueReadWaitingThread({ thread_key: tk,onRead:read=>{
+          const verifiedAt=require('./initialConversationReview').verifiedTimestamp({original,read,lookbackMs:DELTA_HISTORY_LOOKBACK_MS});
+          if(!verifiedAt||!read?.ok||read.empty||read.mine===true||!String(read.text||'').trim())return;
+          const inject=__deltaWaitingReadInject.get(n);if(typeof inject!=='function')return;
+          inject({thread_key:tk,message_text:String(read.text).trim(),server_timestamp_ms:verifiedAt});forwardedDuringRead=true;
+        }});
       } catch (e) {
         out = { ok: false, error: e && e.message ? String(e.message) : 'read_exception' };
       }
@@ -29252,6 +29257,7 @@ async function __deltaPumpWaitingRead(nome) {
         continue;
       }
       __deltaMarkWaitingReadCooldown(n, tk, false);
+      if(forwardedDuringRead)continue;
       const verifiedAt=require('./initialConversationReview').verifiedTimestamp({original,read:out,lookbackMs:DELTA_HISTORY_LOOKBACK_MS});
       if (!verifiedAt || out.empty || out.mine === true || !String(out.text || '').trim()) {
         try {

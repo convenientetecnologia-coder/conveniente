@@ -5492,7 +5492,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
   });
   // Cancel ungranted passive admission before joining the runtime FIFO; doing
   // this inside the queued callback would leave the reply behind that wait.
-  const enqueue=(fn,intent='observe',options={})=>{if(!options.signal?.aborted&&(options.priority===true&&options.readOnly===true||intent==='reply'&&options.readOnly!==true&&!serialQueue.isBlocked?.()))proxySession?.turn.cancelWaitingObservation();return serialQueue(()=>{if(options.priority)proxySession?.turn.cancelWaitingObservation();return proxySession?proxySession.run(intent,fn,options):fn()},{...options,...(intent==='reply'&&options.readOnly!==true?{priority:'reply',blockedValue:{ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'}}:{}),bypassBlocked:options.priority===true&&options.readOnly===true})};
+  const enqueue=(fn,intent='observe',options={})=>{if(!options.signal?.aborted&&intent==='reply'&&options.readOnly!==true&&!serialQueue.isBlocked?.()&&!serialQueue.isPaused?.()&&proxySession?.canShareVisit?.())return proxySession.run(intent,fn,options);if(!options.signal?.aborted&&(options.priority===true&&options.readOnly===true||intent==='reply'&&options.readOnly!==true&&!serialQueue.isBlocked?.()))proxySession?.turn.cancelWaitingObservation();return serialQueue(()=>{if(options.priority)proxySession?.turn.cancelWaitingObservation();return proxySession?proxySession.run(intent,fn,options):fn()},{...options,...(intent==='reply'&&options.readOnly!==true?{priority:'reply',blockedValue:{ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'}}:{}),bypassBlocked:options.priority===true&&options.readOnly===true})};
   for(const key of ['getDepth','getMaxDepth','getMeta','isRunning','isPaused','setPaused','wake'])enqueue[key]=serialQueue[key];
   const replyDispatchStateByClientId = new Map(); // client_message_id -> { state, at, thread_key }
   const REPLY_DISPATCH_ID_TTL_MS = Math.max(
@@ -8714,7 +8714,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
         return {ok:true,request_id:request.request_id,account_login:ACCOUNT_LOGIN,thread_key:request.thread_key,checked_at:Date.now(),messages:require('./deltaFinalCollectState').messages(ACCOUNT_LOGIN,request.thread_key_candidates||[request.thread_key],request.since_at),readConfirmed:ready.ready};
       },'reply',{priority:true,propagateError:true,readOnly:true,signal:AbortSignal.timeout(timeout)});
     },
-    enqueueReadWaitingThread: ({ thread_key } = {}) => {
+    enqueueReadWaitingThread: ({ thread_key, onRead } = {}) => {
       return enqueue(async () => {
         const tk = String(thread_key || "").trim();
         if (!tk) return { ok: false, error: "thread_key_empty" };
@@ -8738,7 +8738,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
             `[virtusDelta][waiting_read] thread_key=${tk} empty=${read.empty ? "sim" : "nao"} mine=${read.mine ? "sim" : "nao"} within12h=${read.within12h ? "sim" : "nao"} chars=${String(read.text || "").length}`
           );
         } catch (_) {}
-        return {
+        const result={
           ok: true,
           empty: !!read.empty,
           text: read.empty ? "" : String(read.text || ""),
@@ -8746,7 +8746,8 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
           within12h: !!read.within12h,
           message_at: read.messageAt || null,
         };
-      },'observe',{cadenced:true});
+        onRead?.(result);return result;
+      },'observe',{cadenced:true,retainForReply:true});
     },
     enqueueDeltaGreetingFlow,
     enqueueForceCollectLinkAndCity,

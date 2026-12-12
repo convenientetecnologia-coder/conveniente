@@ -17,7 +17,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
  const rail=rails.createDirectSwitch({requireProxy:true});let port;
  try{
   port=await rail.listen();
-  const clock=dependencies.clock||Date.now;
+  const clock=dependencies.clock||Date.now,replyWaitMs=dependencies.replyWaitMs??180000;
   const cadence=new(require('./virtusVisitCadence').VisitCadence)({clock,random:dependencies.random});
   const turn=new VirtusTurn({rail,onState,onTrace:async trace=>{
    if(trace.endedAt&&trace.acquiredAt)cadence.released({engaged:activity.snapshot().engaged,policy:trace.outcome==='action_completed'?rotationPolicy:null,override:dependencies.revisitMs});
@@ -38,7 +38,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
   const deliveryLedger=dependencies.deliveryLedger||require("./virtusDeliveryLedger");
   let closedBrowserTimer=null,recoveringClosedBrowser=false,nextTransportRecoveryAt=0,transportRecoveryDelay=2000;
   let lastDocumentNavigation=null,documentNavigations=0,plannedNavigationReason=null,lastBootGate=null;
-  const activity=new Activity({clock,replyWaitMs:dependencies.replyWaitMs??60000});const inboundByThread=new Map();let lastReplyTiming=null;const burst=[];let visitIntent=null,visitReplied=false,acceptsBurst=false;
+  const activity=new Activity({clock,replyWaitMs});const inboundByThread=new Map();let lastReplyTiming=null;const burst=[];let visitIntent=null,visitReplied=false,acceptsBurst=false;
  const api={turn,proxyServer:'127.0.0.1:'+port,boot,
    attach(value){
     browser=value;browser.__ctVirtusProxy=api;
@@ -111,14 +111,16 @@ async function create({nome,onState=()=>{},dependencies={}}){
    runHumanAction(action){return humanControl.runAction(action)},
    resumeHuman(validate){return humanControl.resume(validate)},
    humanStatus(){return humanControl.status()},
+   canShareVisit(){return acceptsBurst&&!!activeLease&&activeLease.snapshot().healthy!==false&&!activeLease.snapshot().reconciliationOnly&&['warm','observe','engaged'].includes(visitIntent)&&!humanHeld&&!stopped},
    async run(intent,action,turnOptions){
+    turnOptions?.signal?.throwIfAborted();
     // A known exhausted PIN cannot be fixed by repeatedly obtaining a chair.
     // Preserve the durable reply and recheck automatically after five minutes;
     // a verified healthy inbox or a human action can clear this wait sooner.
     const pinRetryAt=lastInbox?.state==='blocked'&&lastInbox.health==='pin'?lastInbox.at+300000:0;
     if(intent!=='human'&&pinRetryAt>clock())return {ok:false,deferred:true,state:'blocked',health:'pin',reason:'pin_retry_cooldown',error:'delta_runtime_not_ready',retryAt:pinRetryAt};
     if(turnOptions?.cadenced&&cadence.snapshot().backgroundRemainingMs>0)return {ok:false,deferred:true,reason:'virtus_revisit_interval',retryAt:cadence.snapshot().nextBackgroundReadAt};
-    if(intent==='reply'&&turnOptions?.readOnly!==true&&acceptsBurst&&activeLease&&!activeLease.snapshot().reconciliationOnly&&['warm','observe','engaged'].includes(visitIntent)&&!humanHeld&&burst.length<8){return new Promise((resolve,reject)=>burst.push({action,resolve,reject}))}
+    if(intent==='reply'&&turnOptions?.readOnly!==true&&acceptsBurst&&activeLease&&!activeLease.snapshot().reconciliationOnly&&['warm','observe','engaged'].includes(visitIntent)&&!humanHeld&&burst.length<8){return new Promise((resolve,reject)=>burst.push({action,resolve,reject,signal:turnOptions?.signal}))}
     // A ready reply must request its higher-priority chair immediately instead
     // of waiting behind a passive visit that has not received any chair yet.
     if(intent==='reply')turn.cancelWaitingObservation();
@@ -173,8 +175,11 @@ async function create({nome,onState=()=>{},dependencies={}}){
           if(prepared?.ok!==true)return lastInbox;
         }
         if(intent==='reply'&&healthCheck){const health=await healthCheck();if(!health.ok)throw Error('virtus_account_blocked:'+health.state)}
-        return await action(lease);
-      }finally{if(expectedSend?.delivery){deliveryLedger.markUncertain?.(expectedSend.delivery);expectedSend=null}visitIntent=null;activeLease=null;while(burst.length)burst.shift().reject(Error('virtus_visit_ended_before_reply'))}
+        if(turnOptions?.retainForReply)acceptsBurst=true;
+        const result=await action(lease);
+        if(turnOptions?.retainForReply&&result?.ok!==false)await api.waitForReplies();
+        return result;
+      }finally{acceptsBurst=false;if(expectedSend?.delivery){deliveryLedger.markUncertain?.(expectedSend.delivery);expectedSend=null}visitIntent=null;activeLease=null;while(burst.length)burst.shift().reject(Error('virtus_visit_ended_before_reply'))}
       },turnOptions);
    },
    async beforeSend({threadKey,text,clientMessageId}={}){
@@ -224,22 +229,26 @@ async function create({nome,onState=()=>{},dependencies={}}){
     if(!outgoingEvidence)throw Error('virtus_send_server_ack_unconfirmed');
     if(expectedSend.delivery)deliveryLedger.confirm(expectedSend.delivery,outgoingEvidence);
     await activeLease.confirm();visitReplied=true;activity.replied(expectedSend.threadKey);
-    const now=Date.now();lastReplyTiming={confirmedAt:now,sendToConfirmationMs:now-expectedSend.since,customerToConfirmationMs:expectedSend.inboundAt&&now>=expectedSend.inboundAt?now-expectedSend.inboundAt:null};onState(api.snapshot());expectedSend=null;return outgoingEvidence;
+    const now=Date.now();lastReplyTiming={confirmedAt:now,operationId:activeLease.operationId||turn.snapshot().operationId,intent:visitIntent,messageId:outgoingEvidence.messageId,serverMessageAt:outgoingEvidence.messageAt,clientMessageId:expectedSend.delivery?.id||null,sendToConfirmationMs:now-expectedSend.since,customerToConfirmationMs:expectedSend.inboundAt&&now>=expectedSend.inboundAt?now-expectedSend.inboundAt:null};onState(api.snapshot());expectedSend=null;return outgoingEvidence;
    },
    async performVisit(options){
     acceptsBurst=true;
     try{
     const prepared=await options.prepareInbox();api.noteInbox(prepared);
     if(prepared?.ok===false)return prepared;
+    await api.waitForReplies();return prepared;
+    }finally{acceptsBurst=false}
+   },
+   async waitForReplies(){
     const start=clock();let sawNetwork=lastNetworkAt>0;
-    while(clock()-start<Math.max(30000,Math.min(60000,activity.snapshot().waitUntil-start))&&!stopped){
+    while(clock()-start<Math.max(30000,Math.min(replyWaitMs,activity.snapshot().waitUntil-start))&&!stopped&&!humanHeld){
+      if(!activeLease||activeLease.snapshot().healthy===false||turn.closed)throw Error('virtus_reply_wait_transport_lost');
       if(lastNetworkAt>=start)sawNetwork=true;
-      while(burst.length){const job=burst.shift();visitReplied=true;try{if(healthCheck){const health=await healthCheck();if(!health.ok)throw Error('virtus_account_blocked:'+health.state)}job.resolve(await job.action(activeLease))}catch(error){job.reject(error)}}
+      while(burst.length){const job=burst.shift();visitReplied=true;try{job.signal?.throwIfAborted();if(healthCheck){const health=await healthCheck();if(!health.ok)throw Error('virtus_account_blocked:'+health.state)}job.resolve(await job.action(activeLease))}catch(error){job.reject(error)}}
       if(sawNetwork&&clock()-lastNetworkAt>=2500&&!activity.snapshot().waitingBriefly)break;
       await (dependencies.visitSleep||(ms=>new Promise(r=>setTimeout(r,ms))))(500);
     }
-    if(!sawNetwork)throw Error('virtus_reconnect_not_confirmed');return prepared;
-    }finally{acceptsBurst=false}
+    if(!sawNetwork)throw Error('virtus_reconnect_not_confirmed');
    },
    async visitOnLease(lease){
     if(lease.accountId!==nome||lease.snapshot().healthy!==true)throw Error('virtus_shared_lease_identity_invalid');

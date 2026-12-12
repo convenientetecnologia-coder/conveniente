@@ -15,6 +15,14 @@ test('real background read pump preserves the thread and original timestamp whil
 });
 test('waiting-thread DOM work requests paced observation while final collection remains an urgent read',()=>{
  const delta=fs.readFileSync(require.resolve('./virtusDelta'),'utf8'),start=delta.indexOf('    enqueueReadWaitingThread:');
- assert.match(delta.slice(start,delta.indexOf('\n    enqueueDeltaGreetingFlow',start)),/\},'observe',\{cadenced:true\}\)/);
+ assert.match(delta.slice(start,delta.indexOf('\n    enqueueDeltaGreetingFlow',start)),/\},'observe',\{cadenced:true,retainForReply:true\}\)/);
  assert.match(delta.slice(delta.indexOf('        request.onStage?.(\'opening_thread\')'),start),/'reply',\{priority:true,propagateError:true,readOnly:true/);
+});
+
+test('real waiting-read pump forwards a verified client message before the read returns its chair and never injects it twice',async()=>{
+ const queues=new Map(),key='123456789012345',original={messageAt:1000},q={running:true,threads:[key],originals:new Map([[key,original]])};queues.set('account',q);let onChair=false,injections=0;
+ const ctx={Date,Number,Math,Promise,__deltaWaitingReadQueue:queues,isProfileHumanHeld:()=>false,setTimeout:()=>{throw Error('no retry expected')},
+  __deltaWaitingReadCooldownOk:()=>true,__deltaResolveVirtusRunner:async()=>({getQueueDepth:()=>0,enqueueReadWaitingThread:async({onRead})=>{onChair=true;const read={ok:true,text:'client',message_at:1000};onRead(read);assert.equal(injections,1);onChair=false;return read}}),
+  __deltaWaitingReadInject:new Map([['account',()=>{assert.equal(onChair,true);injections++}]]),__deltaMarkWaitingReadCooldown(){},require:()=>({verifiedTimestamp:()=>1000}),DELTA_HISTORY_LOOKBACK_MS:43200000,logger:{info(){}},sleep:async()=>{}};
+ const api=vm.runInNewContext(source.slice(start,end)+'\n({pump:__deltaPumpWaitingRead})',ctx);await api.pump('account');assert.equal(injections,1);assert.equal(q.running,false);
 });

@@ -64,7 +64,43 @@ test('a CT answer after the old fifteen-second window is sent on the same chair 
 test('a CT that does not answer cannot retain a passive chair indefinitely',async()=>{
  let now=Date.now();const {session,calls}=await operationalFixture({clock:()=>now,visitSleep:async ms=>{now+=ms}});const start=now;session.noteIncoming(now,'customer');
  await session.run('engaged',()=>session.performVisit({prepareInbox:async()=>({ok:true,state:'marketplace_ready'})}));
- assert.equal(now-start,60000);assert.equal(calls.at(-1),'release');assert.equal(calls.includes('confirmed'),false);await session.close();
+ assert.equal(now-start,180000);assert.equal(calls.at(-1),'release');assert.equal(calls.includes('confirmed'),false);await session.close();
+});
+
+test('a CT response taking 115 seconds still uses the original observation chair',async()=>{
+ let now=Date.now(),reply,session;const start=now;
+ const f=await operationalFixture({clock:()=>now,visitSleep:async ms=>{now+=ms;if(now-start>=115000&&!reply)reply=session.run('reply',async()=>({ok:true}));}});session=f.session;session.noteIncoming(now,'customer');
+ await session.run('engaged',()=>session.performVisit({prepareInbox:async()=>({ok:true,state:'marketplace_ready'})}));
+ assert.ok(reply,'the original visit must remain available while the CT generates this measured response');await reply;assert.equal(f.calls.filter(x=>x==='connect').length,1);assert.equal(f.calls.filter(x=>x==='release').length,1);await session.close();
+});
+
+test('retained auxiliary read hands a ready CT reply through the real runtime FIFO without concurrent DOM or another chair',async()=>{
+ const fs=require('node:fs'),vm=require('node:vm'),source=fs.readFileSync(require.resolve('./virtusDelta'),'utf8');
+ const a=source.indexOf('function createSerialQueue(opts)'),b=source.indexOf('\nasync function loadCookies(',a),make=vm.runInNewContext('('+source.slice(a,b)+')',{Date,Promise,Error});
+ const x=source.indexOf("  const enqueue=(fn,intent='observe',options={})=>"),y=source.indexOf('\n',x),wrap=vm.runInNewContext('(serialQueue,proxySession)=>{'+source.slice(x,y)+';return enqueue}',{});
+ let now=Date.now(),enqueue,reply;const start=now,order=[];
+ const {session,calls}=await operationalFixture({clock:()=>now,visitSleep:async ms=>{now+=ms;if(now-start>=45000&&!reply)reply=enqueue(async()=>{order.push('reply');return {ok:true}},'reply');}});
+ enqueue=wrap(make(),session);session.noteInbox({ok:true,state:'marketplace_ready'});
+ await enqueue(async()=>{order.push('read');session.noteIncoming(now,'customer');return {ok:true}},'observe',{retainForReply:true});
+ assert.ok(reply,'the read must wait for its CT handoff');await reply;assert.deepEqual(order,['read','reply']);assert.equal(calls.filter(x=>x==='connect').length,1);assert.equal(calls.filter(x=>x==='release').length,1);await session.close();
+});
+
+test('a reply queued during the auxiliary DOM read runs only after that read, on its existing chair',async()=>{
+ const fs=require('node:fs'),vm=require('node:vm'),source=fs.readFileSync(require.resolve('./virtusDelta'),'utf8');
+ const a=source.indexOf('function createSerialQueue(opts)'),b=source.indexOf('\nasync function loadCookies(',a),make=vm.runInNewContext('('+source.slice(a,b)+')',{Date,Promise,Error});
+ const x=source.indexOf("  const enqueue=(fn,intent='observe',options={})=>"),y=source.indexOf('\n',x),wrap=vm.runInNewContext('(serialQueue,proxySession)=>{'+source.slice(x,y)+';return enqueue}',{});
+ let now=Date.now(),entered,finish;const inside=new Promise(r=>entered=r),gate=new Promise(r=>finish=r),order=[];
+ const {session,calls}=await operationalFixture({clock:()=>now,visitSleep:async ms=>{now+=ms}}),enqueue=wrap(make(),session);session.noteInbox({ok:true,state:'marketplace_ready'});
+ const read=enqueue(async()=>{order.push('read_start');entered();await gate;order.push('read_end');return {ok:true}},'observe',{retainForReply:true});await inside;
+ const reply=enqueue(async()=>{order.push('reply');await session.beforeSend({threadKey:'t',text:'answer'});session.recordOutgoing({threadKey:'t',text:'answer',messageId:'live-id',messageAt:Date.now()});await session.confirmSend();return {ok:true}},'reply');
+ await new Promise(setImmediate);assert.deepEqual(order,['read_start']);finish();await Promise.all([read,reply]);assert.deepEqual(order,['read_start','read_end','reply']);assert.equal(calls.filter(x=>x==='connect').length,1);assert.equal(calls.filter(x=>x==='release').length,1);await session.close();
+});
+
+test('an expired reply waiting for the end of an auxiliary read is rejected before touching the DOM',async()=>{
+ let now=Date.now(),entered,finish,acted=false;const inside=new Promise(r=>entered=r),gate=new Promise(r=>finish=r),abort=new AbortController();
+ const {session,calls}=await operationalFixture({clock:()=>now,visitSleep:async ms=>{now+=ms}});session.noteInbox({ok:true,state:'marketplace_ready'});
+ const read=session.run('observe',async()=>{entered();await gate;return {ok:true}},{retainForReply:true});await inside;
+ const reply=session.run('reply',async()=>{acted=true},{signal:abort.signal});const rejected=assert.rejects(reply,/expired/);abort.abort(Error('expired'));finish();await Promise.all([read,rejected]);assert.equal(acted,false);assert.equal(calls.filter(x=>x==='connect').length,1);await session.close();
 });
 
 test('an incomplete visit retries after one minute instead of inheriting a long cold interval',async()=>{
