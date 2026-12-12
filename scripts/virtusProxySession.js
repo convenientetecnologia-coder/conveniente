@@ -39,6 +39,13 @@ async function create({nome,onState=()=>{},dependencies={}}){
   let closedBrowserTimer=null,recoveringClosedBrowser=false,nextTransportRecoveryAt=0,transportRecoveryDelay=2000;
   let lastDocumentNavigation=null,documentNavigations=0,plannedNavigationReason=null,lastBootGate=null;
   const activity=new Activity({clock,replyWaitMs});const inboundByThread=new Map();let lastReplyTiming=null;const burst=[];let visitIntent=null,visitReplied=false,acceptsBurst=false;
+  const deferredTurn=(intent,options)=>{
+   const pinRetryAt=lastInbox?.state==='blocked'&&lastInbox.health==='pin'?lastInbox.at+300000:0;
+   if(intent!=='human'&&pinRetryAt>clock())return {ok:false,deferred:true,state:'blocked',health:'pin',reason:'pin_retry_cooldown',error:'delta_runtime_not_ready',retryAt:pinRetryAt};
+   const next=cadence.snapshot();
+   if(options?.cadenced&&next.backgroundRemainingMs>0)return {ok:false,deferred:true,reason:'virtus_revisit_interval',retryAt:next.nextBackgroundReadAt};
+   return null;
+  };
  const api={turn,proxyServer:'127.0.0.1:'+port,boot,
    attach(value){
     browser=value;browser.__ctVirtusProxy=api;
@@ -117,9 +124,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
     // A known exhausted PIN cannot be fixed by repeatedly obtaining a chair.
     // Preserve the durable reply and recheck automatically after five minutes;
     // a verified healthy inbox or a human action can clear this wait sooner.
-    const pinRetryAt=lastInbox?.state==='blocked'&&lastInbox.health==='pin'?lastInbox.at+300000:0;
-    if(intent!=='human'&&pinRetryAt>clock())return {ok:false,deferred:true,state:'blocked',health:'pin',reason:'pin_retry_cooldown',error:'delta_runtime_not_ready',retryAt:pinRetryAt};
-    if(turnOptions?.cadenced&&cadence.snapshot().backgroundRemainingMs>0)return {ok:false,deferred:true,reason:'virtus_revisit_interval',retryAt:cadence.snapshot().nextBackgroundReadAt};
+    const deferred=deferredTurn(intent,turnOptions);if(deferred)return deferred;
     if(intent==='reply'&&turnOptions?.readOnly!==true&&acceptsBurst&&activeLease&&!activeLease.snapshot().reconciliationOnly&&['warm','observe','engaged'].includes(visitIntent)&&!humanHeld&&burst.length<8){return new Promise((resolve,reject)=>burst.push({action,resolve,reject,signal:turnOptions?.signal}))}
     // A ready reply must request its higher-priority chair immediately instead
     // of waiting behind a passive visit that has not received any chair yet.
@@ -180,7 +185,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
         if(turnOptions?.retainForReply&&result?.ok!==false)await api.waitForReplies();
         return result;
       }finally{acceptsBurst=false;if(expectedSend?.delivery){deliveryLedger.markUncertain?.(expectedSend.delivery);expectedSend=null}visitIntent=null;activeLease=null;while(burst.length)burst.shift().reject(Error('virtus_visit_ended_before_reply'))}
-      },turnOptions);
+      },{...turnOptions,beforeAcquire:()=>deferredTurn(intent,turnOptions)});
    },
    async beforeSend({threadKey,text,clientMessageId}={}){
     if(!activeLease)throw Error('virtus_send_without_turn');

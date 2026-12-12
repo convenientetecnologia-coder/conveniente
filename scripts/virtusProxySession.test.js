@@ -42,6 +42,14 @@ test('cadenced background reads defer without requesting a chair; ready replies 
  assert.equal(calls.filter(x=>x==='connect').length,3);await session.close();
 });
 
+test('a background read queued during a visit rechecks the pause after that visit releases its chair',async()=>{
+ let now=Date.now(),entered,finish,reads=0;const inside=new Promise(r=>entered=r),gate=new Promise(r=>finish=r);
+ const {session,calls}=await operationalFixture({clock:()=>now,random:()=>0});session.noteIncoming(now,'customer');session.noteInbox({ok:true,state:'marketplace_ready'});
+ const active=session.run('engaged',async()=>{entered();await gate;return {ok:true}});await inside;
+ const queued=session.run('observe',async()=>{reads++;return {ok:true}},{cadenced:true});await new Promise(setImmediate);finish();await active;const result=await queued;
+ assert.equal(result.deferred,true);assert.equal(reads,0);assert.equal(calls.filter(x=>x==='connect').length,1);assert.equal(calls.filter(x=>x==='release').length,1);assert.ok(result.retryAt>=now+60000);assert.equal(session.snapshot().lastInbox.ok,true);await session.close();
+});
+
 test('a known exhausted PIN does not obtain another reply chair every ten seconds and can be rechecked later',async()=>{
  let now=Date.now();const {session,calls}=await operationalFixture({clock:()=>now});
  session.noteInbox({ok:false,state:'blocked',health:'pin',reason:'pin_attempts_exhausted'});

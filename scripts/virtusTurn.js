@@ -15,13 +15,18 @@ class VirtusTurn {
   try{await this.onTrace({...this.lastTurn,outcome:'transport_reconciled',checkConfirmed:false,endedAt:this.clock()})}catch{}
   return true;
  }
- run(intent,action,{signal,lease:borrowedLease,readOnly=false}={}){
+ run(intent,action,{signal,lease:borrowedLease,readOnly=false,beforeAcquire}={}){
   if(this.closed)return Promise.reject(Error('virtus_turn_closed'));
   // Register before the promise callback starts. A ready reply can arrive in
   // that same event-loop turn, before state becomes "waiting".
   const admission={intent,abort:new AbortController(),granted:!!borrowedLease};this.pendingAdmissions.add(admission);
   const task=this.tail.catch(()=>{}).then(async()=>{
-   if(this.closed)throw Error('virtus_turn_closed');this.lastTurn={intent,requestedAt:this.clock(),outcome:'waiting'};const trafficBefore=this.rail.trafficSnapshot();this.set('waiting');
+   if(this.closed)throw Error('virtus_turn_closed');this.abort.signal.throwIfAborted();admission.abort.signal.throwIfAborted();signal?.throwIfAborted();
+   // A job can wait behind a visit whose eventual release starts a new pause.
+   // Recheck just before admission, without changing the prior turn evidence,
+   // touching the browser or asking the CT for another chair.
+   const deferred=beforeAcquire?.();if(deferred?.deferred===true)return deferred;
+   this.lastTurn={intent,requestedAt:this.clock(),outcome:'waiting'};const trafficBefore=this.rail.trafficSnapshot();this.set('waiting');
    const localAbort=admission.abort;this.currentAbort=localAbort;this.currentIntent=intent;
    const combined=AbortSignal.any([this.abort.signal,localAbort.signal,...(signal?[signal]:[])]);
    try{
