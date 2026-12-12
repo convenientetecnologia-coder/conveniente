@@ -29199,7 +29199,7 @@ function __deltaScheduleWaitingThreadRead(nome, threadKey, original = null) {
   if(original){q.originals=q.originals||new Map();q.originals.set(tk,original);while(q.originals.size>12)q.originals.delete(q.originals.keys().next().value);}
   if (!q.threads.includes(tk)) q.threads.push(tk);
   if (q.threads.length > 12) q.threads.splice(0, q.threads.length - 12);
-  if (q.running) return;
+  if (q.running || q.retryTimer) return;
   q.running = true;
   setTimeout(() => { __deltaPumpWaitingRead(n).catch(() => {}); }, 0).unref?.();
 }
@@ -29234,6 +29234,11 @@ async function __deltaPumpWaitingRead(nome) {
         out = await runner.enqueueReadWaitingThread({ thread_key: tk });
       } catch (e) {
         out = { ok: false, error: e && e.message ? String(e.message) : 'read_exception' };
+      }
+      if(out?.deferred===true&&Number.isFinite(out.retryAt)){
+        q.threads.unshift(tk);if(original)q.originals.set(tk,original);
+        q.retryTimer=setTimeout(()=>{q.retryTimer=null;q.running=true;__deltaPumpWaitingRead(n).catch(()=>{});},Math.max(1000,Math.min(300000,out.retryAt-Date.now())));q.retryTimer.unref?.();
+        return;
       }
       if (!out || out.ok !== true) {
         __deltaMarkWaitingReadCooldown(n, tk, true);
@@ -29280,7 +29285,7 @@ async function __deltaPumpWaitingRead(nome) {
     }
   } finally {
     q.running = false;
-    if (q.threads.length) {
+    if (q.threads.length && !q.retryTimer) {
       q.running = true;
       setTimeout(() => { __deltaPumpWaitingRead(n).catch(() => {}); }, 0).unref?.();
     }

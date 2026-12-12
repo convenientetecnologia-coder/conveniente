@@ -17,7 +17,10 @@ async function create({nome,onState=()=>{},dependencies={}}){
  const rail=rails.createDirectSwitch({requireProxy:true});let port;
  try{
   port=await rail.listen();
+  const clock=dependencies.clock||Date.now;
+  const cadence=new(require('./virtusVisitCadence').VisitCadence)({clock,random:dependencies.random});
   const turn=new VirtusTurn({rail,onState,onTrace:async trace=>{
+   if(trace.endedAt&&trace.acquiredAt)cadence.released({engaged:activity.snapshot().engaged,policy:trace.outcome==='action_completed'?rotationPolicy:null,override:dependencies.revisitMs});
    if(!bootstrapOutcome&&startupFinished&&trace.intent==='warm'&&trace.endedAt){bootstrapOutcome={at:trace.endedAt,ok:trace.checkConfirmed===true,reason:trace.reason||trace.outcome};onState(api.snapshot())}
    await (dependencies.onTrace||(value=>require('./virtusTurnEvidence').record(nome,value)))(trace);
   },beforeDisconnect:async()=>{if(browser)for(const page of await browser.pages())try{await page.setOfflineMode(true)}catch{}},acquire:({intent,signal,readOnly})=>cp2.begin({nome,purpose:'virtus',intent,urgent:readOnly===true,messageIsolation:true,observationRecovery:(readOnly||['warm','observe','engaged'].includes(intent))&&!!deliveryLedger.accountBlocked?.(nome),hotUntil:Math.floor(activity.snapshot().hotUntil/1000),signal,isReady:dependencies.isReady||(()=>accountStillWanted(nome))}),prove:async()=>{
@@ -35,7 +38,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
   const deliveryLedger=dependencies.deliveryLedger||require("./virtusDeliveryLedger");
   let closedBrowserTimer=null,recoveringClosedBrowser=false,nextTransportRecoveryAt=0,transportRecoveryDelay=2000;
   let lastDocumentNavigation=null,documentNavigations=0,plannedNavigationReason=null,lastBootGate=null;
-  const activity=new Activity();const inboundByThread=new Map();let lastReplyTiming=null;const burst=[];let visitIntent=null,visitReplied=false;
+  const activity=new Activity({clock,replyWaitMs:dependencies.replyWaitMs??60000});const inboundByThread=new Map();let lastReplyTiming=null;const burst=[];let visitIntent=null,visitReplied=false,acceptsBurst=false;
  const api={turn,proxyServer:'127.0.0.1:'+port,boot,
    attach(value){
     browser=value;browser.__ctVirtusProxy=api;
@@ -91,17 +94,17 @@ async function create({nome,onState=()=>{},dependencies={}}){
     return runtimeStartupPending;
    },
    noteIncoming(at,threadKey){
-    at=Number(at);activity.incoming(at);
+    at=Number(at);activity.incoming(at,threadKey);
     if(threadKey&&Number.isFinite(at)&&at<=Date.now()+5000&&Date.now()-at<=3600000){const key=String(threadKey);const old=inboundByThread.get(key)||0;if(at>old){inboundByThread.delete(key);inboundByThread.set(key,at)}while(inboundByThread.size>256)inboundByThread.delete(inboundByThread.keys().next().value)}
    },
    noteConversationComplete(){activity.complete()},
-   noteNetwork(){lastNetworkAt=Date.now()},
-   noteSyncNetwork(){lastSyncNetworkAt=Date.now()},
+   noteNetwork(){lastNetworkAt=clock()},
+   noteSyncNetwork(){lastSyncNetworkAt=clock()},
    noteBootGate(result){lastBootGate={...result};onState(api.snapshot())},
    visitNetwork(page){return {connectedAt,lastNetworkAt:lastSyncNetworkAt,...(page?.__ctVirtusInboxNetwork?.network(connectedAt)||{pending:page?.__ctVirtusPendingInbox?.size||0})}},
    setHealthCheck(fn){healthCheck=fn},
-   noteInbox(result){lastInbox={...result,at:Date.now()};onState(api.snapshot())},
-   snapshot(){return {...turn.snapshot(),bootstrapOutcome,lastNetworkAt,humanHeld,human:humanControl?.status()||null,pilot:accountPilot,lastInbox,startupFinished,documentNavigations,lastDocumentNavigation,lastBootGate,rotation:rotationPolicy,lastReplyTiming,activity:activity.snapshot(),pendingBurst:burst.length,observer:{registered:!!observerOptions,lastTickAt:observerLastTickAt,skipReason:observerSkipReason,guard:observerOptions?.describeGuard?.()||null}}},
+   noteInbox(result){lastInbox={...result,at:clock()};onState(api.snapshot())},
+   snapshot(){return {...turn.snapshot(),bootstrapOutcome,lastNetworkAt,humanHeld,human:humanControl?.status()||null,pilot:accountPilot,lastInbox,startupFinished,documentNavigations,lastDocumentNavigation,lastBootGate,rotation:rotationPolicy,lastReplyTiming,activity:activity.snapshot(),pendingBurst:burst.length,observer:{registered:!!observerOptions,lastTickAt:observerLastTickAt,skipReason:observerSkipReason,...cadence.snapshot(),guard:observerOptions?.describeGuard?.()||null}}},
    enterHuman(){return humanControl.enter()},
    leaveHuman(){return humanControl.leave()},
    renewHuman(){return humanControl.renew()},
@@ -109,7 +112,13 @@ async function create({nome,onState=()=>{},dependencies={}}){
    resumeHuman(validate){return humanControl.resume(validate)},
    humanStatus(){return humanControl.status()},
    async run(intent,action,turnOptions){
-    if(intent==='reply'&&activeLease&&!activeLease.snapshot().reconciliationOnly&&['warm','observe','engaged'].includes(visitIntent)&&!humanHeld&&!visitReplied&&burst.length<1){return new Promise((resolve,reject)=>burst.push({action,resolve,reject}))}
+    // A known exhausted PIN cannot be fixed by repeatedly obtaining a chair.
+    // Preserve the durable reply and recheck automatically after five minutes;
+    // a verified healthy inbox or a human action can clear this wait sooner.
+    const pinRetryAt=lastInbox?.state==='blocked'&&lastInbox.health==='pin'?lastInbox.at+300000:0;
+    if(intent!=='human'&&pinRetryAt>clock())return {ok:false,deferred:true,state:'blocked',health:'pin',reason:'pin_retry_cooldown',error:'delta_runtime_not_ready',retryAt:pinRetryAt};
+    if(turnOptions?.cadenced&&cadence.snapshot().backgroundRemainingMs>0)return {ok:false,deferred:true,reason:'virtus_revisit_interval',retryAt:cadence.snapshot().nextBackgroundReadAt};
+    if(intent==='reply'&&turnOptions?.readOnly!==true&&acceptsBurst&&activeLease&&!activeLease.snapshot().reconciliationOnly&&['warm','observe','engaged'].includes(visitIntent)&&!humanHeld&&burst.length<8){return new Promise((resolve,reject)=>burst.push({action,resolve,reject}))}
     // A ready reply must request its higher-priority chair immediately instead
     // of waiting behind a passive visit that has not received any chair yet.
     if(intent==='reply')turn.cancelWaitingObservation();
@@ -120,7 +129,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
     return turn.run(repair?'warm':intent,async lease=>{
       activeLease=lease;rotationPolicy=lease.snapshot().rotation||rotationPolicy;visitIntent=intent;visitReplied=false;
       try{
-        const reconnectAt=Date.now();connectedAt=reconnectAt;
+        const reconnectAt=clock();connectedAt=reconnectAt;
         const pages=await browser.pages();
         for(const page of pages)try{await page.setOfflineMode(false)}catch{}
         if(intent==='human'||turnOptions?.startup===true||turnOptions?.readOnly===true)return await action(lease);
@@ -139,8 +148,8 @@ async function create({nome,onState=()=>{},dependencies={}}){
           if(error.name!=='TimeoutError')throw error;
           await require('./virtusMessagesDocument').ensure({page,onRecovery:e=>api.noteInbox({ok:false,state:'recovering_browser_document',reason:e.reason})});
         }
-        const until=Date.now()+(dependencies.reconnectWaitMs??60000);
-        while(lastNetworkAt<reconnectAt&&Date.now()<until&&!stopped)await new Promise(r=>setTimeout(r,250));
+        const until=clock()+(dependencies.reconnectWaitMs??60000);
+        while(lastNetworkAt<reconnectAt&&clock()<until&&!stopped)await new Promise(r=>setTimeout(r,250));
         if(lastNetworkAt<reconnectAt){
           // A broken document may have no surviving socket to produce a reconnect event.
           // A complete, quiet inbox must never be reloaded merely for being quiet.
@@ -214,26 +223,29 @@ async function create({nome,onState=()=>{},dependencies={}}){
     while(!outgoingEvidence&&Date.now()<until&&!stopped)await new Promise(r=>setTimeout(r,250));
     if(!outgoingEvidence)throw Error('virtus_send_server_ack_unconfirmed');
     if(expectedSend.delivery)deliveryLedger.confirm(expectedSend.delivery,outgoingEvidence);
-    await activeLease.confirm();visitReplied=true;activity.replied();
+    await activeLease.confirm();visitReplied=true;activity.replied(expectedSend.threadKey);
     const now=Date.now();lastReplyTiming={confirmedAt:now,sendToConfirmationMs:now-expectedSend.since,customerToConfirmationMs:expectedSend.inboundAt&&now>=expectedSend.inboundAt?now-expectedSend.inboundAt:null};onState(api.snapshot());expectedSend=null;return outgoingEvidence;
    },
    async performVisit(options){
+    acceptsBurst=true;
+    try{
     const prepared=await options.prepareInbox();api.noteInbox(prepared);
     if(prepared?.ok===false)return prepared;
-    const start=Date.now();let sawNetwork=lastNetworkAt>0;
-    while(Date.now()-start<30000&&!stopped){
+    const start=clock();let sawNetwork=lastNetworkAt>0;
+    while(clock()-start<Math.max(30000,Math.min(60000,activity.snapshot().waitUntil-start))&&!stopped){
       if(lastNetworkAt>=start)sawNetwork=true;
       while(burst.length){const job=burst.shift();visitReplied=true;try{if(healthCheck){const health=await healthCheck();if(!health.ok)throw Error('virtus_account_blocked:'+health.state)}job.resolve(await job.action(activeLease))}catch(error){job.reject(error)}}
-      if(sawNetwork&&Date.now()-lastNetworkAt>=2500&&!activity.snapshot().waitingBriefly)break;
-      await new Promise(r=>setTimeout(r,500));
+      if(sawNetwork&&clock()-lastNetworkAt>=2500&&!activity.snapshot().waitingBriefly)break;
+      await (dependencies.visitSleep||(ms=>new Promise(r=>setTimeout(r,ms))))(500);
     }
     if(!sawNetwork)throw Error('virtus_reconnect_not_confirmed');return prepared;
+    }finally{acceptsBurst=false}
    },
    async visitOnLease(lease){
     if(lease.accountId!==nome||lease.snapshot().healthy!==true)throw Error('virtus_shared_lease_identity_invalid');
     if(stopped||humanHeld||!observerOptions)return {ok:true,skipped:true,reason:'virtus_not_available'};
     if(['online','releasing'].includes(turn.state)||turn.currentIntent==='reply'&&turn.state==='waiting')return {ok:true,skipped:true,reason:'virtus_already_has_turn'};
-    const options=observerOptions;if(!await options.canObserve())return {ok:true,skipped:true,reason:'virtus_observer_guard'};turn.cancelWaitingObservation();lastObserveAttemptAt=Date.now();
+    const options=observerOptions;if(!await options.canObserve())return {ok:true,skipped:true,reason:'virtus_observer_guard'};turn.cancelWaitingObservation();lastObserveAttemptAt=clock();
     return api.run('warm',()=>api.performVisit(options),{lease,preparesInbox:true});
    },
    stopObserver(version){if(version!==undefined&&version!==observerVersion)return;observerOptions=null;(dependencies.clearObserverInterval||clearInterval)(timer);timer=null},
@@ -242,18 +254,22 @@ async function create({nome,onState=()=>{},dependencies={}}){
     // The warm startup already collected and verified this inbox. Schedule
     // the first passive visit from that proof, rather than immediately adding
     // a second turn for every browser when the opening barrier is released.
-    if(!lastObserveAttemptAt&&lastInbox?.ok===true&&Number.isFinite(lastInbox.at))lastObserveAttemptAt=lastInbox.at;
+    if(!lastObserveAttemptAt&&lastInbox?.ok===true&&Number.isFinite(lastInbox.at)){
+      lastObserveAttemptAt=lastInbox.at;
+      if(!cadence.snapshot().lastReleasedAt)cadence.released({engaged:activity.snapshot().engaged,policy:rotationPolicy,override:dependencies.revisitMs});
+    }
     if(timer)return version;
     const tick=async()=>{
       const options=observerOptions;observerLastTickAt=Date.now();
       observerSkipReason=stopped||turn.closed?'closed':humanHeld?'human':observerBusy?'busy':!browser?.isConnected()?'browser_disconnected':!options?'unregistered':!options.canObserve()?'runtime_guard':null;
       if(observerSkipReason==='closed'){if(stopped)api.stopObserver();return}
       if(observerSkipReason)return;
+      if(cadence.snapshot().remainingMs>0){observerSkipReason='revisit_interval';return}
       const needsStartupRepair=!lastInbox||['incomplete','recovering_browser_document'].includes(lastInbox.state);
       const target=activity.snapshot().engaged?rotationPolicy?.hotIntervalMs:rotationPolicy?.coldIntervalMs;
       const revisitMs=dependencies.revisitMs??(needsStartupRepair?60000:Math.max(15000,Math.min(1800000,Number(target)||(activity.snapshot().engaged?15000:60000))));
-      if(lastObserveAttemptAt&&Date.now()-lastObserveAttemptAt<revisitMs){observerSkipReason='revisit_interval';return}
-      lastObserveAttemptAt=Date.now();observerBusy=true;
+      if(lastObserveAttemptAt&&clock()-lastObserveAttemptAt<revisitMs){observerSkipReason='revisit_interval';return}
+      lastObserveAttemptAt=clock();observerBusy=true;
       try{await api.run(needsStartupRepair?'warm':activity.snapshot().engaged?'engaged':'observe',()=>api.performVisit(options),{preparesInbox:true})}catch(error){if(error.message!=='virtus_observation_superseded_by_human')api.noteInbox({ok:false,state:'incomplete',reason:String(error.message||error),details:error.details||null});onState({...api.snapshot(),error:String(error.message||error)})}
       finally{observerBusy=false}
     };

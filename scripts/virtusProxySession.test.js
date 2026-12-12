@@ -21,6 +21,59 @@ async function operationalFixture(observerDependencies={}){
  const page={url:()=> 'https://www.facebook.com/messages',on:()=>{},setOfflineMode:async offline=>{if(!offline)session.noteNetwork()},waitForFunction:async()=>{}};session.attach({pages:async()=>[page],on:()=>{},once:()=>{},isConnected:()=>true});return {session,calls,page};
 }
 
+test('a long visit starts its next passive interval after releasing the chair',async()=>{
+ let now=Date.now(),tick;const {session,calls}=await operationalFixture({clock:()=>now,random:()=>0,setObserverInterval:fn=>{tick=fn;return {unref(){}}},clearObserverInterval(){}});
+ session.noteIncoming(now,'recent');session.noteInbox({ok:true,state:'marketplace_ready'});
+ await session.run('engaged',async()=>{now+=180000;return {ok:true}});
+ session.performVisit=async()=>({ok:true});session.startObserver();
+ await tick();assert.equal(calls.filter(x=>x==='connect').length,1);
+ now+=59999;await tick();assert.equal(calls.filter(x=>x==='connect').length,1);
+ now++;await tick();assert.equal(calls.filter(x=>x==='connect').length,2);
+ await session.close();
+});
+
+test('cadenced background reads defer without requesting a chair; ready replies and final collection bypass the pause',async()=>{
+ let now=Date.now();const {session,calls}=await operationalFixture({clock:()=>now,random:()=>0});
+ session.noteIncoming(now,'recent');session.noteInbox({ok:true,state:'marketplace_ready'});
+ await session.run('engaged',async()=>({ok:true}));let reads=0;
+ const out=await session.run('observe',async()=>{reads++;return {ok:true}},{cadenced:true});
+ assert.equal(out.deferred,true);assert.ok(out.retryAt>=now+60000);assert.equal(reads,0);
+ await session.run('reply',async()=>({ok:true}));await session.run('reply',async()=>({ok:true}),{readOnly:true,priority:true});
+ assert.equal(calls.filter(x=>x==='connect').length,3);await session.close();
+});
+
+test('a known exhausted PIN does not obtain another reply chair every ten seconds and can be rechecked later',async()=>{
+ let now=Date.now();const {session,calls}=await operationalFixture({clock:()=>now});
+ session.noteInbox({ok:false,state:'blocked',health:'pin',reason:'pin_attempts_exhausted'});
+ let actions=0;for(let i=0;i<20;i++){const out=await session.run('reply',async()=>{actions++;return {ok:true}});assert.equal(out.deferred,true);assert.equal(out.error,'delta_runtime_not_ready');now+=10000;}
+ assert.equal(actions,0);assert.equal(calls.includes('connect'),false);
+ now+=300000;await session.run('reply',async()=>{actions++;return {ok:true}});assert.equal(actions,1);
+ session.noteInbox({ok:true,state:'marketplace_ready'});await session.run('reply',async()=>{actions++;return {ok:true}});assert.equal(actions,2);await session.close();
+});
+
+test('a CT answer after the old fifteen-second window is sent on the same chair and confirmed before release',async()=>{
+ let now=Date.now(),reply,session;const f=await operationalFixture({clock:()=>now,visitSleep:async ms=>{
+  now+=ms;
+  if(now-start>=25000&&!reply)reply=session.run('reply',async()=>{await session.beforeSend({threadKey:'customer',text:'Answer'});session.recordOutgoing({threadKey:'customer',text:'Answer',messageId:'confirmed-answer',messageAt:Date.now()});await session.confirmSend();return {ok:true}});
+ }});session=f.session;const start=now;
+ session.noteIncoming(now,'customer');
+ await session.run('engaged',()=>session.performVisit({prepareInbox:async()=>({ok:true,state:'marketplace_ready'})}));
+ assert.equal((await reply).ok,true);assert.equal(f.calls.filter(x=>x==='connect').length,1);assert.equal(f.calls.filter(x=>x==='release').length,1);assert.ok(f.calls.indexOf('confirmed')<f.calls.indexOf('release'));await session.close();
+});
+
+test('a CT that does not answer cannot retain a passive chair indefinitely',async()=>{
+ let now=Date.now();const {session,calls}=await operationalFixture({clock:()=>now,visitSleep:async ms=>{now+=ms}});const start=now;session.noteIncoming(now,'customer');
+ await session.run('engaged',()=>session.performVisit({prepareInbox:async()=>({ok:true,state:'marketplace_ready'})}));
+ assert.equal(now-start,60000);assert.equal(calls.at(-1),'release');assert.equal(calls.includes('confirmed'),false);await session.close();
+});
+
+test('an incomplete visit retries after one minute instead of inheriting a long cold interval',async()=>{
+ let now=Date.now(),tick;const {session,calls}=await operationalFixture({clock:()=>now,random:()=>0,setObserverInterval:fn=>{tick=fn;return {unref(){}}},clearObserverInterval(){}});
+ const acquire=session.turn.acquire;session.turn.acquire=async opts=>{const lease=await acquire(opts);return {...lease,snapshot:()=>({healthy:true,rotation:{coldIntervalMs:900000}})}};
+ session.noteInbox({ok:false,state:'incomplete'});await session.run('warm',async()=>({ok:false,state:'incomplete'}));
+ session.performVisit=async()=>({ok:true});session.startObserver();now+=60000;await tick();assert.equal(calls.filter(x=>x==='connect').length,2);await session.close();
+});
+
 test('a freshly verified startup inbox counts toward the first passive visit interval',async()=>{
  let tick,runs=0;const {session}=await operationalFixture({setObserverInterval:fn=>{tick=fn;return {unref(){}}},clearObserverInterval(){}});
  session.noteInbox({ok:true,state:'marketplace_ready'});session.run=async()=>{runs++};
@@ -72,7 +125,7 @@ test('repair priority does not promote replies or an account with an actual rest
  const {session}=await operationalFixture();const acquire=session.turn.acquire,intents=[];
  session.turn.acquire=options=>{intents.push(options.intent);return acquire(options)};
  session.noteInbox({ok:false,state:'incomplete'});await session.run('reply',async()=>true);
- session.noteInbox({ok:false,state:'blocked',health:'pin'});await session.run('observe',async()=>true);
+ session.noteInbox({ok:false,state:'blocked',health:'login'});await session.run('observe',async()=>true);
  session.noteInbox({ok:true,state:'marketplace_ready'});await session.run('engaged',async()=>true);
  assert.deepEqual(intents,['reply','observe','engaged']);await session.close();
 });

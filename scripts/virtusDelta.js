@@ -8746,7 +8746,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
           within12h: !!read.within12h,
           message_at: read.messageAt || null,
         };
-      });
+      },'observe',{cadenced:true});
     },
     enqueueDeltaGreetingFlow,
     enqueueForceCollectLinkAndCity,

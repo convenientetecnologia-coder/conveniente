@@ -33,7 +33,7 @@ test('worker opening guards reject before acquiring the profile lock and before 
  const prefix=worker.slice(a,b)+'return {ok:true};}));}';
  for(const heldAt of ['before','inside']){
   let holds=0,locks=0;
-  const handler=vm.runInNewContext('({'+prefix+'})',{require:id=>id==='./deltaFinalCollectState'?{blocked:()=>false,issuedAt:()=>0}:{holds:()=>++holds===(heldAt==='before'?1:2)},String,__deltaAwaitHostBootReady:async()=>({ready:true}),admitDeltaReply:(_n,fn)=>fn(),lockProfileAction:async(_n,fn)=>{locks++;return fn()}});
+  const handler=vm.runInNewContext('({'+prefix+'})',{require:id=>id==='./deltaFinalCollectState'?{blocked:()=>false,issuedAt:()=>0}:{holds:()=>++holds===(heldAt==='before'?1:2)},String,__deltaAwaitHostBootReady:async()=>({ready:true}),admitDeltaReply:(_n,fn)=>fn(),priorityProfileAction:async(_n,_intent,fn)=>{locks++;return fn()}});
   const result=await handler['delta-reply-task']({nome:'a',thread_key:'t',texto_resposta:'test'});assert.equal(result.reason,'host_opening_batch');assert.equal(locks,heldAt==='before'?0:1);
  }
 });
