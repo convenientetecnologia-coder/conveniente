@@ -18825,6 +18825,12 @@ function getControlledReopenDelayMs(reason = '') {
       );
     }
   } catch {}
+  // A lost local browser transport must recreate the proxy session, not wait
+  // the legacy 5–15 minutes after the network is already back. Keep a pause
+  // between attempts so an actual Chrome failure cannot cause a reopen loop.
+  if ((r === 'disconnected' || r === 'nurse_zombie') && proxyOpeningEnabled()) {
+    return 60000 + Math.floor(Math.random() * 120000);
+  }
   if (r === 'ramkill' || r === 'cpukill') return ULTRA_RECOVERY.REOPEN_DELAY_RAMCPU_MS + Math.floor(Math.random() * 120000);
   if (r === 'virtus_block') return ULTRA_RECOVERY.REOPEN_DELAY_VIRTUS_BLOCK_MS + Math.floor(Math.random() * 21 + 5) * 60 * 1000;
   if (r === 'chrome_sick' || r === 'chrome_cure_reopen') {
@@ -18943,6 +18949,14 @@ async function tryReconnectAfterDisconnected(nome, prevCtrl) {
     return { ok: false, reason: 'controller_closing', flowId };
   }
   if (!CDP_RECONNECT_CFG.enabled) return { ok: false, reason: 'disabled', flowId };
+  // The disconnected Browser has already closed its proxy rail/session.
+  // Generic CDP adoption would replace it with an ordinary Browser while
+  // Chrome still points to that old rail. Use the normal controlled reopen
+  // path, which creates a fresh proved proxy session before browser work.
+  if (prevCtrl?.browser?.__ctVirtusProxy || proxyOpeningEnabled()) {
+    try { provisionAudit.append({ts:Date.now(),event:'proxy_cdp_recreate_required',nome:String(nome||''),flowId}); } catch {}
+    return { ok: false, reason: 'proxy_session_requires_reopen', flowId };
+  }
   const wsEndpoint = (
     (robeMeta[nome] && typeof robeMeta[nome].wsEndpoint === 'string' && robeMeta[nome].wsEndpoint) ||
     (prevCtrl && prevCtrl.browser && typeof prevCtrl.browser.wsEndpoint === 'function' ? String(prevCtrl.browser.wsEndpoint() || '') : '')
