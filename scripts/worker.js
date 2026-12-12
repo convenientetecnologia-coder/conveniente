@@ -255,7 +255,16 @@ async function pauseVirtusForRobe(ctrl) {
   const stopped = await _stopVirtusRunnerMaybePromise(current);
   // Only a real runner deliberately stopped by this Robe owns this pause.
   // An absent/failed runtime still needs the normal recovery path.
-  if (stopped) ctrl._virtusPausedForRobe = true;
+  if (stopped) {
+    ctrl._virtusPausedForRobe = true;
+    const browser = ctrl.browser, nome = browser?._robeActiveFor;
+    browser?.__ctVirtusProxy?.setPostPublishResume(async () => {
+      if (!nome || controllers.get(nome) !== ctrl || ctrl.browser !== browser || browser._robeActiveFor !== nome) return null;
+      if (!ctrl.virtus) ctrl.virtus = startVirtusByEngine(browser, nome, autoMode, { epoch: ctrl.virtusEpoch || 0 });
+      try { return await ctrl.virtus; }
+      catch (error) { ctrl.virtus = null; throw error; }
+    });
+  }
   if (ctrl.virtus === current) ctrl.virtus = null;
   return stopped;
 }

@@ -217,6 +217,38 @@ test('borrowed account chair checks the inbox without acquiring or releasing the
  assert.equal((await session.visitOnLease(lease)).ok,true);assert.equal(acquired,0);assert.equal(calls.includes('release'),false);
  await assert.rejects(session.visitOnLease({...lease,accountId:'different'}),/identity_invalid/);await session.close();
 });
+
+test('Robe resumes its stopped runtime and handles a reply on the borrowed posting chair',async()=>{
+ let now=Date.now(),reply,session;const f=await operationalFixture({clock:()=>now,visitSleep:async ms=>{now+=ms;if(!reply)reply=session.run('reply',async()=>{await session.beforeSend({threadKey:'customer',text:'Answer'});session.recordOutgoing({threadKey:'customer',text:'Answer',messageId:'shared-answer',messageAt:Date.now()});await session.confirmSend();return {ok:true}});}});session=f.session;
+ const old=session.startObserver();session.stopObserver(old);session.finishBoot();
+ let started=0,acquired=0;session.turn.acquire=async()=>{acquired++;throw Error('unexpected-new-chair')};
+ session.setPostPublishResume(()=>session.withRuntimeStartup(async()=>{started++;assert.equal(session.snapshot().state,'online');session.noteIncoming(now,'customer');session.noteInbox({ok:true,state:'marketplace_ready'});session.startObserver({prepareInbox:async()=>assert.fail('startup already prepared this inbox')});return {stop(){}};}));
+ const lease={accountId:'test',operationId:'posting-parent',hop:{port:1},snapshot:()=>({healthy:true}),possibleSideEffect:async()=>f.calls.push('mark'),confirm:async()=>f.calls.push('confirmed'),close:async()=>{}};
+ try{assert.equal((await session.visitOnLease(lease)).ok,true);assert.equal((await reply).ok,true);assert.equal(started,1);assert.equal(acquired,0);assert.equal(session.snapshot().lastReplyTiming.operationId,'posting-parent');assert.equal(f.calls.filter(x=>x==='connect').length,1);assert.equal(f.calls.filter(x=>x==='confirmed').length,1);assert.equal(f.calls.includes('release'),false);}finally{await session.close()}
+});
+
+test('passive observer queued behind a long visit rechecks its full visit interval before admission',async()=>{
+ let now=Date.now(),tick,entered,finish;const inside=new Promise(r=>entered=r),gate=new Promise(r=>finish=r);
+ const {session,calls}=await operationalFixture({clock:()=>now,random:()=>0,visitSleep:async ms=>{now+=ms},setObserverInterval:fn=>{tick=fn;return {unref(){}}},clearObserverInterval(){}});
+ session.noteInbox({ok:true,state:'marketplace_ready'});session.startObserver();now+=60000;
+ const active=session.run('warm',async()=>{entered();await gate;return {ok:true}});await inside;const queued=tick();await new Promise(setImmediate);finish();await active;await queued;
+ assert.equal(calls.filter(x=>x==='connect').length,1);assert.equal(session.snapshot().lastTurn.intent,'warm');await session.close();
+});
+
+test('failed borrowed runtime startup never records a successful visit or falls back to a new chair',async()=>{
+ const {session,calls}=await operationalFixture();session.finishBoot();session.setPostPublishResume(()=>session.withRuntimeStartup(async()=>{throw Error('inbox_not_ready')}));
+ session.turn.acquire=async()=>assert.fail('a new chair cannot fix this shared startup');
+ const lease={accountId:'test',operationId:'posting-parent',hop:{port:1},snapshot:()=>({healthy:true}),close:async()=>{}};
+ try{await assert.rejects(session.visitOnLease(lease),/inbox_not_ready/);assert.equal(session.snapshot().lastCheckedAt,0);assert.equal(session.snapshot().lastTurn.outcome,'failed');assert.equal(calls.includes('release'),false);}finally{await session.close()}
+});
+
+test('worker registers Robe resume only for the same stopped controller and preserves the new runner',async()=>{
+ const fs=require('node:fs'),vm=require('node:vm'),s=fs.readFileSync(require.resolve('./worker'),'utf8'),a=s.indexOf('async function pauseVirtusForRobe(ctrl)'),b=s.indexOf('\n/**',a);
+ let resume,starts=0;const old={stop(){}},next={stop(){}},browser={_robeActiveFor:'test',__ctVirtusProxy:{setPostPublishResume:fn=>resume=fn}},ctrl={virtus:old,browser,virtusEpoch:9},controllers=new Map([['test',ctrl]]);
+ const pause=vm.runInNewContext('('+s.slice(a,b)+')',{controllers,autoMode:{},_stopVirtusRunnerMaybePromise:async runner=>runner===old,startVirtusByEngine:(br,n,_mode,cfg)=>{assert.equal(br,browser);assert.equal(n,'test');assert.equal(cfg.epoch,9);starts++;return Promise.resolve(next)}});
+ assert.equal(await pause(ctrl),true);assert.equal(ctrl.virtus,null);assert.equal(await resume(),next);assert.equal(starts,1);assert.equal(await ctrl.virtus,next);
+ ctrl.virtus=null;controllers.set('test',{});assert.equal(await resume(),null);assert.equal(starts,1);
+});
 test('startup never confirms an incomplete inbox; a ready DOM completes the warm visit',async()=>{
  for(const ok of [false,true]){const {session}=await operationalFixture({onTrace:async()=>{}});await session.boot();session.noteInbox({ok,state:ok?'marketplace_ready':'incomplete'});session.finishBoot();await session.turn.tail;assert.equal(session.snapshot().lastCheckedAt>0,ok);assert.equal(session.snapshot().lastTurn.outcome,ok?'action_completed':'incomplete');await session.close()}
 });

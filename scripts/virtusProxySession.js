@@ -33,7 +33,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
   const bootGate=new Promise(resolve=>bootResolve=resolve);
   const ready=new Promise((resolve,reject)=>{bootReady=resolve;bootReject=reject});
   const boot=()=>{const task=turn.run('warm',async()=>{bootReady();await bootGate;return lastInbox||{ok:false,state:'incomplete',reason:'startup_inbox_unconfirmed'}});task.catch(bootReject);return ready};
-  let bootstrapOutcome=null,runtimeStartupPending=null,bootFinishRequested=false;
+  let bootstrapOutcome=null,runtimeStartupPending=null,bootFinishRequested=false,postPublishResume=null,borrowedStartup=false;
   let browser=null,timer=null,stopped=false,lastNetworkAt=0,lastSyncNetworkAt=0,connectedAt=Date.now(),observerBusy=false,observerOptions=null,observerLastTickAt=0,lastObserveAttemptAt=0,observerSkipReason=null,observerVersion=0,startupFinished=false,healthCheck=null,lastInbox=null,activeLease=null,expectedSend=null,outgoingEvidence=null,humanHeld=false,humanControl=null;
   const deliveryLedger=dependencies.deliveryLedger||require("./virtusDeliveryLedger");
   let closedBrowserTimer=null,recoveringClosedBrowser=false,nextTransportRecoveryAt=0,transportRecoveryDelay=2000;
@@ -43,7 +43,8 @@ async function create({nome,onState=()=>{},dependencies={}}){
    const pinRetryAt=lastInbox?.state==='blocked'&&lastInbox.health==='pin'?lastInbox.at+300000:0;
    if(intent!=='human'&&pinRetryAt>clock())return {ok:false,deferred:true,state:'blocked',health:'pin',reason:'pin_retry_cooldown',error:'delta_runtime_not_ready',retryAt:pinRetryAt};
    const next=cadence.snapshot();
-   if(options?.cadenced&&next.backgroundRemainingMs>0)return {ok:false,deferred:true,reason:'virtus_revisit_interval',retryAt:next.nextBackgroundReadAt};
+   const fullInterval=options?.cadenced==='observer';
+   if(options?.cadenced&&(fullInterval?next.remainingMs:next.backgroundRemainingMs)>0)return {ok:false,deferred:true,reason:'virtus_revisit_interval',retryAt:fullInterval?next.nextVisitAt:next.nextBackgroundReadAt};
    return null;
   };
  const api={turn,proxyServer:'127.0.0.1:'+port,boot,
@@ -82,6 +83,12 @@ async function create({nome,onState=()=>{},dependencies={}}){
     // First startup is already covered by boot(). A restarted runtime must
     // obtain a fresh turn before any navigation or inbox preparation.
     if(runtimeStartupPending)return runtimeStartupPending;
+    // Post-publication startup is already inside the same account's proved
+    // borrowed chair. A second warm admission here would wait on itself.
+    if(borrowedStartup&&activeLease?.snapshot().healthy===true&&turn.state==='online'){
+      runtimeStartupPending=Promise.resolve().then(action).finally(()=>{runtimeStartupPending=null});
+      return runtimeStartupPending;
+    }
     if(!startupFinished&&turn.state==='online'){
       // The runtime requests finishBoot before its final asynchronous setup.
       // Retain the original chair until the entire initializer has settled.
@@ -257,11 +264,21 @@ async function create({nome,onState=()=>{},dependencies={}}){
    },
    async visitOnLease(lease){
     if(lease.accountId!==nome||lease.snapshot().healthy!==true)throw Error('virtus_shared_lease_identity_invalid');
-    if(stopped||humanHeld||!observerOptions)return {ok:true,skipped:true,reason:'virtus_not_available'};
+    if(stopped||humanHeld||!observerOptions&&!postPublishResume)return {ok:true,skipped:true,reason:'virtus_not_available'};
     if(['online','releasing'].includes(turn.state)||turn.currentIntent==='reply'&&turn.state==='waiting')return {ok:true,skipped:true,reason:'virtus_already_has_turn'};
+    if(!observerOptions&&postPublishResume){
+      const resume=postPublishResume;postPublishResume=null;turn.cancelWaitingObservation();lastObserveAttemptAt=clock();
+      return api.run('warm',async()=>{
+        lastInbox=null;borrowedStartup=true;acceptsBurst=true;
+        try{await resume()}finally{borrowedStartup=false}
+        if(!observerOptions||lastInbox?.ok!==true)return lastInbox||{ok:false,state:'incomplete',reason:'shared_runtime_startup_unconfirmed'};
+        await api.waitForReplies();return lastInbox;
+      },{lease,startup:true});
+    }
     const options=observerOptions;if(!await options.canObserve())return {ok:true,skipped:true,reason:'virtus_observer_guard'};turn.cancelWaitingObservation();lastObserveAttemptAt=clock();
     return api.run('warm',()=>api.performVisit(options),{lease,preparesInbox:true});
    },
+   setPostPublishResume(resume){postPublishResume=typeof resume==='function'?resume:null},
    stopObserver(version){if(version!==undefined&&version!==observerVersion)return;observerOptions=null;(dependencies.clearObserverInterval||clearInterval)(timer);timer=null},
    startObserver({canObserve=()=>true,prepareInbox=async()=>{},describeGuard=()=>null}={}){
     observerOptions={canObserve,prepareInbox,describeGuard};const version=++observerVersion;
@@ -284,7 +301,7 @@ async function create({nome,onState=()=>{},dependencies={}}){
       const revisitMs=dependencies.revisitMs??(needsStartupRepair?60000:Math.max(15000,Math.min(1800000,Number(target)||(activity.snapshot().engaged?15000:60000))));
       if(lastObserveAttemptAt&&clock()-lastObserveAttemptAt<revisitMs){observerSkipReason='revisit_interval';return}
       lastObserveAttemptAt=clock();observerBusy=true;
-      try{await api.run(needsStartupRepair?'warm':activity.snapshot().engaged?'engaged':'observe',()=>api.performVisit(options),{preparesInbox:true})}catch(error){if(error.message!=='virtus_observation_superseded_by_human')api.noteInbox({ok:false,state:'incomplete',reason:String(error.message||error),details:error.details||null});onState({...api.snapshot(),error:String(error.message||error)})}
+      try{await api.run(needsStartupRepair?'warm':activity.snapshot().engaged?'engaged':'observe',()=>api.performVisit(options),{preparesInbox:true,cadenced:'observer'})}catch(error){if(error.message!=='virtus_observation_superseded_by_human')api.noteInbox({ok:false,state:'incomplete',reason:String(error.message||error),details:error.details||null});onState({...api.snapshot(),error:String(error.message||error)})}
       finally{observerBusy=false}
     };
     timer=(dependencies.setObserverInterval||setInterval)(()=>tick().catch(error=>onState({...api.snapshot(),error:String(error.message||error)})),5000);timer.unref?.();return version;
