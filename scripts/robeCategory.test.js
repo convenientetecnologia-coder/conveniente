@@ -55,3 +55,42 @@ test('condition uses its own popup and compares the applied value exactly', asyn
   assert.equal(await page.evaluate(()=>Boolean(window.wrong)),false);
  } finally { await browser.close(); }
 });
+
+test('a condition combobox that stays closed after pointer click opens from verified focus', async () => {
+ const fields = require('./robeCategory');
+ const browser = await require('puppeteer').launch({headless:true,args:['--no-sandbox']});
+ try {
+  const page = await browser.newPage();
+  for (const key of ['ArrowDown','Enter']) {
+  await page.setContent(`
+    <button id="category" aria-label="Categoria" tabindex="0">Diversos</button>
+    <label id="condition" role="combobox" tabindex="0" aria-expanded="false" aria-controls="conditions">Condição</label>
+    <div id="conditions" role="listbox" hidden><button id="new" role="option">Novo</button></div>
+    <script>(() => {
+      window.actions = [];
+      const field = document.querySelector('#condition');
+      const popup = document.querySelector('#conditions');
+      field.onclick = () => actions.push('pointer');
+      field.onkeydown = event => {
+        if (event.key !== '${key}' || document.activeElement !== field) return;
+        actions.push('focused-open');
+        field.setAttribute('aria-expanded', 'true');
+        popup.hidden = false;
+      };
+      document.querySelector('#new').onclick = () => {
+        actions.push('option');
+        field.textContent = 'Condição Novo';
+        field.setAttribute('aria-expanded', 'false');
+        popup.hidden = true;
+      };
+    })();</script>`);
+  const result = await fields.select(page,{
+    field:'condition',search:false,candidates:['Novo'],
+    findCombo:()=>fields.findCombo(page,'Condição'),applied:value=>fields.conditionApplied(page,value)
+  });
+  assert.equal(result.value,'Novo');
+  assert.equal(result.method,key==='ArrowDown'?'visible_option_confirmed_focus_arrow_down':'visible_option_confirmed_focus_enter');
+  assert.deepEqual(await page.evaluate(()=>actions),['pointer','focused-open','option']);
+  }
+ } finally { await browser.close(); }
+});
