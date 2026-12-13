@@ -1,6 +1,31 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
-const {waitSelection, probe} = require('./robeLocationReadiness');
+const {replaceQuery, assertQuery, waitSelection, probe} = require('./robeLocationReadiness');
+
+test('location replacement sends the new query without appending to a restored city', async () => {
+  const browser = await require('puppeteer').launch({headless: true, args: ['--no-sandbox']});
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<input aria-label="Localização" value="Belém">');
+    const input = await page.$('input');
+    await input.evaluate(el => {
+      el.addEventListener('input', () => {
+        if (!el.value) el.value = 'Belém';
+      });
+    });
+
+    await input.click({clickCount: 3});
+    await page.keyboard.press('Backspace');
+    await input.type('Paracuri PA');
+    assert.notEqual(await input.evaluate(el => el.value), 'Paracuri PA');
+
+    const query = 'Paracuri, Belém - PA';
+    await replaceQuery(page, input, query);
+    assert.equal(await input.evaluate(el => el.value), query);
+    await input.evaluate(el => { el.value = 'Belém' + el.value; });
+    await assert.rejects(assertQuery(input, query), /robe_location_input_value_mismatch/);
+  } finally { await browser.close(); }
+});
 
 test('loading does not invalidate a neighborhood, while a stable explicit rejection does', async () => {
   let time=0;

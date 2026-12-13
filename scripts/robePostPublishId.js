@@ -3350,12 +3350,30 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
   const recoveryPolicy=require('./marketplaceIdentityState'),recoveryMan=await manifestStore.read(nome)||{};
   const recoveryState=recoveryPolicy.state(recoveryMan);
   if(recoveryState.pending&&recoveryState.phase!=='action_required'){
-    if(!recoveryPolicy.recoveryPost(recoveryMan)){
+    const firstPost = recoveryPolicy.recoveryPost(recoveryMan);
+    if(!firstPost){
       await manifestStore.update(nome,m=>recoveryPolicy.rememberRecoveryPost(m));
       logEvt(nome,'auto','identity_recovery_first_post',{reason:'wait_normal_post_cooldown'});
       return {ok:true,skipped:true,reason:'identity_wait_next_post',identityPending:true};
     }
     if(!recoveryPolicy.readyToRecheck(recoveryMan))return {ok:true,skipped:true,reason:'identity_wait_next_post',identityPending:true};
+    const scanDay = todaySP();
+    if (todaySP(firstPost.at) !== scanDay) {
+      // The seller scan only checks today's listings. After midnight it cannot
+      // use yesterday's recovery post as evidence that the requirement ended.
+      await manifestStore.update(nome, m => {
+        const current = recoveryPolicy.state(m);
+        const latest = Number(m.lastRobeSubmission?.confirmedAt) || 0;
+        if (current.phase !== 'awaiting_review' ||
+            recoveryPolicy.recoveryPost(m)?.at !== firstPost.at ||
+            !recoveryPolicy.readyToRecheck(m) || todaySP(latest) !== scanDay) return m;
+        m.marketplaceIdentity = { ...current, recoveryPost: { at: latest } };
+        delete m.marketplaceIdentity.probe;
+        return m;
+      });
+      logEvt(nome, 'auto', 'identity_recovery_wait_same_day', { firstDay: todaySP(firstPost.at), scanDay });
+      return { ok: true, skipped: true, reason: 'identity_wait_same_day_post', identityPending: true };
+    }
   }
   if (!require('./isolatedAccountFlow').context(page, 'id')) {
     try {
@@ -3437,8 +3455,16 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
     if (!openedOk && !(scan && scan.found)) {
       if(rechecking){
         if(!['no_action_banner','action_stale_not_today'].includes(scan?.reason)||scan?.ambiguousCount>0)return {ok:true,skipped:true,reason:scan?.ambiguousCount?'identity_date_unconfirmed':scan?.reason||'identity_date_unconfirmed',identityPending:true};
-        await manifestStore.update(nome,m=>identityPolicy.confirmDateClear(m,{days:[todaySP()],listReady:true,noAction:true}));
-        logEvt(nome,source,'identity_date_cleared',{day:todaySP(),source:'seller_date_scan'});
+        const day = todaySP();
+        const updated = await manifestStore.update(nome, m => {
+          const post = identityPolicy.recoveryPost(m);
+          if (!post || todaySP(post.at) !== day) return m;
+          return identityPolicy.confirmDateClear(m, {days:[day],listReady:true,noAction:true});
+        });
+        if (identityPolicy.state(updated).pending) {
+          return {ok:true,skipped:true,reason:'identity_date_unconfirmed',identityPending:true};
+        }
+        logEvt(nome,source,'identity_date_cleared',{day,source:'seller_date_scan'});
       }
       const stale = scan && scan.reason === 'action_stale_not_today';
       logEvt(nome, source, stale ? 'action_stale_not_today' : 'no_action_needed_today', {

@@ -24,3 +24,34 @@ test('real browser delayed options are selected by DOM without Tab, ArrowDown or
  assert.equal((await page.evaluate(()=>keys)).some(k=>['Tab','ArrowDown','Enter'].includes(k)),false);
  }finally{await browser.close()}
 });
+
+test('condition uses its own popup and compares the applied value exactly', async () => {
+ const fields = require('./robeCategory');
+ const browser = await require('puppeteer').launch({headless:true,args:['--no-sandbox']});
+ try {
+  const page = await browser.newPage();
+  await page.setContent(`
+    <button id="other" role="option" onclick="window.wrong = true">Novo</button>
+    <button id="condition" aria-label="Condição" aria-haspopup="menu" aria-controls="condition-options" aria-expanded="false">Condição</button>
+    <div id="condition-options" role="menu" hidden>
+      <button id="used" role="menuitemradio" aria-label="Usado — estado de novo"><span aria-hidden="true">✓</span></button>
+    </div>
+    <script>
+      const control = document.querySelector('#condition');
+      const popup = document.querySelector('#condition-options');
+      control.onclick = () => setTimeout(() => { popup.hidden = false; control.setAttribute('aria-expanded','true'); }, 100);
+      document.querySelector('#used').onclick = () => {
+        popup.hidden = true;
+        control.textContent = 'Condição Usado — estado de novo';
+        control.setAttribute('aria-expanded','false');
+      };
+    </script>`);
+  const result = await fields.select(page,{
+    field:'condition',search:false,candidates:['Novo','Usado - estado de novo'],
+    findCombo:()=>fields.findCombo(page,'Condição'),applied:value=>fields.conditionApplied(page,value)
+  });
+  assert.equal(result.value,'Usado - estado de novo');
+  assert.equal(await fields.conditionApplied(page,'Novo'),false);
+  assert.equal(await page.evaluate(()=>Boolean(window.wrong)),false);
+ } finally { await browser.close(); }
+});

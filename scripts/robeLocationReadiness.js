@@ -1,5 +1,30 @@
 'use strict';
 
+async function replaceQuery(page, input, query) {
+  const lease = require('./interactionLease');
+  lease.assert(page);
+  const ready = await input.evaluate(el => {
+    if (!el.isConnected || el.disabled || el.readOnly || !el.getClientRects().length ||
+        el.closest('[aria-hidden="true"],[inert]') || el.selectionStart === null) return false;
+    el.focus();
+    el.select();
+    return el.ownerDocument.activeElement === el &&
+      el.selectionStart === 0 && el.selectionEnd === el.value.length;
+  });
+  if (!ready) throw Error('robe_location_input_not_ready');
+  lease.assert(page);
+  // Replace the selection in one input event. Clearing first can cause a
+  // controlled combobox to restore its previous city before typing starts.
+  await page.keyboard.sendCharacter(query);
+  await assertQuery(input, query);
+}
+
+async function assertQuery(input, query) {
+  if (await input.evaluate(el => el.isConnected && el.value) !== query) {
+    throw Error('robe_location_input_value_mismatch');
+  }
+}
+
 function probe() {
   const visible = el => {
     if (!el || el.closest('[aria-hidden="true"],[inert]')) return false;
@@ -31,4 +56,4 @@ async function waitSelection(page, {timeoutMs = 60000, clock = Date.now, pause =
   return {ok: false, rejected: false, error: 'robe_location_validation_not_ready'};
 }
 
-module.exports = {probe, waitSelection};
+module.exports = {replaceQuery, assertQuery, probe, waitSelection};

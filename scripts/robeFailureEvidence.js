@@ -21,8 +21,10 @@ function probe() {
     fileInputs: document.querySelectorAll('input[type="file"]').length,
     locationInputs,
     options: [...document.querySelectorAll('[role="option"]')].filter(painted).slice(0, 12).map(label),
+    menuOptions: [...document.querySelectorAll('[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitem"]')]
+      .filter(painted).slice(0, 24).map(el=>({label:label(el),role:el.getAttribute('role'),disabled:el.getAttribute('aria-disabled')==='true'})),
     listboxes: [...document.querySelectorAll('[role="listbox"]')].filter(painted).slice(0, 4).map(el => ({id: el.id, text: String(el.innerText || '').slice(0, 400)})),
-    controls: [...document.querySelectorAll('button,[role="button"],[role="combobox"]')].filter(painted).slice(0, 40).map(el => ({label: label(el), role: el.getAttribute('role'), disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true'})),
+    controls: [...document.querySelectorAll('button,[role="button"],[role="combobox"]')].filter(painted).slice(0, 40).map(el => ({label: label(el), role: el.getAttribute('role'), expanded: el.getAttribute('aria-expanded'), controls: el.getAttribute('aria-controls') || el.getAttribute('aria-owns'), disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true'})),
     busy: [...document.querySelectorAll('[role="progressbar"],[aria-busy="true"]')].some(painted)
   };
 }

@@ -253,8 +253,6 @@ const ROBE_PRICE_TYPE_DELAY_MIN_MS = Math.max(12, parseInt(process.env.ROBE_PRIC
 const ROBE_PRICE_TYPE_DELAY_MAX_MS = Math.max(ROBE_PRICE_TYPE_DELAY_MIN_MS, parseInt(process.env.ROBE_PRICE_TYPE_DELAY_MAX_MS || '90', 10) || 90);
 const ROBE_DESC_TYPE_DELAY_MIN_MS = Math.max(8, parseInt(process.env.ROBE_DESC_TYPE_DELAY_MIN_MS || '24', 10) || 24);
 const ROBE_DESC_TYPE_DELAY_MAX_MS = Math.max(ROBE_DESC_TYPE_DELAY_MIN_MS, parseInt(process.env.ROBE_DESC_TYPE_DELAY_MAX_MS || '70', 10) || 70);
-const ROBE_LOCATION_TYPE_DELAY_MIN_MS = Math.max(8, parseInt(process.env.ROBE_LOCATION_TYPE_DELAY_MIN_MS || '26', 10) || 26);
-const ROBE_LOCATION_TYPE_DELAY_MAX_MS = Math.max(ROBE_LOCATION_TYPE_DELAY_MIN_MS, parseInt(process.env.ROBE_LOCATION_TYPE_DELAY_MAX_MS || '72', 10) || 72);
 
 const ROBE_COMPOSE_PHASES = [
   'before_upload',
@@ -2282,18 +2280,6 @@ async function findTextareaByLabel(page, labelText, timeout = 8000) {
   return null;
 }
 
-// Busca robusta por combobox (role=combobox) a partir do rótulo
-async function findComboboxByLabel(page, labelText, timeout = 8000) {
-  const xp = `//label[@role="combobox" and .//span[normalize-space()="${labelText}"]]`;
-  const started = Date.now();
-  while (Date.now() - started < timeout) {
-    const handles = await page.$x(xp);
-    if (handles && handles[0]) return handles[0];
-    await sleep(180);
-  }
-  return null;
-}
-
 // Clicar em um item por texto (fallback)
 async function clickItemByText(page, text, timeout = 5000) {
   const xp = `//*[normalize-space()="${text}"]`;
@@ -3208,34 +3194,6 @@ async function selecionarCategoriaMoveis(page) {
   });
 }
 
-async function _assertCondicaoApplied(page, alvo) {
-  const alvoNorm = _normCategory(alvo);
-  // 1) Preferir ler do próprio combobox (mais confiável que procurar classes internas voláteis)
-  try {
-    const combo = await findComboboxByLabel(page, 'Condição', 2500).catch(() => null);
-    if (combo) {
-      const txt = await page.evaluate(el => (el.innerText || el.textContent || ''), combo).catch(() => '');
-      if (_normCategory(txt).includes(alvoNorm)) return true;
-    }
-  } catch {}
-
-  // 2) Fallback: heurística antiga (caso o combobox esteja fora da viewport / handle falhe)
-  return await page.evaluate((alvoNormInner) => {
-    const norm = s => (s||'')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g,'')
-      .replace(/[\u2013\u2014]/g,'-')
-      .trim()
-      .toLowerCase();
-    const lab = Array.from(document.querySelectorAll('label[role="combobox"]'))
-      .find(l => l.textContent && l.textContent.includes('Condição'));
-    if (!lab) return false;
-    const box = lab.querySelector('.xjyslct, [class*="xjyslct"]');
-    if (!box) return false;
-    return norm(box.innerText || '').includes(alvoNormInner);
-  }, alvoNorm);
-}
-
 const ROBE_CONDICOES = [
   'Novo',
   'Usado - estado de novo',
@@ -3244,9 +3202,10 @@ const ROBE_CONDICOES = [
 ];
 
 async function selecionarCondicaoNovo(page) {
-  return require('./robeCategory').select(page,{search:false,
-    findCombo:()=>require('./robeCategory').findCombo(page,'Condição'),
-    applied:value=>_assertCondicaoApplied(page,value),candidates:ROBE_CONDICOES
+  const fields = require('./robeCategory');
+  return fields.select(page,{search:false,field:'condition',
+    findCombo:()=>fields.findCombo(page,'Condição'),
+    applied:value=>fields.conditionApplied(page,value),candidates:ROBE_CONDICOES
   });
 }
 
@@ -3329,6 +3288,7 @@ async function preencherLocalizacao(page, cidade, locationScope = null) {
   const visited = new Set();
   const allLocs = listLocalizacoesPorEscopo(cidade, locationScope); // lista bruta do escopo para medir ciclo
   const scopeOptions = buildLocaisScopeOptions(locationScope);
+  const locationReadiness = require('./robeLocationReadiness');
 
   // Tenta até 20 candidatos do ciclo
   for (let tent = 0; tent < 20; tent++) {
@@ -3347,11 +3307,7 @@ async function preencherLocalizacao(page, cidade, locationScope = null) {
     }
     visited.add(cand);
 
-    try { await inp.click({ clickCount: 3 }); } catch {}
-    await sleep(jitter(100, 180));
-    try { await page.keyboard.press('Backspace'); } catch {}
-    await sleep(jitter(100, 160));
-    await inp.type(cand, { delay: jitter(ROBE_LOCATION_TYPE_DELAY_MIN_MS, ROBE_LOCATION_TYPE_DELAY_MAX_MS) });
+    await locationReadiness.replaceQuery(page, inp, cand);
     await sleep(jitter(600, 900));
 
     {
@@ -3363,11 +3319,13 @@ async function preencherLocalizacao(page, cidade, locationScope = null) {
         suggestion = await page.waitForFunction(() => Array.from(document.querySelectorAll('[role="option"]')).find(el => (el.textContent || '').trim() && el.getClientRects().length > 0 && !el.closest('[aria-hidden="true"],[inert]')) || false, {timeout:suggestionBudget});
         const option = suggestion.asElement();
         if (!option) throw Error('location_suggestion_missing');
+        require('./interactionLease').assert(page);
+        await locationReadiness.assertQuery(inp, cand);
         await option.click();
       } catch (error) {
         throw new Error('robe_location_suggestion_not_ready:' + String(error?.message || error).slice(0,100));
       } finally { await suggestion?.dispose().catch(() => {}); }
-      const selection = await require('./robeLocationReadiness').waitSelection(page);
+      const selection = await locationReadiness.waitSelection(page);
       if (selection.ok) {
         try { await dismissOpenListbox(page); } catch {}
         // sucesso! consome localização e retorna
@@ -5246,7 +5204,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       return { ok: false, skipped: true, reason: outcome, published: false, postPublishId: postPublishIdResult, log: stepLogArr };
     }
     logger.error('Erro em fluxo Robe', { nome }, e);
-    if (page && /^(?:robe_location_|photo_upload_unconfirmed:|create_form_not_ready)/.test(String(e?.message || ''))) {
+    if (page && /^(?:robe_(?:location|category|condition)_|photo_upload_unconfirmed:|create_form_not_ready)/.test(String(e?.message || ''))) {
       try {
         const evidence = await require('./robeFailureEvidence').read(page);
         stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'robe_failure_evidence', error: String(e.message).slice(0, 180), evidence });
