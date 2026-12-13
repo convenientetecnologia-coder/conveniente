@@ -24,7 +24,13 @@ function probe() {
     menuOptions: [...document.querySelectorAll('[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitem"]')]
       .filter(painted).slice(0, 24).map(el=>({label:label(el),role:el.getAttribute('role'),disabled:el.getAttribute('aria-disabled')==='true'})),
     listboxes: [...document.querySelectorAll('[role="listbox"]')].filter(painted).slice(0, 4).map(el => ({id: el.id, text: String(el.innerText || '').slice(0, 400)})),
-    controls: [...document.querySelectorAll('button,[role="button"],[role="combobox"]')].filter(painted).slice(0, 40).map(el => ({label: label(el), role: el.getAttribute('role'), expanded: el.getAttribute('aria-expanded'), controls: el.getAttribute('aria-controls') || el.getAttribute('aria-owns'), disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true'})),
+    controls: [...document.querySelectorAll('button,[role="button"],[role="combobox"]')].filter(painted).slice(0, 40).map(el => {
+      const rect = el.getBoundingClientRect();
+      return {label:label(el),role:el.getAttribute('role'),expanded:el.getAttribute('aria-expanded'),
+        controls:el.getAttribute('aria-controls')||el.getAttribute('aria-owns'),
+        disabled:!!el.disabled||el.getAttribute('aria-disabled')==='true',
+        inViewport:rect.bottom>0&&rect.right>0&&rect.top<innerHeight&&rect.left<innerWidth};
+    }),
     busy: [...document.querySelectorAll('[role="progressbar"],[aria-busy="true"]')].some(painted)
   };
 }

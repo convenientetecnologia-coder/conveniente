@@ -2398,7 +2398,7 @@ async function findFooterAction(page, timeout = 700) {
       const hiddenByAncestor = (el) => {
         let node = el;
         while (node && node !== document.body) {
-          if (node.getAttribute && (node.getAttribute('aria-hidden') === 'true' || node.hasAttribute('hidden'))) return true;
+          if (node.getAttribute && (node.getAttribute('aria-hidden') === 'true' || node.hasAttribute('hidden') || node.hasAttribute('inert'))) return true;
           node = node.parentElement;
         }
         return false;
@@ -2414,20 +2414,23 @@ async function findFooterAction(page, timeout = 700) {
         const r = el.getBoundingClientRect();
         if (!r || r.width < 8 || r.height < 8) continue;
         const onScreen = r.bottom > 0 && r.right > 0 && r.top < window.innerHeight && r.left < window.innerWidth;
-        if (!onScreen) continue;
-        hits.push({ el, top: r.top });
+        hits.push({ el, top: r.top, onScreen });
       }
       if (!hits.length) return null;
-      hits.sort((a, b) => b.top - a.top);
-      return hits[0].el;
+      const visible = hits.filter(hit => hit.onScreen).sort((a, b) => b.top - a.top);
+      if (visible.length) return visible[0].el;
+      // A single eligible footer can be below the viewport after filling the
+      // location. clickOnce scrolls it into view and waits for a stable hit.
+      return hits.length === 1 ? hits[0].el : null;
     }).catch(() => null);
     const el = handle && typeof handle.asElement === 'function' ? handle.asElement() : null;
     if (el) {
-      const kind = robeButtonCanon(await page.evaluate((node) => {
+      const names = await page.evaluate((node) => {
         const aria = node.getAttribute('aria-label') || '';
-        if (aria) return aria;
-        return String(node.innerText || node.textContent || '').split('\n')[0];
-      }, el).catch(() => ''));
+        const text = String(node.innerText || node.textContent || '').split('\n')[0];
+        return {aria,text};
+      }, el).catch(() => null);
+      const kind = robeButtonCanon(names?.aria) || robeButtonCanon(names?.text);
       if (kind) return { handle: el, kind };
     }
     try { if (handle && typeof handle.dispose === 'function') await handle.dispose(); } catch {}
@@ -5204,7 +5207,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       return { ok: false, skipped: true, reason: outcome, published: false, postPublishId: postPublishIdResult, log: stepLogArr };
     }
     logger.error('Erro em fluxo Robe', { nome }, e);
-    if (page && /^(?:robe_(?:location|category|condition)_|photo_upload_unconfirmed:|create_form_not_ready)/.test(String(e?.message || ''))) {
+    if (page && /^(?:robe_(?:location|category|condition)_|photo_upload_unconfirmed:|create_form_not_ready|publish_not_confirmed|compose_control_not_ready:)/.test(String(e?.message || ''))) {
       try {
         const evidence = await require('./robeFailureEvidence').read(page);
         stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'robe_failure_evidence', error: String(e.message).slice(0, 180), evidence });

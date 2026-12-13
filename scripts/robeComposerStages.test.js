@@ -9,3 +9,23 @@ test('mede Avançar e Publicar separadamente e preserva ordem do fluxo',async()=
  assert.deepEqual(clicks,['next','publish']);assert.equal(result.publishClicked,true);
  assert.deepEqual(events.map(e=>e.action),['avancar','publicar']);assert.equal(events[1].sequence[0],'avancar');assert.equal(events[0].traffic.proxyUp,0);assert.equal(events[1].traffic.proxyUp,1);
 });
+
+test('a single enabled footer below the viewport can be scrolled into view and clicked',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'robe.js'),'utf8');
+ const finder=source.slice(source.indexOf('function robeButtonCanon('),source.indexOf('async function findEnabledButton('));
+ const click=source.slice(source.indexOf('async function clickOnce('),source.indexOf('async function openAccountWorkPage('));
+ const run=vm.runInNewContext(finder+click+'\n({findFooterAction,clickOnce})',{require,sleep:ms=>new Promise(r=>setTimeout(r,ms))});
+ const browser=await require('puppeteer').launch({headless:true,args:['--no-sandbox']});
+ try{
+  const page=await browser.newPage();
+  await page.setContent(`
+    <section inert><button onclick="window.wrong=true">Publicar</button></section>
+    <button disabled>Publicar</button>
+    <div style="height:2000px"></div>
+    <button id="next" aria-label="Próxima etapa do formulário" onclick="window.advanced=true">Avançar</button>`);
+  const target=await run.findFooterAction(page,1000);
+  assert.equal(target?.kind,'avancar');
+  await run.clickOnce(page,target.handle);
+  assert.equal(await page.evaluate(()=>window.advanced===true && window.wrong!==true),true);
+ }finally{await browser.close()}
+});
