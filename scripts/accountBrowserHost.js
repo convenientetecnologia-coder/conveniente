@@ -8,7 +8,7 @@ function profileDir(nome){
  return path.join(root,'Conveniente',nome);
 }
 function alive(pid){try{process.kill(pid,0);return true}catch(error){return error.code!=='ESRCH'}}
-async function lock(dir,{isAlive=alive,recoverOrphan=async()=>{},ownerPid=process.pid}={}){
+async function lock(dir,{isAlive=alive,recoverOrphan=async()=>{},ownerPid=process.pid,inspectProcess=require('./processOwnershipEvidence').inspect}={}){
  const directory=path.resolve(dir),file=path.join(directory,'.conveniente-browser-owner.json');
  fs.mkdirSync(directory,{recursive:true});
  const token=crypto.randomUUID();let record={version:1,token,ownerPid,chromePid:null,at:Date.now()};
@@ -17,9 +17,17 @@ async function lock(dir,{isAlive=alive,recoverOrphan=async()=>{},ownerPid=proces
   catch(error){
    if(error.code!=='EEXIST')throw error;
    let old;try{old=JSON.parse(fs.readFileSync(file,'utf8'))}catch{throw Error('account_profile_lock_unconfirmed')}
-   if(isAlive(old.ownerPid))throw Error('account_profile_in_use');
-   if(old.chromePid&&isAlive(old.chromePid))await recoverOrphan(old.chromePid,directory);
-   if(old.chromePid&&isAlive(old.chromePid))throw Error('account_profile_chrome_exit_unconfirmed');
+   const notAfter=fs.statSync(file).mtimeMs;
+   const stale=(pid,chrome=false)=>{
+    const evidence=inspectProcess(pid,{notAfter,...(chrome?{expectedNames:['chrome.exe','chromium.exe','msedge.exe']}: {})});
+    if(evidence.stale)try{require('./provisionAudit').append({ts:Date.now(),event:'account_profile_retired_pid',pid,role:chrome?'chrome':'worker',evidence})}catch{}
+    return evidence.stale===true;
+   };
+   if(isAlive(old.ownerPid)&&!stale(old.ownerPid))throw Error('account_profile_in_use');
+   if(old.chromePid&&isAlive(old.chromePid)&&!stale(old.chromePid,true)){
+    await recoverOrphan(old.chromePid,directory);
+    if(isAlive(old.chromePid)&&!stale(old.chromePid,true))throw Error('account_profile_chrome_exit_unconfirmed');
+   }
    const current=JSON.parse(fs.readFileSync(file,'utf8'));if(current.token!==old.token)throw Error('account_profile_lock_changed');
    fs.unlinkSync(file);if(attempt===2)throw Error('account_profile_lock_contended');
   }
