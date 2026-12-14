@@ -11,7 +11,7 @@ async function inspect({browser,assertHealthy=require('./interactionLease').asse
   assertHealthy(page);
   const observed=await page.evaluate(()=>{
    const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'};
-   return {path:location.pathname,readyState:document.readyState,online:navigator.onLine,title:document.title,text:String(document.body?.innerText||'').slice(0,10000),
+   return {path:location.pathname,readyState:document.readyState,online:navigator.onLine,title:document.title,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},text:String(document.body?.innerText||'').slice(0,10000),
     buttons:[...document.querySelectorAll('button,[role="button"]')].filter(visible).slice(0,40).map(e=>({label:(e.getAttribute('aria-label')||e.innerText||'').slice(0,160),disabled:e.disabled===true||e.getAttribute('aria-disabled')==='true'})),
     inputs:[...document.querySelectorAll('input')].filter(visible).slice(0,12).map(e=>({type:e.type,placeholder:e.placeholder,disabled:e.disabled})),
     styles:[...document.styleSheets].slice(0,20).map(s=>({disabled:s.disabled,owner:s.ownerNode?.tagName,inline:!s.href}))};

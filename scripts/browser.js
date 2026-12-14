@@ -1070,8 +1070,12 @@ async function patchPage(nome, page, coords) {
     if (!sent) throw new Error('patchPage_ua_ch_no_cdp');
   }
 
-  // Native desktop viewport follows the actual maximized server window.
-  await page.setViewport(importedPc ? importedPc.viewport : null);
+  // Every account keeps the viewport already saved in its own manifest,
+  // including work tabs and older profiles without supplier identity metadata.
+  await page.setViewport(importedPc ? importedPc.viewport : {
+    width:viewport.width,height:viewport.height,deviceScaleFactor:dpr,
+    isMobile:false,hasTouch:antiState.maxTouchPoints>0
+  });
 
   // --- IDIOMA E REGION ---
   // Idioma é sempre pt-BR (Robe/DOM). País manda só no fuso. Env não sobrescreve.

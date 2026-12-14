@@ -1038,105 +1038,47 @@ async function passAuthenticatorCode(page, nome) {
 
 async function isTrustScreen(page) {
   return page.evaluate(() => {
-    function n(s) {
-      try { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase(); }
-      catch { return String(s || '').toLowerCase(); }
-    }
-    const url = String(location.href || '');
-    if (/remember_browser/i.test(url)) return true;
-    if ((/two_step_verification\/two_factor/i.test(url) || /\/two_factor\//i.test(url)) && !/remember_browser/i.test(url)) return false;
-    const wanted = ['confiar neste dispositivo', 'trust this device'];
-    const nodes = Array.from(document.querySelectorAll('button, [role="button"], a, div, span'));
-    for (const el of nodes) {
-      const text = n(el.getAttribute('aria-label') || el.innerText || '');
-      if (wanted.includes(text)) return true;
-    }
-    return false;
+    if (/remember_browser/i.test(location.pathname)) return true;
+    const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const wanted = ['confiar neste dispositivo', 'confiar neste computador', 'trust this device', 'trust this computer', 'sempre confirmar que sou eu', "always confirm it's me", 'always confirm it is me'];
+    return [...document.querySelectorAll('button,[role="button"],input[type="submit"]')].some(el => {
+      const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+      return r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'&&!el.closest('[aria-hidden="true"],[inert]')&&wanted.includes(norm(el.getAttribute('aria-label')||el.innerText||el.value));
+    });
   }).catch(() => false);
 }
 
-async function clickTrustButton(page) {
-  return page.evaluate(() => {
-    function n(s) {
-      try { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase(); }
-      catch { return String(s || '').toLowerCase().trim(); }
-    }
-    function pressable(el) {
-      let cur = el;
-      while (cur && cur !== document.body) {
-        const role = (cur.getAttribute && cur.getAttribute('role')) || '';
-        const tag = (cur.tagName || '').toLowerCase();
-        const text = n(cur.innerText || cur.getAttribute('aria-label') || '');
-        if (text === 'confiar neste dispositivo' || text === 'trust this device') {
-          if (tag === 'button' || tag === 'a' || role === 'button') return cur;
-        }
-        if (text.indexOf('sempre confirmar') >= 0 || text.indexOf('always confirm') >= 0) break;
-        if (text.indexOf('pular esta etapa') >= 0 || text.indexOf('skip this step') >= 0) break;
-        if (tag === 'button' || tag === 'a' || role === 'button') return cur;
-        cur = cur.parentElement;
-      }
-      return null;
-    }
-    const wanted = ['confiar neste dispositivo', 'trust this device'];
-    const nodes = Array.from(document.querySelectorAll('button, [role="button"], a, div, span'));
-    const hits = [];
-    for (const el of nodes) {
-      if (el.disabled) continue;
-      const text = n(el.getAttribute('aria-label') || el.innerText || '');
-      if (!wanted.includes(text)) continue;
-      const target = pressable(el);
-      if (!target || target.disabled) continue;
-      const targetText = n(target.getAttribute('aria-label') || target.innerText || '');
-      if (!targetText || !wanted.includes(targetText)) continue;
-      if (targetText.indexOf('sempre confirmar') >= 0 || targetText.indexOf('always confirm') >= 0) continue;
-      if (targetText.indexOf('pular esta etapa') >= 0 || targetText.indexOf('skip this step') >= 0) continue;
-      const r = target.getBoundingClientRect();
-      if (r.width < 48 || r.height < 18) continue;
-      const role = (target.getAttribute && target.getAttribute('role')) || '';
-      hits.push({ el: target, button: role === 'button' || (target.tagName || '').toLowerCase() === 'button' });
-    }
-    if (!hits.length) return false;
-    hits.sort((a, b) => (a.button === b.button ? 0 : (a.button ? -1 : 1)));
-    try { hits[0].el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) {}
-    try { hits[0].el.click(); return true; } catch (e) { return false; }
-  }).catch(() => false);
+// Compatibility name used by the existing login/worker callers. The chosen
+// post-2FA action preserves confirmation on future logins, per owner policy.
+async function clickTrustButton(page, {timeoutMs=5000}={}) {
+  const hit=await require('./interactionReadiness').clickControl(page,
+    ['Sempre confirmar que sou eu', "Always confirm it's me", 'Always confirm it is me'],
+    {exact:true,timeoutMs,stableMs:750,excludeSubstrings:['Confiar neste dispositivo','Trust this device']});
+  return hit.ok===true;
 }
 
-async function clickTrustThisDevice(page, nome) {
-  const until = Date.now() + 30000;
-  let seen = false;
-  while (Date.now() < until) {
-    if (await isTrustScreen(page)) { seen = true; break; }
-    const url = stripCheckpointSrc(pageUrl(page));
-    const pastGate = /facebook\.com|messenger\.com/i.test(url)
-      && !/two_step_verification|remember_browser|\/two_factor\/|\/login|\/checkpoint/i.test(url);
-    if (pastGate) return { seen: false, clicked: false, left: true };
-    await sleep(400);
-  }
-  if (!seen) return { seen: false, clicked: false };
-
-  let clicked = false;
-  for (let i = 0; i < 4; i++) {
-    const hit = await clickTrustButton(page);
-    if (hit) clicked = true;
-    const leftUntil = Date.now() + (hit ? 8000 : 600);
-    while (Date.now() < leftUntil) {
-      const url = pageUrl(page);
-      if (url && !/remember_browser/i.test(url) && !(await isTrustScreen(page))) {
-        logger.info('[LOGIN][pc] confiei neste dispositivo', { nome });
-        return { seen: true, clicked: true, left: true };
+async function clickTrustThisDevice(page, nome, {timeoutMs=120000,presentOnly=false,onProgress=async()=>{}}={}) {
+  const until=Date.now()+require('./interactionBudget').timeout(page,timeoutMs);
+  let seen=false,clicked=false;
+  const event=action=>{try{require('./provisionAudit').append({ts:Date.now(),event:'login_device_confirmation',nome,action,choice:'always_confirm'})}catch{}};
+  while(Date.now()<until){
+    await require('./interactionLease').wait(page,{timeoutMs:Math.max(0,until-Date.now())});
+    const present=await isTrustScreen(page),url=stripCheckpointSrc(pageUrl(page));
+    if(present){
+      if(!seen){seen=true;event('seen');await onProgress({stage:'two_factor',twoFactorAttempted:true});}
+      if(!clicked){
+        clicked=await clickTrustButton(page,{timeoutMs:Math.min(5000,Math.max(0,until-Date.now()))});
+        if(clicked)event('clicked');
       }
-      if (!hit) break;
-      await sleep(400);
+    }else if(!/remember_browser/i.test(url)){
+      if(seen){event('left');logger.info('[LOGIN][pc] confirmação do dispositivo concluída',{nome,choice:'always_confirm'});return {seen:true,clicked,left:true,choice:'always_confirm'};}
+      const pastGate=/facebook\.com|messenger\.com/i.test(url)&&!/two_step_verification|\/two_factor\/|\/login|\/checkpoint/i.test(url);
+      if(presentOnly||pastGate)return {seen:false,clicked:false,left:pastGate};
     }
-    if (!hit) await sleep(400);
+    await sleep(Math.min(250,Math.max(0,until-Date.now())));
   }
-  if (!clicked) {
-    logger.warn('[LOGIN][pc] tela de confiar no dispositivo sem o botão azul', { nome });
-    return { seen: true, clicked: false };
-  }
-  logger.info('[LOGIN][pc] confiei neste dispositivo', { nome });
-  return { seen: true, clicked: true, left: !/remember_browser/i.test(pageUrl(page)) };
+  if(seen)event('unconfirmed');
+  return {seen,clicked,left:false,choice:'always_confirm'};
 }
 
 async function waitForLoginImageCaptcha(page) {
@@ -1223,12 +1165,13 @@ async function finishCredentialLogin(page, nome, { onProgress, welcomeProgress, 
   const auth = await passAuthenticatorCode(page, nome);
   if (auth?.asked) await onProgress({ stage: 'two_factor', twoFactorAttempted: true, twoFactorCodeSubmitted: auth.codeSubmitted === true });
   if (auth && auth.error === 'auth_app_no_secret') return { ok: false, error: 'auth_app_no_secret' };
-  const trust = await clickTrustThisDevice(page, nome);
+  const trust = await clickTrustThisDevice(page, nome, {onProgress});
+  if(trust?.seen&&!trust.left)return {ok:false,error:'device_confirmation_unconfirmed',submitted,entry};
   if (auth && auth.asked && !auth.ok && !(trust && trust.clicked)) {
     return { ok: false, error: auth.error || 'auth_app_code_failed' };
   }
 
-  const finalWelcome=await require('./postLoginWelcome').advance(page,{authenticated:()=>feedOpened(page),onProgress:welcomeProgress});
+  const finalWelcome=await require('./postLoginWelcome').advance(page,{presentOnly:true,authenticated:()=>feedOpened(page),onProgress:welcomeProgress});
   if(!finalWelcome.ok)return {...finalWelcome,submitted,entry};
 
   if (await whatsappScreen(page)) {
@@ -1236,6 +1179,8 @@ async function finishCredentialLogin(page, nome, { onProgress, welcomeProgress, 
     return { ok: false, error: 'whatsapp_confirm', terminal: 'whatsapp_confirm' };
   }
   const completed=await require('./loginCompletion').wait({page,inspect:async({remainingMs})=>{
+    const device=await clickTrustThisDevice(page,nome,{presentOnly:true,timeoutMs:remainingMs,onProgress});
+    if(device?.seen&&!device.left)return {error:'device_confirmation_unconfirmed'};
     const lateWelcome=await require('./postLoginWelcome').advance(page,{presentOnly:true,timeoutMs:remainingMs,authenticated:()=>feedOpened(page),onProgress:welcomeProgress});
     if(!lateWelcome.ok)return {error:lateWelcome.error};
     await require('./accountSecurityGate').assertAllowed(page,nome);

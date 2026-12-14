@@ -9,9 +9,9 @@ function realPatch(manifest){
  return vm.runInNewContext(source.slice(h,j)+'\n'+source.slice(a,b)+';patchPage',{
   require,manifestStore:{read:async()=>manifest},gatewayProxy:{resolveProxyForProfile:()=>({})},
   resolveLocaleByCountry:()=>locale,resolveServerCountryLocale:()=>locale,
-  ensureFingerprintProfileState:async()=>identity.runtime(manifest,locale).hooks,
+  ensureFingerprintProfileState:async()=>identity.runtime(manifest,locale)?.hooks||{seed:1,...locale,navigatorLanguages:['en-US'],deviceMemory:8,maxTouchPoints:0,canvasNoise:0,audioNoise:0},
   syncStealthVoiceForAccount(){},browserLanguageVoice:()=>({navigatorLanguage:'en-US',navigatorLanguages:['en-US'],acceptLanguage:'en-US'}),
-  fileStore:{alignUaToInstalledChrome(){throw Error('must not replace imported UA')}},
+  fileStore:{alignUaToInstalledChrome(ua){if(manifest.pcIdentitySource)throw Error('must not replace imported UA');return {uaString:ua,uaCh:null,changed:false}}},
   chromeHeapFaxina:{withEphemeralCdpSession:async(page,fn)=>{const client=await page.createCDPSession();try{return await fn(client)}finally{await client.detach()}}},
   provisionAudit:{append(){}},process,logger:{warn(){}},String,Number,Date
  });
@@ -40,4 +40,18 @@ test('real Chrome exposes the imported PC identity after initial navigation and 
   }
   assert.deepEqual(man.fp,fp);assert.deepEqual(man.antiDetect,anti);
  }finally{if(browser)await browser.close();await new Promise(resolve=>server.close(resolve))}
+});
+
+test('legacy accounts also use their own saved viewport in existing and work tabs',{timeout:60000},async()=>{
+ let browser;try{
+  browser=await require('./browser').accountPuppeteer.launch({headless:true,executablePath:require('./fileStore').findChromeStablePath(),args:['--no-sandbox']});
+  for(const viewport of [{width:1280,height:720},{width:1536,height:864}]){
+   const man={nome:'legacy-fixture',userDataDir:'fixture',uaString:'Mozilla/5.0 Chrome/156.0.0.0 Safari/537.36',fp:{viewport,dpr:1.25,hardwareConcurrency:8}};
+   for(let tab=0;tab<2;tab++){
+    const page=await browser.newPage();await realPatch(man)(man.nome,page,null);await page.goto('data:text/html,<main>Fixture</main>');
+    assert.deepEqual(await page.evaluate(()=>({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})),{...viewport,dpr:1.25});await page.reload();
+    assert.deepEqual(await page.evaluate(()=>({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})),{...viewport,dpr:1.25});await page.close();
+   }
+  }
+ }finally{await browser?.close();}
 });
