@@ -556,13 +556,15 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
     await blindarPaginaDaConta(seed, nome, { source: 'robe_rail_seed' });
     let cookieCount = 0;
     let cookieSource = 'manifest';
-    if (live.length) {
+    if (live.length && require('./accountCookieOwnership').assertJar(nome,known,live)) {
       cookieCount = await setAccountCookies(seed, live);
       if (cookieCount) cookieSource = 'live';
     }
     if (!cookieCount) {
-      await injectCookies(seed, Array.isArray(cookies) ? cookies : []);
-      cookieCount = Array.isArray(cookies) ? cookies.length : 0;
+      const saved=Array.isArray(cookies)?cookies:[];
+      require('./accountCookieOwnership').assertJar(nome,known,saved);
+      const applied=await injectCookies(seed,saved);
+      cookieCount=Number(applied?.applied||0);
       cookieSource = 'manifest';
     }
     await installStorageHook(seed, storage);

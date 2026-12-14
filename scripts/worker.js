@@ -13134,7 +13134,7 @@ const handlers = {
       shard: Number(process.env.WORKER_SHARD_INDEX || 0) || 0
     };
   },
-  async ['criar-perfil']({ cidade, cookies }) {
+  async ['criar-perfil']({ cidade, cookies, accountFp, antiDetect, uaPresetId }) {
     logger.info('[HANDLER] criar-perfil chamada', { cidadeProvided: !!cidade, cookiesProvided: !!cookies });
     if (!cidade || !cookies) return { ok: false, error: 'Cidade e cookies obrigatórios.' };
     if (!fs.existsSync(perfisDir)) fs.mkdirSync(perfisDir, { recursive: true });
@@ -13152,6 +13152,7 @@ const handlers = {
       }
     } catch {}
 
+    const importedPc = require('./importedPcIdentity').fromImport({accountFp,antiDetect,uaPresetId,preset});
     const cookiesArr = utils.normalizeCookies(cookies);
     if (!cookiesArr.length || !cookiesArr.find(c => c.name === 'c_user') || !cookiesArr.find(c => c.name === 'xs')) {
       return { ok: false, error: 'Cookies inválidos ou ausentes: precisa de c_user e xs!' };
@@ -13168,6 +13169,7 @@ const handlers = {
         dpr: preset.dpr || (preset.fp && preset.fp.dpr) || 1,
         hardwareConcurrency: preset.hardwareConcurrency || (preset.fp && preset.fp.hardwareConcurrency) || 4
       },
+      ...(importedPc || {}),
       cookies: cookiesArr,
       robeCooldownUntil: 0,
       configuredAt: null,

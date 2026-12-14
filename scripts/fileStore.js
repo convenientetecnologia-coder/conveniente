@@ -810,6 +810,8 @@ function loadPerfisFromRecordsBestEffort(limit = 5000) {
         uaString: rec.uaString,
         uaCh: rec.uaCh || {},
         fp: rec.fp || {},
+        pcIdentitySource: rec.pcIdentitySource || null,
+        antiDetect: rec.antiDetect || null,
         cookies: [], // nunca reconstruir cookies via records
         robeCooldownUntil: 0,
         configuredAt: null,
@@ -839,6 +841,8 @@ function writePerfilRecord(perfilObj, { caller = 'unknown' } = {}) {
       uaString: p && p.uaString ? String(p.uaString) : null,
       uaCh: (p && p.uaCh && typeof p.uaCh === 'object') ? p.uaCh : {},
       fp: (p && p.fp && typeof p.fp === 'object') ? p.fp : {},
+      pcIdentitySource: p.pcIdentitySource || null,
+      antiDetect: p.antiDetect || null,
       createdAt: p && typeof p.createdAt === 'number' ? p.createdAt : Date.now(),
       updatedAt: Date.now(),
       caller: String(caller || '').slice(0, 120)

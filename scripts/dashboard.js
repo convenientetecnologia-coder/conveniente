@@ -2574,6 +2574,7 @@ async function execStockProvision(cmd) {
               password,
               stockAccountId,
               uaPresetId: a && (a.uaPresetId || a.ua_preset_id) ? String(a.uaPresetId || a.ua_preset_id).trim() : null,
+              accountFp: a && a.accountFp && typeof a.accountFp === 'object' ? a.accountFp : null,
               antiDetect: a && a.antiDetect && typeof a.antiDetect === 'object' ? a.antiDetect : null,
               twoFa: a && (a.twoFa || a.two_fa) ? String(a.twoFa || a.two_fa) : null,
               recoveryEmail: a && (a.recoveryEmail || a.recovery_email) ? String(a.recoveryEmail || a.recovery_email) : null

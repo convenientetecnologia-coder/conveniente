@@ -66,7 +66,7 @@ async function syncStealthFromManifest(nome, manifest) {
   const proxyCountry = String(proxyResolved && proxyResolved.slot && proxyResolved.slot.country || '').trim().toLowerCase() || 'br';
   const antiState = await ensureFingerprintProfileState({ nome: who, manifest: man, proxyCountry });
   syncStealthVoiceForAccount({
-    languages: browserLanguageVoice().navigatorLanguages,
+    languages: man.pcIdentitySource ? antiState.navigatorLanguages : browserLanguageVoice().navigatorLanguages,
     hardwareConcurrency: (man.fp && man.fp.hardwareConcurrency) || 8,
     webglVendor: antiState.webglVendor,
     webglRenderer: antiState.webglRenderer
@@ -214,7 +214,7 @@ async function disableGlassForWorkBrowser(browser, nome, opts = {}) {
 async function injectCookies(page, cookies) {
   if (!require('./loginPolicy').cookieLoginEnabled()) return { applied: 0, reason: 'cookie_login_disabled' };
   try {
-    if (!Array.isArray(cookies) || !cookies.length) return;
+    if (!Array.isArray(cookies) || !cookies.length) return { applied: 0 };
     const allowed = ['name','value','domain','path','expires','httpOnly','secure','sameSite'];
     const filtered = cookies.map(c => {
       const obj = {};
@@ -235,16 +235,19 @@ async function injectCookies(page, cookies) {
       return obj;
     }).filter(c => c.name && c.value && c.domain);
     if (process.env.BROWSER_DEBUG === '1') {
-      logger.debug('[COOKIES] PARA INJETAR FINAL:', { cookies: filtered });
+      logger.debug('[COOKIES] aplicação preparada', { count: filtered.length, names: filtered.map(cookie => cookie.name) });
     }
+    if (!filtered.length) return { applied: 0 };
     await page.setCookie(...filtered);
     if (process.env.BROWSER_DEBUG === '1') {
       logger.debug('[COOKIES] setCookie OK');
     }
+    return { applied: filtered.length };
   } catch (e) {
     if (process.env.BROWSER_DEBUG === '1') {
       logger.warn('[browser.js] Erro ao injetar cookies: ' + (e && e.message));
     }
+    throw e;
   }
 }
 
@@ -513,6 +516,9 @@ function resolveCohortByProfile({ manifest, seed, forcedCohortId = '' }) {
 
 async function ensureFingerprintProfileState({ nome, manifest, proxyCountry }) {
   const m0 = (manifest && typeof manifest === 'object') ? manifest : {};
+  const importedCohort = FINGERPRINT_COHORTS.find(c => c.id === m0.antiDetect?.cohortId) || {};
+  const importedPc = require('./importedPcIdentity').runtime(m0, {...importedCohort,...resolveLocaleByCountry()});
+  if (importedPc) return importedPc.hooks;
   const anti = (m0.antiDetect && typeof m0.antiDetect === 'object') ? { ...m0.antiDetect } : {};
   let seed = Number(anti.seed || 0) || 0;
   if (!seed) {
@@ -712,10 +718,15 @@ function installAccountFingerprintHooks(cfg) {
 
   safeDefine(navigator, 'language', () => liveCfg().navigatorLanguage);
   safeDefine(navigator, 'languages', () => (liveCfg().navigatorLanguages || []).slice());
-  safeDefine(navigator, 'platform', () => 'Win32');
+  safeDefine(navigator, 'platform', () => cfg.platform || 'Win32');
   safeDefine(navigator, 'webdriver', () => undefined);
   safeDefine(navigator, 'deviceMemory', () => cfg.deviceMemory);
   safeDefine(navigator, 'maxTouchPoints', () => cfg.maxTouchPoints);
+  if (cfg.screen) {
+    for (const key of ['width','height','availWidth','availHeight','colorDepth','pixelDepth']) {
+      if (cfg.screen[key] != null) safeDefine(screen, key, () => cfg.screen[key]);
+    }
+  }
   if (cfg.hardwareConcurrency) {
     safeDefine(navigator, 'hardwareConcurrency', () => cfg.hardwareConcurrency);
   }
@@ -1005,6 +1016,7 @@ async function patchPage(nome, page, coords) {
     // Opcional: log no disco ou em issues.json — aqui preferimos fail fast/clear
     throw new Error('manifest_incomplete: Falta nome/userDataDir para ' + (nome || 'undefined') + '. Corrija manifest/perfis.json para autocura.');
   }
+  page._convenienteProfileName = nome;
 
   // --- RESTANTE INALTERADO (só troquei para usar manifest lido acima) ---
   const viewport = manifest.fp?.viewport || { width: 1366, height: 768 };
@@ -1013,13 +1025,14 @@ async function patchPage(nome, page, coords) {
   const proxyResolved = gatewayProxy.resolveProxyForProfile({ profileName: nome, manifest });
   const proxyCountry = String(proxyResolved && proxyResolved.slot && proxyResolved.slot.country || '').trim().toLowerCase() || 'br';
   const antiState = await ensureFingerprintProfileState({ nome, manifest, proxyCountry });
+  const importedPc = require('./importedPcIdentity').runtime(manifest, resolveLocaleByCountry());
   syncStealthVoiceForAccount({
-    languages: browserLanguageVoice().navigatorLanguages,
+    languages: importedPc ? antiState.navigatorLanguages : browserLanguageVoice().navigatorLanguages,
     hardwareConcurrency,
     webglVendor: antiState.webglVendor,
     webglRenderer: antiState.webglRenderer
   });
-  const alignedUa = fileStore.alignUaToInstalledChrome(manifest.uaString, manifest.uaCh);
+  const alignedUa = importedPc ? {uaString:manifest.uaString,uaCh:manifest.uaCh,changed:false} : fileStore.alignUaToInstalledChrome(manifest.uaString, manifest.uaCh);
   const ua = alignedUa.uaString;
   const uaCh = alignedUa.uaCh || {};
   try { if (alignedUa.changed) await persistAlignedUa(nome, alignedUa); } catch {}
@@ -1030,7 +1043,7 @@ async function patchPage(nome, page, coords) {
   if (page.isClosed && typeof page.isClosed === 'function' && page.isClosed()) {
     throw new Error('patchPage_closed_before_ua');
   }
-  await page.setUserAgent(ua);
+  await page.setUserAgent(ua, importedPc ? uaCh : undefined);
   if (uaCh && uaCh.brands) {
     const sent = await chromeHeapFaxina.withEphemeralCdpSession(page, async (client) => {
       await client.send('Network.setUserAgentOverride', {
@@ -1043,12 +1056,12 @@ async function patchPage(nome, page, coords) {
   }
 
   // Native desktop viewport follows the actual maximized server window.
-  await page.setViewport(null);
+  await page.setViewport(importedPc ? importedPc.viewport : null);
 
   // --- IDIOMA E REGION ---
   // Idioma é sempre pt-BR (Robe/DOM). País manda só no fuso. Env não sobrescreve.
   const localeFallback = resolveServerCountryLocale();
-  const voice = browserLanguageVoice();
+  const voice = importedPc ? antiState : browserLanguageVoice();
   const patchLang = voice.acceptLanguage;
   const patchTz = antiState.timezone || localeFallback.timezone;
   await page.setExtraHTTPHeaders({ 'accept-language': patchLang });
@@ -1066,6 +1079,8 @@ async function patchPage(nome, page, coords) {
     fonts: antiState.fonts,
     deviceMemory: antiState.deviceMemory,
     maxTouchPoints: antiState.maxTouchPoints,
+    platform: importedPc ? antiState.platform : 'Win32',
+    screen: importedPc ? Object.assign({width:viewport.width,height:viewport.height,availWidth:viewport.width,availHeight:viewport.height},manifest.fp.screen || {}) : null,
     hardwareConcurrency
   };
 
@@ -1998,41 +2013,8 @@ function ensureRobeProfile(nome) {
 }
 
 function wipeRobeSiteData(userDataDir) {
-  const def = path.join(String(userDataDir || ''), 'Default');
-  if (!def || !fs.existsSync(def)) return;
-  const dirs = [
-    'Local Storage',
-    'Session Storage',
-    'IndexedDB',
-    'Service Worker',
-    'Cache',
-    'Code Cache',
-    'Storage',
-    'File System',
-    'Shared Dictionary',
-    'Sessions'
-  ];
-  const files = [
-    'Cookies',
-    'Cookies-journal',
-    'History',
-    'History-journal',
-    'Visited Links',
-    'Web Data',
-    'Web Data-journal',
-    'Favicons',
-    'Favicons-journal'
-  ];
-  for (const name of dirs) {
-    try { fs.rmSync(path.join(def, name), { recursive: true, force: true }); } catch {}
-  }
-  for (const name of files) {
-    try { fs.rmSync(path.join(def, name), { force: true }); } catch {}
-  }
-  const net = path.join(def, 'Network');
-  for (const name of ['Cookies', 'Cookies-journal']) {
-    try { fs.rmSync(path.join(net, name), { force: true }); } catch {}
-  }
+  // Retained for legacy callers. Preparing an operation must not erase the PC.
+  return { ok: false, skipped: true, reason: 'profile_identity_preserved' };
 }
 
 function releaseProfileLocks(userDataDir) {
@@ -2159,7 +2141,7 @@ function ensureChromeProfilePreferences(userDataDir, locale) {
       if (Array.isArray(ls.profile.last_active_profiles)) {
         ls.profile.last_active_profiles = ls.profile.last_active_profiles.filter((name) => name !== 'Robe');
       }
-      try { fs.rmSync(path.join(userDataDir, 'Robe'), { recursive: true, force: true }); } catch {}
+      // Keep old profile data on disk; selecting Default is not an account deletion.
     }
     writeJsonAtomic(localStatePath, ls);
   } catch (e) {
@@ -8651,8 +8633,10 @@ function applyCountryLocaleDocumentHooks(p) {
 
 async function applyCountryLocaleToPage(page, pack) {
   const locale = pack && typeof pack === 'object' ? pack : resolveServerCountryLocale();
-  const voice = browserLanguageVoice();
-  const timezone = String(locale.timezone || 'America/Sao_Paulo');
+  const manifest = page?._convenienteProfileName ? await manifestStore.read(page._convenienteProfileName) : null;
+  const importedPc = require('./importedPcIdentity').runtime(manifest, locale);
+  const voice = importedPc ? importedPc.hooks : browserLanguageVoice();
+  const timezone = String(importedPc ? voice.timezone : (locale.timezone || 'America/Sao_Paulo'));
   const navigatorLanguage = voice.navigatorLanguage;
   const navigatorLanguages = voice.navigatorLanguages.slice();
   const acceptLanguage = voice.acceptLanguage;

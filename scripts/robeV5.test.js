@@ -80,12 +80,16 @@ test('eligibility changes, terminal flags, new accounts and refreshed V4 weights
  const service=module.exports,cfg={robe:{cidadesExtrasGlobais:profileIds.map((_,i)=>'City '+i)}};
  const state={lastBlock:{rows:cfg.robe.cidadesExtrasGlobais.map((city,i)=>({city,count:i+1}))}};
  const first=service.reconcile(state,cfg,await service.roster({fresh:true}));assert.equal(first.totalLinks,54);
- for(const flag of ['banned','captchaCheckpoint','marketplaceDisabled','twoFactor','idVirtus','identityRequired','identitySubmitted','whatsappConfirm','accountCodePhone','accountCodeWhatsapp','accountCodeEmail']){
+ for(const flag of ['banned','captchaCheckpoint','marketplaceDisabled','idVirtus','identityRequired','identitySubmitted','whatsappConfirm','accountCodePhone','accountCodeWhatsapp','accountCodeEmail']){
   manifests[profileIds[17]].accountFlags={[flag]:true};
   const live=await service.roster({fresh:true});assert.equal(live.length,17);assert(!live.includes(profileIds[17]));
   const changed=service.reconcile(state,cfg,live);assert.equal(changed.effectiveLimit,4);assert(changed.cities.every(c=>c.accounts===3));
   manifests[profileIds[17]].accountFlags={};const restored=service.reconcile(state,cfg,await service.roster({fresh:true}));assert.equal(restored.effectiveLimit,3);
  }
+ // An authenticator step is handled by login and is no longer a terminal deletion.
+ manifests[profileIds[17]].accountFlags={twoFactor:true};
+ assert.equal((await service.roster({fresh:true})).length,18);
+ manifests[profileIds[17]].accountFlags={};
  profiles.push({nome:'new-account'});manifests['new-account']={accountFlags:{}};
  const entered=service.reconcile(state,cfg,await service.roster({fresh:true}));assert.equal(entered.eligibleCount,19);assert.equal(entered.totalLinks,54);assert(entered.assignments['new-account'].length>=2);
  state.lastBlock.rows[0].count=1000;const weighted=service.reconcile(state,cfg,await service.roster({fresh:true}));assert.notEqual(weighted.signature,entered.signature);assert(weighted.cities.every(c=>c.accounts===3));

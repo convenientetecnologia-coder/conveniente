@@ -78,7 +78,7 @@ function randomBetween(min, max) {
 /**
  * Fila limitada. Para o city collector o contrato soberano e SEMPRE limit=1
  * DENTRO do processo: 1 browser + 1 page + 1 userDataDir por worker.
- * Host multi-worker: N workers => N userDataDir (city-collector-shards/wN).
+ * Account-owned directories; only one collector context is live per worker.
  * Concorrencia >1 no MESMO perfil = Chromium Code 21.
  */
 function createLimitedQueue(maxConcurrent = 1) {
@@ -1384,29 +1384,17 @@ async function waitForListingHints(page, timeoutMs) {
 
 /**
  * Resolve userDataDir do Chrome de raspagem de cidade.
- * - Env explicita ganha.
- * - Worker filho: city-collector-shards/wN (1 browser estavel por shard).
- * - Master / processo unico: city-collector-shards/master.
+ * The optional environment directory is a root; each account owns its child.
  */
-function resolveCityCollectorUserDataDir() {
+function resolveCityCollectorUserDataDir(accountLogin) {
+  const owner=String(accountLogin||'').trim();
+  if(!/^[a-z0-9_-]+$/i.test(owner))throw Error('city_collector_account_required');
   const explicit = String(process.env.VIRTUS_DELTA_CITY_COLLECTOR_USER_DATA_DIR || "").trim();
-  if (explicit) return explicit;
-  const shardsRoot = path.join(__dirname, "..", "dados", "city-collector-shards");
-  const isChild = String(process.env.IS_WORKER_CHILD || "").trim() === "1";
-  const shardIdxRaw = String(process.env.WORKER_SHARD_INDEX || "").trim();
-  if (isChild && /^\d+$/.test(shardIdxRaw)) {
-    return path.join(shardsRoot, `w${Number(shardIdxRaw) + 1}`);
-  }
-  const statusName = String(process.env.STATUS_FILE_NAME || "").trim();
-  const m = statusName.match(/status_node_(\d+)\.json/i);
-  if (isChild && m) {
-    return path.join(shardsRoot, `w${m[1]}`);
-  }
-  return path.join(shardsRoot, "master");
+  return path.join(explicit || path.join(__dirname, '..', 'dados', 'city-collector-accounts'), owner);
 }
 
-async function createCollectorRuntime() {
-  const userDataDir = resolveCityCollectorUserDataDir();
+async function createCollectorRuntime(accountLogin) {
+  const userDataDir = resolveCityCollectorUserDataDir(accountLogin);
   try {
     fs.mkdirSync(userDataDir, { recursive: true });
   } catch (_) {}
@@ -1506,6 +1494,9 @@ async function createCollectorRuntime() {
     try {
       const p = pageRef;
       if (!p || !Array.isArray(sessionCookies) || !sessionCookies.length) return { applied: 0 };
+      const manifest=await require('./manifestStore').read(accountLogin);
+      if(!manifest)throw Error('city_collector_owner_missing');
+      if(!require('./accountCookieOwnership').assertJar(accountLogin,manifest,sessionCookies))return {applied:0};
       const safeCookies = sessionCookies
         .filter((ck) => ck && typeof ck === "object")
         .map((ck) => ({
@@ -1522,7 +1513,8 @@ async function createCollectorRuntime() {
       if (!safeCookies.length) return { applied: 0 };
       await p.setCookie(...safeCookies);
       return { applied: safeCookies.length };
-    } catch {
+    } catch (error) {
+      if(/cookie_profile_owner_mismatch|cadastro_account_identity_mismatch|city_collector_owner_missing/.test(String(error.message||error)))throw error;
       return { applied: 0 };
     }
   }
@@ -1699,6 +1691,7 @@ async function createCollectorRuntime() {
     } catch (_) {}
     const pages = await browser.pages().catch(() => []);
     page = pages[0] || (await browser.newPage());
+    await require('./browser').patchPage(accountLogin, page, null);
     await page.setDefaultTimeout(
       Math.max(10_000, Number(process.env.VIRTUS_DELTA_CITY_COLLECTOR_TIMEOUT_MS || 20_000) || 20_000)
     );
@@ -1824,6 +1817,7 @@ async function createCollectorRuntime() {
     attempts,
     session_cookies,
   } = {}) {
+    if(String(account_login||'').trim()!==accountLogin)throw Error('city_collector_account_mismatch');
     const waitingBefore = typeof enqueue.getWaiting === "function" ? enqueue.getWaiting() : 0;
     if (waitingBefore > 0) {
       try {
@@ -2131,10 +2125,7 @@ async function createCollectorRuntime() {
 
 async function getDeltaCityCollector() {
   if (!global.__deltaCityCollectorRuntimePromise) {
-    global.__deltaCityCollectorRuntimePromise = createCollectorRuntime().catch((err) => {
-      global.__deltaCityCollectorRuntimePromise = null;
-      throw err;
-    });
+    global.__deltaCityCollectorRuntimePromise = Promise.resolve(require('./accountCollectorManager').create({factory:account=>createCollectorRuntime(account)}));
   }
   return global.__deltaCityCollectorRuntimePromise;
 }
@@ -2142,11 +2133,6 @@ async function getDeltaCityCollector() {
 async function shutdownDeltaCityCollector() {
   const pending = global.__deltaCityCollectorRuntimePromise;
   if (!pending) {
-    try {
-      const dir = resolveCityCollectorUserDataDir();
-      killZombieChromeForUserDataDir(dir);
-      try { require("./orphanReaper.js").clearCityCollectorPid(dir); } catch (_) {}
-    } catch (_) {}
     return { ok: true, skippedRuntime: true };
   }
   try {
@@ -2156,11 +2142,6 @@ async function shutdownDeltaCityCollector() {
     }
     return { ok: true };
   } catch (e) {
-    try {
-      const dir = resolveCityCollectorUserDataDir();
-      killZombieChromeForUserDataDir(dir);
-      try { require("./orphanReaper.js").clearCityCollectorPid(dir); } catch (_) {}
-    } catch (_) {}
     return { ok: false, error: String((e && e.message) || e).slice(0, 180) };
   } finally {
     global.__deltaCityCollectorRuntimePromise = null;

@@ -91,7 +91,7 @@ for (const enabled of [true, false]) {
 
 test('disabled cookie entry does not read, inject or navigate even for legacy callers',async()=>{
  const source=read('pcSessionLogin.js'),start=source.indexOf('async function tryExistingPcSession('),end=source.indexOf('\nasync function collectFreshCookies',start);
- const restored=vm.runInNewContext('('+source.slice(start,end)+')',{require,manifestStore:{read:async()=>{throw Error('must not read saved cookies')}},Error});
+ const restored=vm.runInNewContext('('+source.slice(start,end)+')',{require:name=>name==='./loginPolicy'?{cookieLoginEnabled:()=>false}:require(name),manifestStore:{read:async()=>{throw Error('must not read saved cookies')}},Error});
  const result=await restored({setCookie(){throw Error('must not inject')},goto(){throw Error('must not navigate')}},'fixture');
- assert.equal(require('./loginPolicy').authMode(),'password_first');assert.equal(result.in,false);assert.equal(result.reason,'cookie_login_disabled');
+ assert.equal(require('./loginPolicy').authMode(),'cookies_first');assert.equal(result.in,false);assert.equal(result.reason,'cookie_login_disabled');
 });

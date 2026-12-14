@@ -120,21 +120,24 @@ function readTotpSecret(man) {
 
 async function clearFacebookSessionCookies(page) {
   if (!page) return { ok: false, cleared: 0 };
-  const urls = ['https://www.facebook.com/', 'https://facebook.com/', 'https://m.facebook.com/', 'https://web.facebook.com/'];
-  let cleared = 0;
+  require('./interactionLease').assert(page);
+  const urls = ['https://www.facebook.com/', 'https://facebook.com/', 'https://m.facebook.com/', 'https://web.facebook.com/', 'https://www.messenger.com/'];
+  const removed = new Set();
   for (const url of urls) {
-    const cookies = await page.cookies(url).catch(() => []);
+    require('./interactionLease').assert(page);
+    const cookies = await page.cookies(url);
     for (const c of cookies || []) {
-      if (!c || !c.name) continue;
-      const dom = String(c.domain || '').toLowerCase();
-      if (!dom.includes('facebook.com') && !dom.includes('messenger.com')) continue;
-      try {
-        await page.deleteCookie({ name: c.name, domain: c.domain, path: c.path || '/' });
-        cleared += 1;
-      } catch {}
+      if (!c || !['c_user', 'xs'].includes(c.name)) continue;
+      const dom = String(c.domain || '').toLowerCase().replace(/^\./, '');
+      if (!/(^|\.)(facebook|messenger)\.com$/.test(dom)) continue;
+      const key = c.name + '|' + c.domain + '|' + (c.path || '/');
+      if (removed.has(key)) continue;
+      require('./interactionLease').assert(page);
+      await page.deleteCookie({ name: c.name, domain: c.domain, path: c.path || '/' });
+      removed.add(key);
     }
   }
-  return { ok: true, cleared };
+  return { ok: true, cleared: removed.size };
 }
 
 async function markSessionRejected(nome) {
@@ -164,7 +167,7 @@ async function openFreshLoginPage(page, nome) {
   if(navigationTimeout<=0)throw Error('pc_login_navigation_failed:chair_deadline_exhausted');
   await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: navigationTimeout }).catch(error => { throw Error('pc_login_navigation_failed:'+String(error.message||error)); });
   await sleep(700);
-  logger.info('[LOGIN][pc] cookie velho apagado. Login aberto antes de digitar.', { nome });
+  logger.info('[LOGIN][pc] sessão limpa; identidade do navegador preservada antes do login.', { nome });
   return LOGIN_URL;
 }
 
@@ -425,10 +428,11 @@ async function tryExistingPcSession(page, nome, opts) {
   if (!require('./loginPolicy').cookieLoginEnabled()) return { ok: false, in: false, loggedOut: true, reason: 'cookie_login_disabled' };
   const man = await manifestStore.read(String(nome || '')).catch(() => null);
   const cookies = man && Array.isArray(man.cookies) ? man.cookies : [];
-  if (!cookiesHaveSession(cookies)) return { ok: false, loggedOut: true, reason: 'no_session' };
   const startUrl = (opts && opts.url) ? String(opts.url) : HOME_URL;
-  return require('./cookieSessionProbe').run({
-    inject:()=>placeCookies(page,cookies),
+  return require('./pcSessionRestore').run({
+    canRestore: cookiesHaveSession(cookies) && man?.sessionRejected !== true,
+    persist: () => persistFreshSessionCookies(page, nome),
+    inject:()=>{ require('./accountCookieOwnership').assertJar(nome,man,cookies); return placeCookies(page,cookies); },
     navigate:async()=>{const response=await page.goto(startUrl,{waitUntil:'domcontentloaded',timeout:180000}).catch(error=>{throw Error('pc_login_navigation_failed:'+String(error.message||error))});if(!response||response.status()<200||response.status()>=400)throw Error('cookie_session_unconfirmed')},
     assertHealthy:()=>require('./interactionLease').assert(page),
     onProgress:async event=>{
@@ -437,10 +441,10 @@ async function tryExistingPcSession(page, nome, opts) {
     },
     inspect:async()=>{
       await require('./accountSecurityGate').assertAllowed(page,nome);
-      const ready=await page.evaluate(()=>document.readyState!=='loading'&&!!document.body&&![...document.querySelectorAll('[aria-busy="true"],[role="progressbar"]')].some(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>2&&r.height>2&&s.visibility!=='hidden'&&s.display!=='none'&&!e.closest('[aria-hidden="true"]')}));
+      const ready=await page.evaluate(()=>document.readyState!=='loading'&&!!document.body&&!!document.body.innerText.trim()&&![...document.querySelectorAll('[aria-busy="true"],[role="progressbar"]')].some(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>2&&r.height>2&&s.visibility!=='hidden'&&s.display!=='none'&&!e.closest('[aria-hidden="true"]')}));
       if(!ready)return {ready:false};
-      const authenticated=await feedOpened(page);
-      const gate=authenticated?null:await require('./browser').detectLoginRequired(page);
+      const gate=await require('./browser').detectLoginRequired(page);
+      const authenticated=gate?.loginRequired!==true && await feedOpened(page);
       return {ready:true,authenticated,authenticationRequired:gate?.loginRequired===true&&require('./authenticatorLoginState').isReason(gate.reason),continueRequired:gate?.loginRequired===true&&/^(aymh_continue|aymh)$/.test(gate.reason||''),loginGate:gate?.loginRequired===true&&/^(login_form|login_wall|aymh_continue|aymh|password_only)$/.test(gate.reason||'')};
     }
   });
@@ -483,11 +487,24 @@ async function persistFreshSessionCookies(page, nome) {
   if (!fresh || !fresh.ok || !cookiesHaveSession(fresh.cookies)) {
     return { ok: false, skipped: true, reason: 'missing_essentials' };
   }
-  await manifestStore.update(String(nome || ''), (m) => {
+  const known = await manifestStore.read(String(nome || ''));
+  const expected = require('./cadastroIdentity').expected(known || {});
+  const observed = String(fresh.cookies.find(c => c.name === 'c_user')?.value || '');
+  if (expected && observed !== expected) throw Error('cadastro_account_identity_mismatch');
+  const savedAt = Date.now();
+  const persisted = await manifestStore.update(String(nome || ''), (m) => {
     m = m || {};
-    m.cookies = fresh.cookies;
+    const expected = require('./cadastroIdentity').expected(m);
+    const observed = String(fresh.cookies.find(c => c.name === 'c_user')?.value || '');
+    if (expected && observed !== expected) throw Error('cadastro_account_identity_mismatch');
+    const jar = new Map();
+    for (const cookie of (Array.isArray(m.cookies) ? m.cookies : [])) {
+      if (cookie && ['datr','sb','fr'].includes(cookie.name)) jar.set(`${cookie.name}|${cookie.domain || ''}|${cookie.path || '/'}`, cookie);
+    }
+    for (const cookie of fresh.cookies) jar.set(`${cookie.name}|${cookie.domain || ''}|${cookie.path || '/'}`, cookie);
+    m.cookies = Array.from(jar.values());
     m.sessionRejected = false;
-    m.cookiesUpdatedAt = Date.now();
+    m.cookiesUpdatedAt = savedAt;
     m.loginFlow = require('./loginFlowState').evolve(m.loginFlow,{cookiesRefreshed:true});
     if (m.accountFlags) {
       delete m.accountFlags.whatsappConfirm;
@@ -495,6 +512,7 @@ async function persistFreshSessionCookies(page, nome) {
     }
     return m;
   });
+  if (!persisted || persisted.cookiesUpdatedAt !== savedAt) throw Error('pc_session_save_unconfirmed');
   logger.info('[LOGIN][pc] jar inteiro gravado', { nome, count: fresh.cookies.length });
   return { ok: true, count: fresh.cookies.length };
 }

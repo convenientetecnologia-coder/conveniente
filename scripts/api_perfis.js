@@ -439,7 +439,7 @@ module.exports = (app, workerClient, fileStore) => {
                   const langs = Array.isArray(anti.navigatorLanguages) ? anti.navigatorLanguages : [];
                   const langsSame = langs.length === pack.navigatorLanguages.length
                     && langs.every((v, i) => String(v || '') === String(pack.navigatorLanguages[i] || ''));
-                  const localeSame = (
+                  const localeSame = cur?.pcIdentitySource || (
                     String(anti.country || '') === pack.id &&
                     String(anti.timezone || '') === pack.timezone &&
                     String(anti.navigatorLanguage || '') === pack.navigatorLanguage &&
@@ -491,7 +491,7 @@ module.exports = (app, workerClient, fileStore) => {
                     next.cidade = nextCidade;
                     next.robeMode = nextMode;
                     next.cidadesExtras = extrasOut.slice();
-                    next.antiDetect = Object.assign({}, next.antiDetect || {}, {
+                    if (!next.pcIdentitySource) next.antiDetect = Object.assign({}, next.antiDetect || {}, {
                       country: pack.id,
                       timezone: pack.timezone,
                       navigatorLanguage: pack.navigatorLanguage,
@@ -917,7 +917,7 @@ module.exports = (app, workerClient, fileStore) => {
         return res.json({ ok: false, error: 'criar_perfil_somente_estoque' });
       }
 
-      const { cidade: cidadeIn, cookies, login, password, stockAccountId, uaPresetId, antiDetect, twoFa, recoveryEmail } = req.body || {};
+      const { cidade: cidadeIn, cookies, login, password, stockAccountId, uaPresetId, accountFp, antiDetect, twoFa, recoveryEmail } = req.body || {};
       if (!cookies) {
         logger.warn('Tentativa de criação de perfil sem cookies', { cidadeHint: cidadeIn || null });
         return res.json({ ok: false, error: 'Cookies obrigatórios.' });
@@ -962,9 +962,11 @@ module.exports = (app, workerClient, fileStore) => {
         antiDetect,
         lookupPreset: () => preset
       });
-      const identityGenerated = !!ident.identityGenerated;
+      let identityGenerated = !!ident.identityGenerated;
       const keptAnti = ident.keptAnti;
       if (!preset) preset = fileStore.pickUaPreset() || {};
+      const importedPc = require('./importedPcIdentity').fromImport({ accountFp, antiDetect, uaPresetId, preset });
+      if (importedPc) identityGenerated = false;
 
       const cookiesArr = require('./utils').normalizeCookies(cookies);
       if (
@@ -1013,9 +1015,10 @@ module.exports = (app, workerClient, fileStore) => {
           dpr: preset.dpr || 1,
           hardwareConcurrency: preset.hardwareConcurrency || 4
         },
+        ...(importedPc || {}),
         cookies: cookiesArr,
         stockAccountId: stockAccountIdNum || null,
-        antiDetect: keptAnti || null,
+        antiDetect: importedPc ? importedPc.antiDetect : (keptAnti || null),
         twoFa: twoFa ? String(twoFa).trim() : null,
         recoveryEmail: recoveryEmail ? String(recoveryEmail).trim() : null,
         robeCooldownUntil: 0,
@@ -1446,7 +1449,8 @@ module.exports = (app, workerClient, fileStore) => {
         ? String(req.body.uaPresetId || '').trim()
         : '';
       let presetApplied = null;
-      if (uaPresetIdIn) {
+      const currentIdentity = await manifestStore.read(nome);
+      if (uaPresetIdIn && !currentIdentity?.pcIdentitySource) {
         try { presetApplied = fileStore.getUaPresetById(uaPresetIdIn); } catch {}
         if (!presetApplied || !presetApplied.id) {
           return res.json({ ok: false, error: 'ua_preset_unknown' });
