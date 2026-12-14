@@ -1,34 +1,13 @@
 'use strict';
 
-const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const net = require('net');
 const tls = require('tls');
-const os = require('os');
-const path = require('path');
-const { spawn } = require('child_process');
 const {
-  injectCookies,
   newPageDaConta,
-  blindarPaginaDaConta,
-  accountPuppeteer,
-  accountChromeLaunchConfig,
-  primeAccountStealth,
-  prepareAccountChromeProfile,
-  maximizeAccountWindow,
-  ensureRobeProfile,
-  releaseProfileLocks
 } = require('./browser.js');
 const stepLog = require('./stepLog.js');
-
-const STORAGE_ORIGINS = [
-  'https://www.facebook.com',
-  'https://web.facebook.com',
-  'https://m.facebook.com',
-  'https://www.messenger.com'
-];
-const STORAGE_JSON_MAX = 1200000;
 
 function readExit(payload) {
   const maxmind = payload && payload.providers && payload.providers.maxmind ? payload.providers.maxmind : {};
@@ -272,326 +251,67 @@ function proveThroughRail(port, { target = 'oxylabs' } = {}) {
   });
 }
 
-function isAccountCookieDomain(domain) {
-  const d = String(domain || '').replace(/^\./, '').toLowerCase();
-  return d === 'facebook.com' || d.endsWith('.facebook.com')
-    || d === 'fb.com' || d.endsWith('.fb.com')
-    || d === 'messenger.com' || d.endsWith('.messenger.com');
-}
-
-const LIVE_COOKIE_URLS = [
-  'https://www.facebook.com',
-  'https://www.facebook.com/messages',
-  'https://web.facebook.com',
-  'https://m.facebook.com',
-  'https://www.messenger.com'
-];
-
-async function collectLiveCookies(liveBrowser) {
-  const found = [];
-  try {
-    if (!liveBrowser || typeof liveBrowser.pages !== 'function') return found;
-    const pages = await liveBrowser.pages();
-    for (const pg of pages || []) {
-      let got = [];
-      try { got = await pg.cookies(...LIVE_COOKIE_URLS); } catch { got = []; }
-      const rows = Array.isArray(got) ? got.filter((c) => c && isAccountCookieDomain(c.domain)) : [];
-      if (rows.length > found.length) {
-        found.length = 0;
-        found.push(...rows);
-      }
-    }
-  } catch {}
-  return found;
-}
-
-async function setAccountCookies(page, cookies) {
-  const cleaned = [];
-  for (const c of cookies || []) {
-    if (!c || !c.name || c.value == null) continue;
-    const domain = String(c.domain || '').trim();
-    if (!isAccountCookieDomain(domain)) continue;
-    const item = {
-      name: String(c.name),
-      value: String(c.value),
-      domain,
-      path: c.path ? String(c.path) : '/',
-      httpOnly: !!c.httpOnly,
-      secure: !!c.secure
-    };
-    if (c.sameSite && /^(Strict|Lax|None)$/.test(String(c.sameSite))) item.sameSite = String(c.sameSite);
-    if (item.sameSite === 'None') item.secure = true;
-    const exp = Number(c.expires);
-    if (Number.isFinite(exp) && exp > 1000000000) item.expires = Math.floor(exp);
-    cleaned.push(item);
-  }
-  let applied = 0;
-  for (const item of cleaned) {
-    try {
-      await page.setCookie(item);
-      applied++;
-    } catch {}
-  }
-  return applied;
-}
-
-async function readPageStorage(page) {
-  try {
-    return await page.evaluate(() => {
-      const dump = (store) => {
-        const out = [];
-        try {
-          for (let i = 0; i < store.length; i++) {
-            const key = store.key(i);
-            out.push([key, store.getItem(key)]);
-          }
-        } catch {}
-        return out;
-      };
-      let origin = '';
-      try { origin = location.origin; } catch { return null; }
-      if (!origin) return null;
-      return { origin, local: dump(localStorage), session: dump(sessionStorage) };
-    });
-  } catch {
-    return null;
-  }
-}
-
-async function captureAccountStorage(liveBrowser) {
-  const bag = {};
-  try {
-    if (!liveBrowser || typeof liveBrowser.pages !== 'function') return bag;
-    const pages = await liveBrowser.pages();
-    for (const page of pages || []) {
-      const row = await readPageStorage(page);
-      if (!row || !row.origin) continue;
-      if (!STORAGE_ORIGINS.includes(row.origin)) continue;
-      const local = Array.isArray(row.local) ? row.local : [];
-      const session = Array.isArray(row.session) ? row.session : [];
-      if (!local.length && !session.length) continue;
-      const prev = bag[row.origin] || { local: [], session: [] };
-      if ((local.length + session.length) >= (prev.local.length + prev.session.length)) {
-        bag[row.origin] = { local, session };
-      }
-    }
-  } catch {}
-  try {
-    const encoded = JSON.stringify(bag);
-    if (encoded.length > STORAGE_JSON_MAX) {
-      for (const origin of Object.keys(bag)) {
-        if (bag[origin]) bag[origin].idb = [];
-      }
-      bag.__idbDropped = true;
-    }
-  } catch {}
-  return bag;
-}
-
-function slimStorage(bag) {
-  const out = {};
-  for (const origin of Object.keys(bag || {})) {
-    if (origin.indexOf('https://') !== 0) continue;
-    const row = bag[origin] || {};
-    out[origin] = {
-      local: Array.isArray(row.local) ? row.local : [],
-      session: Array.isArray(row.session) ? row.session : []
-    };
-  }
-  return out;
-}
-
-async function installStorageHook(page, bag) {
-  if (!page || page.__ctStorageHooked) return;
-  const slim = slimStorage(bag);
-  if (!Object.keys(slim).length) {
-    page.__ctStorageHooked = true;
-    return;
-  }
-  await page.evaluateOnNewDocument((byOrigin) => {
-    let origin = '';
-    try { origin = location.origin; } catch { return; }
-    const row = byOrigin && byOrigin[origin];
-    if (!row) return;
-    try {
-      localStorage.clear();
-      sessionStorage.clear();
-      const local = row.local || [];
-      for (let i = 0; i < local.length; i++) localStorage.setItem(local[i][0], local[i][1]);
-      const session = row.session || [];
-      for (let i = 0; i < session.length; i++) sessionStorage.setItem(session[i][0], session[i][1]);
-    } catch {}
-  }, slim);
-  page.__ctStorageHooked = true;
-}
-
 async function soleCreatePage(browser, nome) {
-  const pages = await browser.pages();
-  const first = pages && pages[0] ? pages[0] : null;
-  for (const extra of (pages || []).slice(1)) {
-    try { await extra.close({ runBeforeUnload: false }); } catch {}
-  }
-  let page = first;
-  if (!page || (typeof page.isClosed === 'function' && page.isClosed())) {
-    page = await newPageDaConta(browser, nome, { source: 'robe_rail_create' });
-  } else {
-    await blindarPaginaDaConta(page, nome, { source: 'robe_rail_create' });
-  }
-  try { await installStorageHook(page, browser.__ctRobeStorage); } catch {}
+  const rail=browser.__ctRobeRail;
+  if(rail?.workPage&&!rail.workPage.isClosed())return rail.workPage;
+  const pages=await browser.pages();
+  const main=pages.find(page=>/facebook\.com\/messages|messenger\.com\//i.test(page.url()))||pages[0];
+  const existing=pages.find(page=>page!==main&&!page.isClosed()&&!/facebook\.com\/messages|messenger\.com\//i.test(page.url()));
+  const page=existing||await newPageDaConta(browser,nome,{source:'shared_account_work'});
+  if(rail)rail.workPage=page;
   return page;
-}
-
-function killTree(pid) {
-  return new Promise((resolve) => {
-    if (!pid) return resolve();
-    const child = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
-    child.on('close', () => resolve());
-    child.on('error', () => resolve());
-  });
 }
 
 const isolatedProfiles = new Set();
 
-async function closeIsolatedBrowser(browser) {
-  if (!browser) return;
-  const proc = browser.process ? browser.process() : null;
-  let timer;
-  try {
-    // Mesmo no caminho de publicação, encerra a conexão Puppeteer e aguarda o
-    // Chrome liberar o perfil antes de entregar esse perfil ao próximo fluxo.
-    await Promise.race([
-      Promise.resolve().then(() => browser.close()).catch(() => {}),
-      new Promise(resolve => { timer = setTimeout(resolve, 3000); })
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-  if (proc && proc.exitCode == null && proc.signalCode == null) await killTree(proc.pid);
-}
-
-async function launchIsolatedBrowser(config) {
-  for (let attempt = 0; ; attempt++) {
-    try { return await accountPuppeteer.launch(config); }
-    catch (error) {
-      // Apenas abertura: nunca repete publicação, documento ou renovação.
-      if (attempt >= 1 || !/The browser is already running for /i.test(String(error && error.message))) throw error;
-      releaseProfileLocks(config.userDataDir);
-      await new Promise(resolve => setTimeout(resolve, 1000));
-    }
-  }
-}
-
 async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', proxyRequired = true, deadlineAt = 0 }) {
-  const profileKey = String(nome || '').trim();
-  if (!profileKey) throw new Error('isolated_profile_required');
+  const profileKey=String(nome||'').trim();if(!profileKey)throw Error('isolated_profile_required');
   const known=await require('./manifestStore').read(nome);
-  const blocked=require('./accountSecurityGate').fromFlags(known?.accountFlags);
-  if(blocked)throw Error('account_security:'+blocked);
-  if (isolatedProfiles.has(profileKey)) throw new Error('isolated_flow_busy');
+  const blocked=require('./accountSecurityGate').fromFlags(known?.accountFlags);if(blocked)throw Error('account_security:'+blocked);
+  if(isolatedProfiles.has(profileKey))throw Error('isolated_flow_busy');
+  const browser=require('./accountBrowserHost').requireBrowser(nome,liveBrowser);
+  const transport=browser.__ctVirtusProxy;
+  if(!transport?.openAccountWork)throw Error('account_shared_transport_unavailable');
+  if(!proxyRequired)throw Error('account_work_requires_5g');
+  const rail=transport.turn.rail;
+  const port=Number(transport.proxyServer.split(':').pop());
+  const previous={flow:browser.__ctIsolatedFlow,rail:browser.__ctRobeRail,robe:browser._robeActiveFor};
+  let originalPages=new Set();
+  let evidence=null,phoneUsed=false,carrierOperation=null,mobileProof=null,scope=null,sharedApi=null;
+  const carrierAbort=new AbortController();
+  let clickTraffic=null,destroyed=false,activePurpose=purpose,cycleBusy=false;
+  const closeWorkPages=async()=>{
+    for(const page of await browser.pages()){
+      if((originalPages.has(page)&&page!==sharedApi?.workPage)||/facebook\.com\/messages|messenger\.com\//i.test(page.url()))continue;
+      await page.close({runBeforeUnload:false});
+    }
+  };
+  const restore=()=>{
+    browser.__ctIsolatedFlow=previous.flow;browser.__ctRobeRail=previous.rail;
+    if(previous.robe===undefined)delete browser._robeActiveFor;else browser._robeActiveFor=previous.robe;
+  };
   isolatedProfiles.add(profileKey);
-  const rail = createSwitch({ requireProxy: proxyRequired });
-  let browser = null;
-  let userDataDir = '';
-  let evidence = null;
-  let phoneUsed = false;
-  let carrierOperation = null;
-  let mobileProof = null;
-  const carrierAbort = new AbortController();
-  let clickTraffic = null;
-  let destroyed = false;
-  let activePurpose=purpose,cycleBusy=false;
   try {
-    const port = await rail.listen();
-    // Acquire the chair and bind the mobile route BEFORE starting Chrome.
-    // Startup traffic, create/item, native uploads and publication share it.
-    if (proxyRequired) {
-      const cp2 = require('./carrierV2/accountOperation');
-      await cp2.ensureConfig();
-      if (cp2.readConfig() && ['publish','renew','id'].includes(purpose)) {
-        carrierOperation = await cp2.begin({ nome, purpose, signal: carrierAbort.signal,
-          isReady: async () => !destroyed,
-          onWait: status => { try { stepLog.appendJSONL(nome,'robe',{step:'carrier_v2_wait',purpose,state:status.state,operationId:status.operationId}); } catch {} }
-        });
-        rail.flip(carrierOperation.hop);
-      } else if (require('./phoneProxyMode').isEnabled()) {
-        phoneUsed = true;
-        rail.flip(await require('./phoneProxyMode').hopForPublish(nome, { deadlineAt }));
-      } else throw Error('phone_proxy_not_configured');
-      // Isolated flows require a proven mobile exit IP. ASN/geolocation is
-      // diagnostic here, so its provider must not prevent Chrome from starting.
-      // Legacy flows that actually check ASN retain the default lookup.
-      const raw = await proveThroughRail(port, { target: 'ipify' });
-      let parsed;
-      try { parsed = JSON.parse(raw); } catch {
-        const match = String(raw).match(/\{[\s\S]*\}/);
-        if (match) parsed = JSON.parse(match[0]);
+    originalPages=new Set(await browser.pages());
+    browser._robeActiveFor=nome;
+    scope=await transport.openAccountWork(async options=>{
+      const cp2=require('./carrierV2/accountOperation');await cp2.ensureConfig();
+      if(cp2.readConfig()&&['publish','renew','id'].includes(purpose)){
+        carrierOperation=await cp2.begin({nome,purpose,signal:options.signal,isReady:async()=>!destroyed,
+          onWait:status=>stepLog.appendJSONL(nome,'robe',{step:'carrier_v2_wait',purpose,state:status.state,operationId:status.operationId})});
+        return carrierOperation;
       }
-      mobileProof = readExit(parsed);
-      if (!mobileProof.ip) throw Error('mobile_proof_missing');
-    }
-    const [live, storage] = await Promise.all([
-      collectLiveCookies(liveBrowser),
-      captureAccountStorage(liveBrowser)
-    ]);
-    try { await primeAccountStealth(nome); } catch {}
-    userDataDir = ensureRobeProfile(nome);
-    releaseProfileLocks(userDataDir);
-    // Fixed, per-account profile: Chrome validates/reuses disk cache normally.
-    // Do not erase cookies, storage or cache on every isolated session.
-    prepareAccountChromeProfile(userDataDir);
-    const launchConfig = accountChromeLaunchConfig({
-      userDataDir,
-      proxyServer: `127.0.0.1:${port}`
+      if(!require('./phoneProxyMode').isEnabled())throw Error('phone_proxy_not_configured');
+      phoneUsed=true;const hop=await require('./phoneProxyMode').hopForPublish(nome,{deadlineAt});
+      return {hop,snapshot:()=>({healthy:true}),close:async()=>{}};
     });
-    if (proxyRequired) launchConfig.args.push('--disable-quic','--proxy-bypass-list=<-loopback>');
-    browser = await launchIsolatedBrowser(launchConfig);
-    browser.once('disconnected',()=>carrierAbort.abort(Error('isolated_browser_disconnected')));
-    browser.__ctRobeStorage = storage;
-    const pages = await browser.pages();
-    const seed = pages && pages[0] ? pages[0] : await newPageDaConta(browser, nome, { source: 'robe_rail_seed' });
-    for (const extra of (pages || []).slice(1)) {
-      try { await extra.close({ runBeforeUnload: false }); } catch {}
-    }
-    try { await maximizeAccountWindow(seed); } catch {}
-    await blindarPaginaDaConta(seed, nome, { source: 'robe_rail_seed' });
-    let cookieCount = 0;
-    let cookieSource = 'manifest';
-    if (live.length && require('./accountCookieOwnership').assertJar(nome,known,live)) {
-      cookieCount = await setAccountCookies(seed, live);
-      if (cookieCount) cookieSource = 'live';
-    }
-    if (!cookieCount) {
-      const saved=Array.isArray(cookies)?cookies:[];
-      require('./accountCookieOwnership').assertJar(nome,known,saved);
-      const applied=await injectCookies(seed,saved);
-      cookieCount=Number(applied?.applied||0);
-      cookieSource = 'manifest';
-    }
-    await installStorageHook(seed, storage);
-    const www = storage && storage['https://www.facebook.com'] ? storage['https://www.facebook.com'] : {};
-    try {
-      stepLog.appendJSONL(nome || 'system', 'robe', {
-        step: 'robe_rail_open',
-        port,
-        cookies: cookieCount,
-        cookieSource,
-        local: Array.isArray(www.local) ? www.local.length : 0,
-        session: Array.isArray(www.session) ? www.session.length : 0,
-        profile: 'fixed',
-        browserRole: 'robe_isolated',
-        purpose,
-        proxyRequired,
-        exitIp: mobileProof?.ip || null,
-        exitAsn: mobileProof?.asn || null,
-        exitCountry: mobileProof?.country || null,
-        robePid: browser.process && browser.process() ? browser.process().pid : null,
-        virtusPid: liveBrowser && liveBrowser.process && liveBrowser.process() ? liveBrowser.process().pid : null
-      });
-    } catch {}
+    if(proxyRequired){mobileProof=readExit(JSON.parse(await proveThroughRail(port,{target:'ipify'})));if(!mobileProof.ip)throw Error('mobile_proof_missing')}
+    stepLog.appendJSONL(nome,'robe',{step:'robe_rail_open',purpose,profile:'shared_native',cookieSource:'native_profile',cookiesInjected:0,
+      robePid:browser.process?.()?.pid||null,virtusPid:browser.process?.()?.pid||null});
     const api = {
       browser,
       purpose,
-      operationSnapshot:()=>carrierOperation?.snapshot()||null,
+      operationSnapshot:()=>{const state=carrierOperation?.snapshot();return state?{...state,healthy:state.healthy===true&&transport.turn.state==='online'}:null},
       async withStage(kind,action){
         if(purpose!=='publish'||!['id','renew','virtus'].includes(kind)||cycleBusy)throw Error('account_cycle_stage_busy');
         const state=carrierOperation?.snapshot();
@@ -615,8 +335,8 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
       async checkVirtus(session){
         if(!carrierOperation)return {ok:true,skipped:true,reason:'shared_lease_unavailable'};
         return api.withStage('virtus',async()=>{
-          for(const work of await browser.pages())try{await work.setOfflineMode(true)}catch{}
-          return session.visitOnLease(api.borrowLease());
+          for(const work of await browser.pages())if(!/facebook\.com\/messages|messenger\.com\//i.test(work.url()))try{await work.setOfflineMode(true)}catch{}
+          return session.visitWithinAccountWork();
         });
       },
       isProxyArmed: proxyRequired && !!mobileProof,
@@ -624,6 +344,7 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
         if (!proxyRequired) return { ok: true, skipped: true, provider: 'direct' };
         if (destroyed || carrierAbort.signal.aborted || !browser.isConnected() || page.isClosed()) throw Error('mobile_session_closed');
         if (!api.isProxyArmed || !mobileProof) throw Error('mobile_route_not_armed');
+        if(transport.turn.state!=='online')throw Error('account_work_turn_not_online');
         if (carrierOperation?.snapshot().healthy === false) throw Error('mobile_transport_not_healthy');
         await require('./accountSecurityGate').assertAllowed(page,nome);
     await require('./workAuthentication').assertAuthenticated(page,nome);
@@ -656,55 +377,37 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
         stepLog.appendJSONL(nome || 'system', 'robe', { step: 'robe_rail_publish_transport', ...result });
         return result;
       },
-      async backToDirect() {
-        // Compatibility with callers that used to switch after publishing.
-        // A mobile session stays mobile until its browser is closed.
-        if (proxyRequired) return;
-        if (purpose === 'id' && proxyRequired) throw new Error('identity_proxy_required_until_close');
-        const current=carrierOperation?.snapshot();
-        if(current?.sent&&current.result!=='confirmed')throw Error('cp2_unknown_keep_proxy_until_close');
-        rail.backToDirect();
-        api.isProxyArmed = false;
-        try { stepLog.appendJSONL(nome || 'system', 'robe', { step: 'robe_rail_direct' }); } catch {}
-      },
-      async releaseProxy() {
-        // Mobile sessions release their chair only after the browser closes.
-        if (proxyRequired) return;
-        await api.backToDirect();
-        if(carrierOperation){await carrierOperation.close();carrierOperation=null}
-        if (phoneUsed) await require('./phoneProxyMode').releaseSession(nome);
-        phoneUsed = false;
-      },
+      async backToDirect() { /* 5G remains armed until the shared turn ends. */ },
+      async releaseProxy() { /* Only destroy releases this account work's chair. */ },
       async destroy(opts) {
         if (destroyed) return;
-        destroyed = true;
-        carrierAbort.abort(Error('isolated_flow_closed'));
-        if (evidence) evidence.cleanup();
-        const proc = browser && browser.process ? browser.process() : null;
-        const pid = proc && proc.pid;
-        await closeIsolatedBrowser(browser);
-        try { await rail.close(); } catch {}
-        try { if(carrierOperation)await carrierOperation.close() } catch(error){stepLog.appendJSONL(nome,'robe',{step:'carrier_v2_close_pending',purpose,error:String(error.message||error)})}
-        try { if (phoneUsed) await require('./phoneProxyMode').releaseSession(nome); } catch {}
-        try { releaseProfileLocks(userDataDir); } catch {}
+        destroyed=true;carrierAbort.abort(Error('account_work_closed'));evidence?.cleanup();
+        let failure;
+        try{await closeWorkPages()}catch(error){failure=error}
+        restore();
+        try{await scope?.close()}catch(error){failure=failure||error}
+        try{if(carrierOperation)await carrierOperation.close()}catch(error){failure=failure||error;stepLog.appendJSONL(nome,'robe',{step:'carrier_v2_close_pending',purpose,error:String(error.message||error)})}
+        try{if(phoneUsed)await require('./phoneProxyMode').releaseSession(nome)}catch(error){failure=failure||error}
         isolatedProfiles.delete(profileKey);
-        try { stepLog.appendJSONL(nome || 'system', 'robe', { step: 'robe_rail_dead', purpose, pid: pid || null, kept: true, traffic: rail.trafficSnapshot() }); } catch {}
+        stepLog.appendJSONL(nome,'robe',{step:'robe_rail_dead',purpose,kept:true,profile:'shared_native',pid:browser.process?.()?.pid||null});
+        if(failure)throw failure;
       }
     };
+    sharedApi=api;
     api.markIdentityStart=async()=>{if(carrierOperation)await carrierOperation.possibleSideEffect(purpose==='publish'?'identity':undefined)};
     api.confirmIdentity=async()=>{if(carrierOperation)await carrierOperation.confirm(purpose==='publish'?'identity':undefined)};
     browser.__ctRobeRail = api;
-    browser.__ctIsolatedFlow = { kind: purpose, proxyRequired, rail: api };
+    browser.__ctIsolatedFlow = { kind: purpose, proxyRequired, rail: api, sharedNative:true };
+    if(purpose!=='publish')api.workPage=await soleCreatePage(browser,nome);
     return api;
   } catch (e) {
     const error = String(e?.message || e).slice(0,180);
     try { stepLog.appendJSONL(nome || 'system','robe',{step:'carrier_v2_admission_failed',purpose,error,code:String(e?.code||''),cause:String(e?.cause?.code||'')}); } catch {}
     if (evidence) evidence.cleanup();
-    try { await closeIsolatedBrowser(browser); } catch {}
-    try { await rail.close(); } catch {}
+    if(scope)try { await closeWorkPages(); } catch {}
+    restore();try { await scope?.close(); } catch {}
     try { if (carrierOperation) await carrierOperation.close(); } catch {}
     try { if (phoneUsed) await require('./phoneProxyMode').releaseSession(nome); } catch {}
-    try { if (userDataDir) releaseProfileLocks(userDataDir); } catch {}
     isolatedProfiles.delete(profileKey);
     throw e;
   }

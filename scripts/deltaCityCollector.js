@@ -1491,32 +1491,8 @@ async function createCollectorRuntime(accountLogin) {
   };
 
   async function applySessionCookies(pageRef, sessionCookies) {
-    try {
-      const p = pageRef;
-      if (!p || !Array.isArray(sessionCookies) || !sessionCookies.length) return { applied: 0 };
-      const manifest=await require('./manifestStore').read(accountLogin);
-      if(!manifest)throw Error('city_collector_owner_missing');
-      if(!require('./accountCookieOwnership').assertJar(accountLogin,manifest,sessionCookies))return {applied:0};
-      const safeCookies = sessionCookies
-        .filter((ck) => ck && typeof ck === "object")
-        .map((ck) => ({
-          name: String(ck.name || "").trim(),
-          value: String(ck.value || ""),
-          domain: String(ck.domain || "").trim() || ".facebook.com",
-          path: String(ck.path || "/"),
-          expires: Number(ck.expires || 0) || undefined,
-          httpOnly: !!ck.httpOnly,
-          secure: ck.secure !== false,
-          sameSite: (String(ck.sameSite || "").trim() || undefined),
-        }))
-        .filter((ck) => !!ck.name);
-      if (!safeCookies.length) return { applied: 0 };
-      await p.setCookie(...safeCookies);
-      return { applied: safeCookies.length };
-    } catch (error) {
-      if(/cookie_profile_owner_mismatch|cadastro_account_identity_mismatch|city_collector_owner_missing/.test(String(error.message||error)))throw error;
-      return { applied: 0 };
-    }
+    // Keep legacy callers compatible, but no supplied jar may enter this browser.
+    return {applied:0,reason:'collector_cookie_injection_disabled'};
   }
 
   async function pruneCollectorTabs() {

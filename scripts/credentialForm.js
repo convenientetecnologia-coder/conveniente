@@ -88,13 +88,15 @@ async function submit(page, { login, password, openFresh, onProgress = async () 
     const fill = async (type, value) => {
       guard(); const handle = await pick(type); handles.push(handle); const el = handle.asElement();
       if (!el || !(await readiness.waitElement(page, el, { timeoutMs: 30000 })).ok) throw Error('login_input_not_ready');
-      guard(); await el.click({ clickCount: 3 }); guard(); await page.keyboard.press('Backspace');
+      guard(); await el.click({ clickCount: 3 }); guard();
+      if(!await page.evaluate(input=>input.isConnected&&document.activeElement===input,el))throw Error('login_input_fill_unconfirmed');
+      await page.keyboard.press('Backspace');
       for(const char of String(value)){guard();if(!await page.evaluate(input=>input.isConnected&&document.activeElement===input,el))throw Error('login_input_fill_unconfirmed');await el.type(char,{delay:20});}
       guard();
       if (!await page.evaluate((input, expected) => input.isConnected && input.value === expected, el, String(value))) throw Error('login_input_fill_unconfirmed');
       return el;
     };
-    if (state.kind === 'credentials') await fill('email', login);
+    const email=state.kind === 'credentials' ? await fill('email', login) : null;
     const pass = await fill('password', password);
     const buttonHandle = await page.evaluateHandle(input => {
       const root = input.closest('form') || document;
@@ -106,6 +108,10 @@ async function submit(page, { login, password, openFresh, onProgress = async () 
     }, pass);
     handles.push(buttonHandle); const button = buttonHandle.asElement();
     if (!button || !(await readiness.waitElement(page, button, { timeoutMs: 30000 })).ok) return { ok: false, error: 'login_submit_not_ready', entry };
+    for(const [input,expected]of [[email,login],[pass,password]]){
+      if(!input)continue;guard();
+      if(!await page.evaluate((node,value)=>node.isConnected&&node.value===String(value),input,expected))return {ok:false,error:'login_input_fill_unconfirmed',entry};
+    }
     guard();
     await button.click();
     const deadline = Date.now() + require('./interactionBudget').timeout(page, settleMs);

@@ -417,22 +417,11 @@ async function pageHasSessionChrome(page) {
   }).catch(() => false);
 }
 
-async function placeCookies(page, cookies) {
-  const list = utils.normalizeCookies(cookies).filter((c) => c && c.name && c.value && c.domain);
-  if (!list.length) return 0;
-  await page.setCookie(...list);
-  return list.length;
-}
-
 async function tryExistingPcSession(page, nome, opts) {
-  if (!require('./loginPolicy').cookieLoginEnabled()) return { ok: false, in: false, loggedOut: true, reason: 'cookie_login_disabled' };
-  const man = await manifestStore.read(String(nome || '')).catch(() => null);
-  const cookies = man && Array.isArray(man.cookies) ? man.cookies : [];
   const startUrl = (opts && opts.url) ? String(opts.url) : HOME_URL;
   return require('./pcSessionRestore').run({
-    canRestore: cookiesHaveSession(cookies) && man?.sessionRejected !== true,
+    canRestore: false,
     persist: () => persistFreshSessionCookies(page, nome),
-    inject:()=>{ require('./accountCookieOwnership').assertJar(nome,man,cookies); return placeCookies(page,cookies); },
     navigate:async()=>{const response=await page.goto(startUrl,{waitUntil:'domcontentloaded',timeout:180000}).catch(error=>{throw Error('pc_login_navigation_failed:'+String(error.message||error))});if(!response||response.status()<200||response.status()>=400)throw Error('cookie_session_unconfirmed')},
     assertHealthy:()=>require('./interactionLease').assert(page),
     onProgress:async event=>{
@@ -498,11 +487,12 @@ async function persistFreshSessionCookies(page, nome) {
     const observed = String(fresh.cookies.find(c => c.name === 'c_user')?.value || '');
     if (expected && observed !== expected) throw Error('cadastro_account_identity_mismatch');
     const jar = new Map();
-    for (const cookie of (Array.isArray(m.cookies) ? m.cookies : [])) {
+    for (const cookie of (Array.isArray(m.pcNativeSession?.identityCookies) ? m.pcNativeSession.identityCookies : [])) {
       if (cookie && ['datr','sb','fr'].includes(cookie.name)) jar.set(`${cookie.name}|${cookie.domain || ''}|${cookie.path || '/'}`, cookie);
     }
     for (const cookie of fresh.cookies) jar.set(`${cookie.name}|${cookie.domain || ''}|${cookie.path || '/'}`, cookie);
     m.cookies = Array.from(jar.values());
+    m.pcNativeSession={version:1,confirmedAt:savedAt,source:'local_chrome',identityCookies:m.cookies.filter(cookie=>['datr','sb','fr'].includes(cookie.name))};
     m.sessionRejected = false;
     m.cookiesUpdatedAt = savedAt;
     m.loginFlow = require('./loginFlowState').evolve(m.loginFlow,{cookiesRefreshed:true});
@@ -1186,6 +1176,9 @@ async function attemptCredentialRelogin(page, nome, { login, password, onProgres
   if (gate?.loginRequired && require('./authenticatorLoginState').isReason(gate.reason)) {
     return finishCredentialLogin(page, nome, { onProgress, welcomeProgress, submitted: false, entry: 'two_factor' });
   }
+  // A password renewal replaces only the local session. Device cookies stay.
+  // A pending 2FA continuation above must retain its partial authentication.
+  await prepareFreshLogin(page,nome);
   const form=await require('./credentialForm').submit(page,{login:user,password:pass,openFresh:()=>openFreshLoginPage(page,nome),onProgress});
   if(!form.ok)return form;
   await sleep(800);

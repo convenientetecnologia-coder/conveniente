@@ -667,6 +667,8 @@ function installAccountFingerprintHooks(cfg) {
 
   const canvasNoise = Number(cfg.canvasNoise || 1) || 1;
   const audioNoise = Number(cfg.audioNoise || 0.00001) || 0.00001;
+  let audioSeed=2166136261;
+  for(const char of String(cfg.seed ?? 0))audioSeed=Math.imul(audioSeed^char.charCodeAt(0),16777619)>>>0;
 
   const applyCanvasNoise = (data) => {
     try {
@@ -687,12 +689,16 @@ function installAccountFingerprintHooks(cfg) {
     } catch {}
   };
 
-  const applyAudioNoise = (data) => {
+  const applyAudioNoise = (data, channel) => {
     try {
       if (!data || data.length < 8) return;
       const lim = Math.min(data.length, 32);
       for (let i = 0; i < lim; i++) {
-        data[i] = data[i] + (audioNoise * ((i % 5) + 1));
+        let value=(audioSeed^Math.imul(channel+1,0x9e3779b1)^Math.imul(i+1,0x85ebca6b))>>>0;
+        value=Math.imul(value^(value>>>16),0x7feb352d)>>>0;
+        value=Math.imul(value^(value>>>15),0x846ca68b)>>>0;
+        value=(value^(value>>>16))>>>0;
+        data[i] += audioNoise*((value/4294967296)*2-1);
       }
     } catch {}
   };
@@ -915,19 +921,28 @@ function installAccountFingerprintHooks(cfg) {
 
   if (window.AudioBuffer && window.AudioBuffer.prototype && window.AudioBuffer.prototype.getChannelData) {
     const originalGetChannelData = window.AudioBuffer.prototype.getChannelData;
+    const processedChannels=new WeakMap();
+    const processChannelOnce=(buffer,channel,data)=>{
+      const index=Number(channel)>>>0;
+      let channels=processedChannels.get(buffer);
+      if(channels?.has(index))return;
+      applyAudioNoise(data,index);
+      if(!channels){channels=new Set();processedChannels.set(buffer,channels)}
+      channels.add(index);
+    };
     window.AudioBuffer.prototype.getChannelData = function () {
       const data = originalGetChannelData.apply(this, arguments);
-      applyAudioNoise(data);
+      processChannelOnce(this,arguments[0],data);
       return data;
     };
-  }
-  if (window.AudioBuffer && window.AudioBuffer.prototype && window.AudioBuffer.prototype.copyFromChannel) {
-    const originalCopyFromChannel = window.AudioBuffer.prototype.copyFromChannel;
-    window.AudioBuffer.prototype.copyFromChannel = function (destination) {
-      const out = originalCopyFromChannel.apply(this, arguments);
-      applyAudioNoise(destination);
-      return out;
-    };
+    if(window.AudioBuffer.prototype.copyFromChannel){
+      const originalCopyFromChannel=window.AudioBuffer.prototype.copyFromChannel;
+      window.AudioBuffer.prototype.copyFromChannel=function(){
+        const channel=arguments[1];
+        processChannelOnce(this,channel,originalGetChannelData.call(this,channel));
+        return originalCopyFromChannel.apply(this,arguments);
+      };
+    }
   }
 
   try {
@@ -1068,6 +1083,7 @@ async function patchPage(nome, page, coords) {
   await page.emulateTimezone(patchTz);
 
   const fingerprintCfg = {
+    seed: antiState.seed,
     navigatorLanguage: voice.navigatorLanguage,
     navigatorLanguages: voice.navigatorLanguages.slice(),
     timezone: patchTz,
@@ -2002,7 +2018,7 @@ function chromeUserDataRoot() {
 function robeProfileDir(nome) {
   const who = String(nome || '').trim();
   if (!who || !/^[a-z0-9_-]+$/i.test(who)) throw new Error('robe_profile_nome_invalido');
-  return path.join(chromeUserDataRoot(), 'ConvenienteRobe', who);
+  return require('./accountBrowserHost').profileDir(who);
 }
 
 function ensureRobeProfile(nome) {
@@ -2479,7 +2495,6 @@ function buildAccountChromeLaunchArgs(proxyServer, { directNetwork = false } = {
   const proxy = String(proxyServer || '').trim();
   if (proxy) {
     launchArgs.push(`--proxy-server=${proxy}`);
-    launchArgs.push('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
   }
   const extraArgsEnv = (process.env.CHROME_EXTRA_ARGS || '').trim();
   if (extraArgsEnv) {
@@ -2499,8 +2514,16 @@ function buildAccountChromeLaunchArgs(proxyServer, { directNetwork = false } = {
   }
   if (proxy) {
     const routed = launchArgs.filter(arg => !/^--(?:proxy-|no-proxy-server|host-resolver-rules)/i.test(arg));
-    routed.push(`--proxy-server=${proxy}`);
-    return routed;
+    const guarded=[];
+    for(let i=0;i<routed.length;i++){
+      if(/^--force-webrtc-ip-handling-policy(?:=|$)/i.test(routed[i])){
+        if(!routed[i].includes('=')&&routed[i+1]&&!routed[i+1].startsWith('--'))i++;
+        continue;
+      }
+      guarded.push(routed[i]);
+    }
+    guarded.push(`--proxy-server=${proxy}`,'--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
+    return guarded;
   }
   return launchArgs;
 }
@@ -2550,6 +2573,7 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
   let directSwitch = null;
   let virtusProxySession = null;
   let cadastroProxySession = null;
+  let profileOwnership = null;
   try {
     const genLaunch = null;
     const gatewayResolved = { enabled: false };
@@ -2558,6 +2582,11 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
     // GUARDA: RAM, userDataDir correto
     ensureUserDataDirUnderChrome(manifest);
     const userDataDir = manifest.userDataDir;
+    if(normalizePathForCompare(userDataDir)!==normalizePathForCompare(require('./accountBrowserHost').profileDir(manifest.nome)))throw Error('account_profile_path_mismatch');
+    profileOwnership=await require('./accountBrowserHost').lock(userDataDir,{recoverOrphan:async()=>{
+      killChromeProfileProcesses(userDataDir,openingMap);
+      await new Promise(resolve=>setTimeout(resolve,800));
+    }});
     const accountNome = String((manifest && manifest.nome) || nome || '').trim();
     try { ensureRobeProfile(accountNome); } catch {}
     const launchFallbackLocale = resolveServerCountryLocale();
@@ -2691,6 +2720,8 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
       throw new Error('Browser não iniciou após 3 tentativas. Veja logs acima e o arquivo chrome_launch.log do perfil.');
     }
     browser = browserTry;
+    profileOwnership.attach(browser);
+    require('./accountBrowserHost').register(accountNome,browser);
     browser.__ctNetworkPurpose=networkMode.cadastro?'cadastro':'virtus';
     browser.__ctCadastroNetworkMode=networkMode.cadastro?(networkMode.proxy?'proxy':'direct'):null;
     if(cadastroProxySession)cadastroProxySession.attach(browser);
@@ -2789,6 +2820,7 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
     try { await require('./phoneProxyMode').releaseSession(nome); } catch {}
     try {if(virtusProxySession)await virtusProxySession.close()}catch{}
     try {if(cadastroProxySession)await cadastroProxySession.close()}catch{}
+    try {profileOwnership?.release()}catch{}
     logger.error('[BROWSER][ERRO FATAL ao abrir Puppeteer/browser]', {}, err);
     throw err;
   }
@@ -5405,19 +5437,13 @@ async function configureProfile(browser, nome, cookiesOverride = null) {
     throw e;
   }
   const pcLogin = require('./pcSessionLogin.js');
-  if (!require('./loginPolicy').cookieLoginEnabled()) {
-    await pcLogin.openFreshLoginPage(p0, nome);
-    await require('./accountSecurityGate').assertAllowed(p0, nome);
-    return;
-  }
   const loginNow = manifest && (manifest.login || manifest.email || manifest.user || manifest.username);
   const passNow = manifest && (manifest.password || manifest.pass);
-  // Cookie já autenticado (com 2FA) entra primeiro, em mbasic.
-  // Senha e 2FA só se esse cookie não deixar a conta logada.
+  // Preserve a sessão nativa da pasta. Sem sessão, o worker segue por senha e 2FA.
   const restored = await pcLogin.tryExistingPcSession(p0, nome, { url: 'https://mbasic.facebook.com/login/' });
   await require('./accountSecurityGate').assertAllowed(p0,nome);
   const sessionIn = !!(restored && restored.in === true);
-  const via = sessionIn ? 'cookie' : '';
+  const via = sessionIn ? 'native_profile' : '';
   const credentialResult = null;
   const credentialStartedAt = 0;
   const credentialDurationMs = 0;

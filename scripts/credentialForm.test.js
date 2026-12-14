@@ -1,4 +1,16 @@
 'use strict';const test=require('node:test'),assert=require('node:assert/strict'),{submit}=require('./credentialForm');
+test('changed login or stolen focus never submits unintended credentials',{timeout:30000},async()=>{
+ const browser=await require('puppeteer').launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',args:['--no-sandbox']});
+ try{
+  const page=await browser.newPage();
+  for(const mode of ['changed-login','stolen-focus']){
+   await page.setContent('<form onsubmit="event.preventDefault();window.sent++"><input name=email><input name=pass type=password><button type=submit>Entrar</button></form>');
+   await page.evaluate(mode=>{window.sent=0;document.querySelector('[name=pass]').onfocus=()=>{if(mode==='changed-login')document.querySelector('[name=email]').value='unexpected';else document.querySelector('[name=email]').focus()}},mode);
+   const result=await submit(page,{login:'fixture@example.test',password:'fixture',timeoutMs:3000,settleMs:500});
+   assert.equal(result.ok,false);assert.equal(result.error,'login_input_fill_unconfirmed');assert.equal(await page.evaluate(()=>window.sent),0);
+  }
+ }finally{await browser.close()}
+});
 test('a fresh login page gets its own mounting budget after the previous surface expires',{timeout:20000},async()=>{
  const browser=await require('puppeteer').launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',args:['--no-sandbox']});
  try{

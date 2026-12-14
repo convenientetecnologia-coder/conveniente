@@ -40,7 +40,7 @@ for (const proxyRequired of [true, false]) {
           assert.equal(opts.proxyRequired, proxyRequired);
           assert.equal(opts.liveBrowser, sourceBrowser);
           calls.push('open');
-          return { browser: { pages: async () => [isolatedPage] }, destroy: async () => calls.push('close') };
+          return { browser: { pages: async () => [{},isolatedPage] }, workPage:isolatedPage, destroy: async () => calls.push('close') };
         } }
       });
       const operation = api.run({ page: { browser: () => sourceBrowser }, nome: 'synthetic', kind: 'id' }, async page => {

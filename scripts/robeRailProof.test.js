@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),net=require('node:net'),https=require('node:https');
 const {once}=require('node:events');
 const source=fs.readFileSync(require('node:path').join(__dirname,'robeRail.js'),'utf8');
-const start=source.indexOf('function proveThroughRail('),end=source.indexOf('function isAccountCookieDomain(',start);
+const start=source.indexOf('function proveThroughRail('),end=source.indexOf('async function soleCreatePage(',start);
 const prove=vm.runInNewContext(source.slice(start,end)+'\nproveThroughRail',{
  net,https,Buffer,setTimeout,clearTimeout,
  // O servidor de teste fala HTTP dentro do túnel, sem exigir certificado TLS.

@@ -3101,7 +3101,7 @@ function maybeAutoRotateCriticalJsonl() {
   }
 }
 /**
- * Fallback cookies-only: coleta cidade a partir do item_link Marketplace.
+ * Fallback independente: coleta cidade sem aplicar cookies importados.
  * Preferir o caminho vivo (IPC delta-force-city-collect-task) no command-bus:
  * esse abre o thread, recupera link se faltar e roda o match-duplo.
  */
@@ -3127,17 +3127,6 @@ async function execDeltaForceCityCollect(cmd) {
     return { ok: false, error: 'invalid_marketplace_item_link', ticket_id: ticketId || null };
   }
 
-  let sessionCookies = [];
-  if (accountLogin) {
-    try {
-      const manifestStore = require('./manifestStore');
-      const man = await manifestStore.read(accountLogin);
-      if (man && Array.isArray(man.cookies) && man.cookies.length) {
-        sessionCookies = man.cookies.filter(Boolean);
-      }
-    } catch (_) {}
-  }
-
   try {
     const { getDeltaCityCollector } = require('./deltaCityCollector');
     const collector = await getDeltaCityCollector();
@@ -3150,7 +3139,7 @@ async function execDeltaForceCityCollect(cmd) {
       account_login: accountLogin || null,
       timeoutMs: Math.max(12_000, Number(payload.timeoutMs || 20_000) || 20_000),
       attempts: Math.max(1, Math.min(5, Number(payload.attempts || 3) || 3)),
-      session_cookies: sessionCookies,
+      session_cookies: [],
     });
     const cidade = String((out && out.ok && out.cidade) || '').trim() || null;
     if (!cidade) {

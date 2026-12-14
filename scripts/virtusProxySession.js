@@ -48,6 +48,23 @@ async function create({nome,onState=()=>{},dependencies={}}){
    return null;
   };
  const api={turn,proxyServer:'127.0.0.1:'+port,boot,
+   async openAccountWork(acquire){
+    turn.cancelWaitingObservation();
+    return require('./accountWorkScope').open(action=>api.run('human',action,{readOnly:true,acquire:async options=>{
+      const lease=await acquire(options);return Object.assign(Object.create(lease),{close:async()=>{}});
+    }}));
+   },
+   async visitWithinAccountWork(){
+    if(!activeLease||activeLease.snapshot().healthy!==true)throw Error('account_work_visit_without_turn');
+    const previous=activeLease,previousIntent=visitIntent;
+    activeLease=Object.assign(Object.create(previous),{possibleSideEffect:()=>previous.possibleSideEffect('virtus'),confirm:()=>previous.confirm('virtus')});
+    visitIntent='warm';
+    try{
+      if(observerOptions)return await api.performVisit(observerOptions);
+      if(postPublishResume){const resume=postPublishResume;postPublishResume=null;lastInbox=null;borrowedStartup=true;acceptsBurst=true;try{await resume();if(lastInbox?.ok===true)await api.waitForReplies();return lastInbox||{ok:false,reason:'shared_inbox_unconfirmed'}}finally{borrowedStartup=false;acceptsBurst=false}}
+      return {ok:true,skipped:true,reason:'virtus_not_available'};
+    }finally{activeLease=previous;visitIntent=previousIntent;}
+   },
    attach(value){
     browser=value;browser.__ctVirtusProxy=api;
     closedBrowserTimer=(dependencies.setClosedBrowserInterval||setInterval)(async()=>{

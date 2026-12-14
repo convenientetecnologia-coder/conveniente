@@ -29,9 +29,13 @@ test('real Chrome exposes the imported PC identity after initial navigation and 
   for(let pass=0;pass<2;pass++){
    const observed=await page.evaluate(()=>{
     const gl=document.createElement('canvas').getContext('webgl');
-    return {ua:navigator.userAgent,hw:navigator.hardwareConcurrency,memory:navigator.deviceMemory,touch:navigator.maxTouchPoints,platform:navigator.platform,lang:navigator.language,tz:Intl.DateTimeFormat().resolvedOptions().timeZone,width:innerWidth,height:innerHeight,dpr:devicePixelRatio,screenWidth:screen.width,screenHeight:screen.height,vendor:gl?.getParameter(37445),renderer:gl?.getParameter(37446),major:navigator.userAgentData?.brands.find(x=>x.brand==='Google Chrome')?.version};
+    const audio=new AudioBuffer({length:128,sampleRate:48000,numberOfChannels:2});
+    const first=Array.from(audio.getChannelData(0)),again=Array.from(audio.getChannelData(0)),destination=new Float32Array(12);
+    audio.copyFromChannel(destination,0,4);
+    const copyFirstBuffer=new AudioBuffer({length:128,sampleRate:48000,numberOfChannels:2}),copyFirst=new Float32Array(12);copyFirstBuffer.copyFromChannel(copyFirst,0,4);
+    return {audioStable:first.every((v,i)=>v===again[i]),audioCopyStable:Array.from(destination).every((v,i)=>v===first[i+4])&&Array.from(copyFirst).every((v,i)=>v===copyFirstBuffer.getChannelData(0)[i+4]),audioHasNoise:first.some(v=>v!==0),seed:window.__convenienteFpCfg.seed,ua:navigator.userAgent,hw:navigator.hardwareConcurrency,memory:navigator.deviceMemory,touch:navigator.maxTouchPoints,platform:navigator.platform,lang:navigator.language,tz:Intl.DateTimeFormat().resolvedOptions().timeZone,width:innerWidth,height:innerHeight,dpr:devicePixelRatio,screenWidth:screen.width,screenHeight:screen.height,vendor:gl?.getParameter(37445),renderer:gl?.getParameter(37446),major:navigator.userAgentData?.brands.find(x=>x.brand==='Google Chrome')?.version};
    });
-   assert.deepEqual(observed,{ua:fp.uaString,hw:12,memory:16,touch:0,platform:'Win32',lang:'pt-BR',tz:'America/Sao_Paulo',width:1536,height:864,dpr:1.25,screenWidth:1536,screenHeight:864,vendor:anti.webglVendor,renderer:anti.webglRenderer,major:'156'});
+   assert.deepEqual(observed,{audioStable:true,audioCopyStable:true,audioHasNoise:true,seed:anti.seed,ua:fp.uaString,hw:12,memory:16,touch:0,platform:'Win32',lang:'pt-BR',tz:'America/Sao_Paulo',width:1536,height:864,dpr:1.25,screenWidth:1536,screenHeight:864,vendor:anti.webglVendor,renderer:anti.webglRenderer,major:'156'});
    if(pass===0)await page.reload();
   }
   assert.deepEqual(man.fp,fp);assert.deepEqual(man.antiDetect,anti);

@@ -21,6 +21,18 @@ async function operationalFixture(observerDependencies={}){
  const page={url:()=> 'https://www.facebook.com/messages',on:()=>{},setOfflineMode:async offline=>{if(!offline)session.noteNetwork()},waitForFunction:async()=>{}};session.attach({pages:async()=>[page],on:()=>{},once:()=>{},isConnected:()=>true});return {session,calls,page};
 }
 
+test('post-publication inbox visit sends the CT reply on the already held work chair, without another admission',async()=>{
+ let now=Date.now(),session,reply;const start=now,marks=[];
+ const fixture=await operationalFixture({clock:()=>now,visitSleep:async ms=>{now+=ms;if(now-start>=5000&&!reply)reply=session.run('reply',async()=>{await session.beforeSend({threadKey:'client',text:'Answer'});session.recordOutgoing({threadKey:'client',text:'Answer',messageId:'ack',messageAt:Date.now()});await session.confirmSend();return {ok:true}})}});
+ session=fixture.session;let acquired=0,closed=0;
+ const lease={operationId:'work',hop:{port:2},snapshot:()=>({healthy:true}),possibleSideEffect:async stage=>marks.push(stage),confirm:async stage=>marks.push('confirmed:'+stage),close:async()=>closed++};
+ session.setPostPublishResume(async()=>{session.noteIncoming(now,'client');session.noteInbox({ok:true,state:'marketplace_ready'})});
+ const work=await session.openAccountWork(async()=>{acquired++;return lease});
+ const result=await session.visitWithinAccountWork();assert.equal(result.ok,true);assert.ok(reply);await reply;
+ assert.equal(acquired,1);assert.equal(fixture.calls.filter(x=>x==='connect').length,1);assert.equal(fixture.calls.includes('release'),false);assert.equal(closed,0);assert.deepEqual(marks,['virtus','confirmed:virtus']);
+ await work.close();assert.equal(session.snapshot().state,'offline');assert.equal(closed,0);await lease.close();await session.close();
+});
+
 test('a long visit starts its next passive interval after releasing the chair',async()=>{
  let now=Date.now(),tick;const {session,calls}=await operationalFixture({clock:()=>now,random:()=>0,setObserverInterval:fn=>{tick=fn;return {unref(){}}},clearObserverInterval(){}});
  session.noteIncoming(now,'recent');session.noteInbox({ok:true,state:'marketplace_ready'});

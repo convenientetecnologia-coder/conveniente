@@ -46,9 +46,9 @@ test('Virtus ignora flags antigas de proxy, mas o Robe isolado mantém seu túne
 });
 
 for (const enabled of [false, true]) {
-  test(`remediation respects the single saved-cookie switch: ${enabled}`, async () => {
+  test(`remediation checks native profile even with saved-cookie switch: ${enabled}`, async () => {
     const source = read('worker.js');
-    const start = source.indexOf('      // 4) Saved-cookie restoration');
+    const start = source.indexOf('      // 4) Inspect the native Chrome session');
     const end = source.indexOf('      // 5) validar loginRequired', start);
     assert.ok(start > 0 && end > start);
     const calls = [];
@@ -63,13 +63,13 @@ for (const enabled of [false, true]) {
       ctrl: { trabalhando: false, browser: { pages: async () => [{}] } },
       recordLoginFlow:async()=>{}, nome: 'test', pushStep: () => {}, beginCredentialAttempt: async () => true
     });
-    assert.equal(result, enabled);
-    assert.deepEqual(calls, enabled ? ['cookies'] : []);
+    assert.equal(result, true);
+    assert.deepEqual(calls, ['cookies']);
   });
 }
 
 for (const enabled of [true, false]) {
-  test(`cadastro opens credential login while saved cookies are disabled: ${!enabled}`, async () => {
+  test(`cadastro preserves an already authenticated local session: switch=${enabled}`, async () => {
     const source = read('browser.js');
     const start = source.indexOf("  const pcLogin = require('./pcSessionLogin.js');", source.indexOf('async function configureProfile('));
     const end = source.indexOf('  try {\n    provisionAudit.append', start);
@@ -84,14 +84,14 @@ for (const enabled of [true, false]) {
       }),
       manifest: { login: 'synthetic-user', password: 'synthetic-pass' }, p0: {}, nome: 'test', dbg: false
     });
-    assert.equal(result, enabled ? true : undefined);
-    assert.deepEqual(calls, enabled ? ['cookies'] : ['fresh-login']);
+    assert.equal(result, true);
+    assert.deepEqual(calls, ['cookies']);
   });
 }
 
-test('disabled cookie entry does not read, inject or navigate even for legacy callers',async()=>{
+test('native session inspection has no imported-jar reader or injection callback',async()=>{
  const source=read('pcSessionLogin.js'),start=source.indexOf('async function tryExistingPcSession('),end=source.indexOf('\nasync function collectFreshCookies',start);
- const restored=vm.runInNewContext('('+source.slice(start,end)+')',{require:name=>name==='./loginPolicy'?{cookieLoginEnabled:()=>false}:require(name),manifestStore:{read:async()=>{throw Error('must not read saved cookies')}},Error});
+ let options;const restored=vm.runInNewContext('('+source.slice(start,end)+')',{require:name=>name==='./pcSessionRestore'?{run:async o=>{options=o;return {in:false,reason:'native_credentials_required'}}}:require(name),manifestStore:{read:async()=>{throw Error('must not read saved cookies')}},HOME_URL:'https://fixture.test',Error});
  const result=await restored({setCookie(){throw Error('must not inject')},goto(){throw Error('must not navigate')}},'fixture');
- assert.equal(require('./loginPolicy').authMode(),'cookies_first');assert.equal(result.in,false);assert.equal(result.reason,'cookie_login_disabled');
+ assert.equal(require('./loginPolicy').authMode(),'password_first');assert.equal(result.in,false);assert.equal(result.reason,'native_credentials_required');assert.equal(options.canRestore,false);assert.equal(options.inject,undefined);
 });

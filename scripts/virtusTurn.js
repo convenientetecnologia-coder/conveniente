@@ -15,7 +15,7 @@ class VirtusTurn {
   try{await this.onTrace({...this.lastTurn,outcome:'transport_reconciled',checkConfirmed:false,endedAt:this.clock()})}catch{}
   return true;
  }
- run(intent,action,{signal,lease:borrowedLease,readOnly=false,beforeAcquire}={}){
+ run(intent,action,{signal,lease:borrowedLease,readOnly=false,beforeAcquire,acquire}={}){
   if(this.closed)return Promise.reject(Error('virtus_turn_closed'));
   // Register before the promise callback starts. A ready reply can arrive in
   // that same event-loop turn, before state becomes "waiting".
@@ -30,7 +30,7 @@ class VirtusTurn {
    const localAbort=admission.abort;this.currentAbort=localAbort;this.currentIntent=intent;
    const combined=AbortSignal.any([this.abort.signal,localAbort.signal,...(signal?[signal]:[])]);
    try{
-    combined.throwIfAborted();this.lease=borrowedLease||await this.acquire({intent,signal:combined,readOnly});admission.granted=true;
+    combined.throwIfAborted();this.lease=borrowedLease||await (acquire||this.acquire)({intent,signal:combined,readOnly});admission.granted=true;
     this.lastTurn.acquiredAt=this.clock();this.lastTurn.operationId=this.lease.operationId||null;this.lastTurn.outcome='acquired';
     if(this.closed)throw Error('virtus_turn_closed');combined.throwIfAborted();
     // A persistent Chrome can retry sockets independently of page offline mode.

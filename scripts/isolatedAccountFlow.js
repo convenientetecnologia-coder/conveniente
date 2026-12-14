@@ -1,6 +1,6 @@
 'use strict';
 
-// A página recebida serve somente como fonte da sessão. Nunca navega o Virtus.
+// A página recebida identifica a conta. O trabalho usa a Aba 1 do mesmo Chrome.
 async function run({ page, nome, kind, deadlineAt = 0 }, action) {
   if (!page || typeof page.browser !== 'function') throw new Error('isolated_source_page_missing');
   const parent=page.browser().__ctIsolatedFlow;
@@ -19,10 +19,10 @@ async function run({ page, nome, kind, deadlineAt = 0 }, action) {
       nome, purpose: kind, cookies: manifest.cookies || [], liveBrowser: page.browser(),
       proxyRequired, deadlineAt
     });
-    const pages = await rail.browser.pages();
-    if (!pages[0]) throw new Error('isolated_flow_no_page');
+    const workPage=rail.workPage;
+    if (!workPage) throw new Error('isolated_flow_no_page');
     return await require('./carrierV2/clock').run(async()=>{
-      const result=await action(pages[0], rail);
+      const result=await action(workPage, rail);
       if(kind==='id'&&result?.ok&&(result.marked||result.alreadySubmitted||result.marketplacePhoneVerified||result.identityFlowConfirmed))await rail.confirmIdentity?.();
       return result;
     });

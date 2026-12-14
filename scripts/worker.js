@@ -14834,7 +14834,7 @@ const handlers = {
         pushStep({ step: 'headroom_recover_failed' });
       }
 
-      // 4) Saved-cookie restoration is controlled by loginPolicy.
+      // 4) Inspect the native Chrome session; never inject a saved TXT jar.
       let sessionRestored = false;
       let credentialAttempted = false;
       const pcGate = require('./pcSessionLogin.js');
@@ -14847,9 +14847,9 @@ const handlers = {
       // Senha primeiro não pode pular a digitação só porque o arranque já marcou trabalhando.
       if (ctrl.trabalhando) {
         pushStep({ step: 'attempt1_inject_cookies_skipped', reason: 'already_posting' });
-      } else if (pSession && require('./loginPolicy').cookieLoginEnabled()) {
+      } else if (pSession) {
         try {
-          await recordLoginFlow(nome,{stage:'cookies',cookiesAttempted:true});pushStep({ step: 'attempt1_restore_cookies' });
+          await recordLoginFlow(nome,{stage:'verifying'});pushStep({ step: 'native_profile_session_check' });
           const restored = await pcGate.tryExistingPcSession(pSession, nome);
           sessionRestored = !!(restored && restored.in === true);
           await recordLoginFlow(nome,{cookiesRestored:sessionRestored});pushStep({ step: 'attempt1_restore_cookies_done', in: sessionRestored, reason: restored && restored.reason ? String(restored.reason) : null });

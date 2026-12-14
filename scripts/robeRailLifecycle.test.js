@@ -4,47 +4,18 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, 'robeRail.js'), 'utf8');
-function lifecycle(mocks) {
-  const start = source.indexOf('async function closeIsolatedBrowser(');
-  const end = source.indexOf('async function openRobeRail(', start);
-  return vm.runInNewContext(source.slice(start, end) + '\n({closeIsolatedBrowser,launchIsolatedBrowser})', {
-    setTimeout, clearTimeout, ...mocks
-  });
-}
-test('fecha Puppeteer antes de permitir reutilização do perfil e dispensa kill de PID encerrado', async () => {
-  const calls = [], proc = { pid: 42, exitCode: null, signalCode: null };
-  const api = lifecycle({ killTree: async () => calls.push('kill') });
-  await api.closeIsolatedBrowser({ process: () => proc, close: async () => { calls.push('close'); proc.exitCode = 0; } });
-  assert.deepEqual(calls, ['close']);
+test('shared work-page helper reuses Aba 1, never navigates or closes Aba 0',async()=>{
+ const fragment=source.slice(source.indexOf('async function soleCreatePage('),source.indexOf('const isolatedProfiles'));
+ let created=0;const main={url:()=> 'https://www.facebook.com/messages',close:()=>assert.fail('Aba 0'),goto:()=>assert.fail('Aba 0')},work={isClosed:()=>false};
+ const browser={__ctRobeRail:{},pages:async()=>[main]};
+ const fn=vm.runInNewContext(fragment+'\nsoleCreatePage',{newPageDaConta:async b=>{assert.equal(b,browser);created++;return work}});
+ assert.equal(await fn(browser,'fixture'),work);assert.equal(await fn(browser,'fixture'),work);assert.equal(created,1);
 });
-test('força somente o processo isolado quando o fechamento falha', async () => {
-  const calls = [];
-  const api = lifecycle({ killTree: async pid => calls.push(pid) });
-  await api.closeIsolatedBrowser({ process: () => ({pid: 42}), close: async () => { throw Error('disconnected'); } });
-  assert.deepEqual(calls, [42]);
-});
-test('recupera singleton transitório na abertura, sem repetir ação de conta', async () => {
-  let attempts = 0;
-  const cleaned = [], config = { userDataDir: 'isolated-profile' }, browser = {};
-  const api = lifecycle({
-    accountPuppeteer: { launch: async received => {
-      assert.equal(received, config);
-      if (++attempts === 1) throw Error('The browser is already running for isolated-profile.');
-      return browser;
-    } },
-    releaseProfileLocks: dir => cleaned.push(dir)
-  });
-  assert.equal(await api.launchIsolatedBrowser(config), browser);
-  assert.equal(attempts, 2);
-  assert.deepEqual(cleaned, ['isolated-profile']);
-});
-test('não mascara outros erros de abertura nem repete indefinidamente perfil ocupado', async () => {
-  for (const message of ['bad executable', 'The browser is already running for isolated-profile.']) {
-    let attempts = 0;
-    const api = lifecycle({ accountPuppeteer: {launch: async () => { attempts++; throw Error(message); }}, releaseProfileLocks() {} });
-    await assert.rejects(api.launchIsolatedBrowser({userDataDir:'isolated-profile'}), new RegExp(message.replace(/[.]/g, '\\.')));
-    assert.equal(attempts, message === 'bad executable' ? 1 : 2);
-  }
+
+test('a pre-existing Aba 1 is reused instead of opening Aba 2',async()=>{
+ const fragment=source.slice(source.indexOf('async function soleCreatePage('),source.indexOf('const isolatedProfiles'));
+ const main={url:()=> 'https://www.facebook.com/messages'},work={url:()=> 'about:blank',isClosed:()=>false},browser={__ctRobeRail:{},pages:async()=>[main,work]};
+ const fn=vm.runInNewContext(fragment+'\nsoleCreatePage',{newPageDaConta:()=>assert.fail('third tab')});assert.equal(await fn(browser,'fixture'),work);assert.equal(browser.__ctRobeRail.workPage,work);
 });
 
 test('pedido antecipado de liberação mantém a cadeira enquanto o navegador móvel está aberto',async()=>{
