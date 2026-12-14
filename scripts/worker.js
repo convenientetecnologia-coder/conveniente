@@ -1931,6 +1931,7 @@ async function readAccountFlags(nome) {
     }
     const m = await manifestStore.read(n).catch(() => null);
     let flags = (m && m.accountFlags) ? m.accountFlags : {};
+    if(flags.twoFactor===true){const fixed=await manifestStore.update(n,current=>current?.accountFlags?.twoFactor===true?require('./authenticatorLoginState').requireLogin(current):current);const fresh=fixed&&fixed.accountFlags?fixed:await manifestStore.read(n);flags=fresh?.accountFlags||flags;}
     if(require('./loginTechnicalRecovery').eligible(flags)){const fixed=await manifestStore.update(n,current=>require('./loginTechnicalRecovery').repair(current));const fresh=fixed&&fixed.accountFlags?fixed:await manifestStore.read(n);flags=fresh?.accountFlags||flags;}
     __accountFlagsCache.set(n, { at: now, flags });
     // Bound simples: evita crescimento infinito em hosts com muitos perfis históricos.
@@ -2393,7 +2394,6 @@ function _terminalFlagFromFlags(flags) {
     if (flags.banned === true) return 'banned';
     if (flags.accountCodeEmail === true || flags.accountCodePhone === true || flags.accountCodeWhatsapp === true) return 'account_code';
     if (flags.marketplacePhoneConfirm === true) return 'marketplace_phone_confirm';
-    if (flags.twoFactor === true) return 'two_factor';
     if (flags.marketplaceDisabled === true) return 'marketplace_disabled';
     if (flags.captchaCheckpoint === true) return 'captcha_checkpoint';
     if (flags.idVirtus === true) return 'id_virtus';
@@ -2466,6 +2466,7 @@ function shouldSkipHumanInvokeNavigation(reason) {
 function isAutoLoginScreenReason(reason) {
   const r = String(reason || '').toLowerCase();
   return (
+    require('./configureLoginFallback').canRemediate(r) ||
     r === 'login_form' ||
     (r.includes('login_form') && !r.includes('aymh')) ||
     r.includes('hacked_review') ||
@@ -5367,7 +5368,7 @@ async function probeHumanStateOnOpen(nome, ctrl, { source = 'open_human' } = {})
         try { await pc.passAuthenticatorCode(pg, nome); } catch {}
         return { ok: true, state: 'auth_app', reason: rr };
       }
-      try { await setTwoFactorFlag(nome, { reason: rr || 'two_factor', snippet: String(lr && lr.title || '') }); } catch {}
+      try { await routeAuthenticatorLogin(nome, { reason: rr || 'two_factor', snippet: String(lr && lr.title || '') }); } catch {}
       return { ok: true, state: 'two_factor', reason: rr };
     }
 
@@ -5666,10 +5667,10 @@ async function appealMonitorCheckNow(nome, ctrl) {
       });
     } catch {}
 
-    // 2FA: manter em modo humano (sem exclusão automática)
+    // Continue authenticator login through the shared recovery queue.
     if (rr.includes('two_factor') || rr.includes('2fa') || rr.includes('two factor')) {
-      try { await setTwoFactorFlag(nome, { reason: rr || 'two_factor', snippet: String(lr.title || '') }); } catch {}
-      return { ok: false, transitioned: true, reason: 'two_factor', action: 'human_hold_two_factor' };
+      try { await routeAuthenticatorLogin(nome, { reason: rr || 'two_factor', snippet: String(lr.title || '') }); } catch {}
+      return { ok: false, transitioned: true, reason: 'two_factor', action: 'login_queued' };
     }
 
     // Identidade: flags próprias (não virar loginRequired genérico).
@@ -6406,10 +6407,10 @@ async function identityMonitorCheckNow(nome, ctrl) {
       });
     } catch {}
 
-    // 2FA: manter em modo humano (sem exclusão automática)
+    // Continue authenticator login through the shared recovery queue.
     if (rr.includes('two_factor') || rr.includes('2fa') || rr.includes('two factor')) {
-      try { await setTwoFactorFlag(nome, { reason: rr || 'two_factor', snippet: String(lr.title || '') }); } catch {}
-      return { ok: false, transitioned: true, reason: 'two_factor', action: 'human_hold_two_factor' };
+      try { await routeAuthenticatorLogin(nome, { reason: rr || 'two_factor', snippet: String(lr.title || '') }); } catch {}
+      return { ok: false, transitioned: true, reason: 'two_factor', action: 'login_queued' };
     }
 
     // Se virar appeal_submitted, entra no monitor 1h de recurso
@@ -6704,93 +6705,17 @@ async function setMarketplaceDisabledFlag(nome, { reason = 'cannot_buy_or_sell',
 
 // 2FA (two-factor) => manter conta no host (sem exclusão automática).
 // Regra atual: bloquear automação, entrar em modo humano e marcar flag persistente.
-async function setTwoFactorFlag(nome, { reason = 'two_factor', snippet = '' } = {}) {
+async function routeAuthenticatorLogin(nome, { reason = 'two_factor', snippet = '' } = {}) {
   if (refuseOutsideCadastroMark(nome)) return;
-  try { invalidateAccountFlagsCache(nome); } catch {}
-  return lockProfileAction(nome, async () => {
-    if (await ownProfileProofIsFresh(nome, controllers.get(nome))) return { ok: true, skipped: 'own_profile' };
-    try {
-      const prev = await readAccountFlags(nome);
-      const already = prev && prev.twoFactor === true;
-      const flowId = newFlowId('two_factor');
-
-      if (already) {
-        try {
-          robeMeta[nome] = robeMeta[nome] || {};
-          robeMeta[nome].twoFactor = true;
-          robeMeta[nome].whyNotOpen = 'two_factor_human_hold';
-        } catch {}
-        try {
-          await ensureTerminalHumanHoldOnce(nome, { reason: `two_factor:${String(reason || '').slice(0, 120)}` });
-        } catch {}
-        return { ok: true, action: 'human_hold_two_factor' };
-      }
-
-      await manifestStore.update(nome, (man) => {
-        man = man || {};
-        man.accountFlags = man.accountFlags || {};
-        man.accountFlags.twoFactor = true;
-        man.accountFlags.twoFactorAt = Date.now();
-        man.accountFlags.twoFactorReason = String(reason || '');
-        man.accountFlags.twoFactorText = String(snippet || '').slice(0, 400);
-        // 2FA não entra em auto-remediação.
-        delete man.accountFlags.loginRemediateFailed;
-        delete man.accountFlags.loginRemediateFailedAt;
-        delete man.accountFlags.loginRemediateFailedReason;
-        delete man.accountFlags.loginRemediateFailedSource;
-        delete man.accountFlags.loginRemediateFailedStage;
-        delete man.accountFlags.loginRemediateFailedCount;
-        // Limpa pendências herdadas do fluxo antigo de fechamento/exclusão.
-        delete man.accountFlags.twoFactorPendingClose;
-        delete man.accountFlags.twoFactorPendingCloseAt;
-        delete man.accountFlags.twoFactorPendingCloseReason;
-        delete man.accountFlags.twoFactorPendingClosePids;
-        return man;
-      });
-      try { invalidateAccountFlagsCache(nome); } catch {}
-
-      try {
-        const ctrl = controllers.get(nome);
-        if (ctrl && isLiveBrowserCtrl(ctrl)) {
-          await ensureTerminalHumanHoldOnce(nome, { reason: `two_factor:${String(reason || '').slice(0, 120)}` });
-        } else if (!already) {
-          await syncClosedTerminalDesiredState(nome);
-        }
-      } catch {}
-
-      try { await snapshotStatusAndWrite(); } catch {}
-      try { await emitUaFpEventToCT(nome, { eventKind: 'two_factor', title: String(snippet || '').slice(0, 180) }); } catch {}
-      try {
-        provisionAudit.append({
-          ts: Date.now(),
-          event: 'twofactorflow_human_hold',
-          flowId,
-          nome: String(nome || ''),
-          reason: String(reason || '').slice(0, 180),
-          already: !!already
-        });
-      } catch {}
-
-      if (!already) {
-        try {
-          await issues.append(
-            nome,
-            'account_two_factor_detected',
-            `reason=${reason||''} snippet="${(snippet||'').slice(0,120)}" at=${new Date().toISOString()}`
-          );
-        } catch {}
-      }
-
-      robeMeta[nome] = robeMeta[nome] || {};
-      robeMeta[nome].twoFactor = true;
-      robeMeta[nome].whyNotOpen = 'two_factor_human_hold';
-      return { ok: true, action: 'human_hold_two_factor' };
-    } catch (e) {
-      const msg = (e && e.message) ? String(e.message) : String(e);
-      try { provisionAudit.append({ ts: Date.now(), event: 'twofactorflow_human_hold_error', nome: String(nome || ''), error: String(msg).slice(0, 220) }); } catch {}
-      return { ok: false, error: msg };
-    }
-  });
+  await manifestStore.update(nome, man => require('./authenticatorLoginState').requireLogin(man));
+  invalidateAccountFlagsCache(nome);
+  robeMeta[nome] = robeMeta[nome] || {};
+  delete robeMeta[nome].twoFactor;
+  if (robeMeta[nome].whyNotOpen === 'two_factor_human_hold') delete robeMeta[nome].whyNotOpen;
+  await setLoginRequiredFlag(nome, { reason: 'two_factor', source: 'authenticator_login' });
+  const queued = queueAutoLoginRemediate(nome, { reason: 'two_factor', source: 'authenticator_login', immediate: true });
+  provisionAudit.append({ ts: Date.now(), event: 'authenticator_login_queued', nome, queued, reason: String(reason).slice(0, 120) });
+  return { ok: false, action: 'login_queued', queued, error: 'authentication_required' };
 }
 
 async function setMessengerPinFlag(nome, { reason = 'messenger_pin_modal', source = 'messenger' } = {}) {
@@ -8013,6 +7938,7 @@ async function killStrayChromes() {
 // Objetivo: provar 110% qual build está rodando no host (RM4), sem depender de git.
 const BUILD_INFO = (() => {
   const startedAt = Date.now();
+  const authenticationPolicy = { mode: require('./loginPolicy').authMode(), savedCookieLogin: require('./loginPolicy').cookieLoginEnabled(), authenticator: 'automatic' };
   try {
     const pkgPath = path.join(__dirname, '..', 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
@@ -8023,6 +7949,7 @@ const BUILD_INFO = (() => {
       buildId: String(process.env.CT_BUILD_ID || `${String(pkg && pkg.version || '0.0.0')}|worker_mtime=${Math.round(stWorker.mtimeMs)}`),
       workerFile: String(__filename),
       workerMtimeMs: Math.round(stWorker.mtimeMs),
+      authenticationPolicy,
       startedAt
     };
   } catch (e) {
@@ -8032,6 +7959,7 @@ const BUILD_INFO = (() => {
       buildId: String(process.env.CT_BUILD_ID || 'unknown'),
       workerFile: String(__filename),
       workerMtimeMs: null,
+      authenticationPolicy,
       startedAt,
       error: (e && e.message) ? String(e.message).slice(0, 180) : 'build_info_failed'
     };
@@ -12677,7 +12605,7 @@ async function start_work({ nome, operator }) {
       }
       if (flags && flags.twoFactor === true) {
         try { provisionAudit.append({ ts: Date.now(), event: 'start_work_blocked_by_flags', nome: String(nome||''), kind: 'two_factor', reason: String(flags.twoFactorReason||flags.reason||'two_factor').slice(0,120) }); } catch {}
-        try { await setTwoFactorFlag(nome, { reason: String(flags.twoFactorReason || 'two_factor'), snippet: String(flags.twoFactorText || '') }); } catch {}
+        try { await routeAuthenticatorLogin(nome, { reason: String(flags.twoFactorReason || 'two_factor'), snippet: String(flags.twoFactorText || '') }); } catch {}
         return { ok: false, error: 'two_factor' };
       }
       if (flags && flags.marketplacePhoneConfirm === true) {
@@ -12833,7 +12761,7 @@ async function start_work({ nome, operator }) {
             return { ok: false, error: 'banned' };
           }
           const lr = await browserHelper.detectLoginRequired(p0).catch(()=>({ loginRequired:false }));
-          // 2FA => exclusão automática (não é humano, não é automação)
+          // Authenticator challenges use the account's configured secret.
           if (lr && lr.loginRequired) {
             const rr = String(lr.reason || '').toLowerCase();
             try {
@@ -12861,7 +12789,7 @@ async function start_work({ nome, operator }) {
                 try { await pc.passAuthenticatorCode(p0, nome); } catch {}
                 return { ok: true, skipped: 'auth_app' };
               }
-              try { await setTwoFactorFlag(nome, { reason: rr || 'two_factor', snippet: String((lr && lr.title) ? lr.title : '') }); } catch {}
+              try { await routeAuthenticatorLogin(nome, { reason: rr || 'two_factor', snippet: String((lr && lr.title) ? lr.title : '') }); } catch {}
               try { await issues.append(nome, 'mil_action', `start_work_preflight_two_factor reason=${rr}`); } catch {}
               return { ok: false, error: 'two_factor' };
             }
@@ -13813,13 +13741,13 @@ const handlers = {
         if (s.includes('login_form')) return 1;
         return 0;
       };
-      // Captcha/checkpoint/2FA/disabled = humano imediato. NÃO gastar 3x login+GPT.
+      // Confirmed restrictions stop; authenticator challenges continue through login.
       const isHumanGateReason = (r) => {
         const s = String(r || '').toLowerCase();
         if (!s) return false;
         if (s.includes('captcha')) return true;
         if (s.includes('checkpoint')) return true;
-        if (s.includes('two_factor') || s.includes('2fa') || s.includes('two_step')) return true;
+        if (require('./authenticatorLoginState').isReason(s)) return false;
         if (s.includes('disabled') || s.includes('suspended')) return true;
         if (s.includes('hacked') || s.includes('password_reset') || s.includes('human_confirm')) return true;
         return false;
@@ -13888,7 +13816,7 @@ const handlers = {
           });
         } catch {}
 
-        try { provisionAudit.append({ ts: Date.now(), event: 'configure_inject_cookies_begin', nome: String(nome||''), operator: op || null }); } catch {}
+        try { provisionAudit.append({ ts: Date.now(), event: 'configure_auth_begin', authMode: require('./loginPolicy').authMode(), nome: String(nome||''), operator: op || null }); } catch {}
         let cadastroPhone = false;
         try {
           const phoneOn = ctrl.browser.__ctNetworkPurpose!=='cadastro'&&require('./phoneProxyMode').isEnabled() && require('./proxyMode').read() === 'phone';
@@ -13905,7 +13833,7 @@ const handlers = {
         ctrl.browser.__ctCadastroProxy?.noteStage('authentication');
       await ctrl.browser.__ctCadastroProxy?.possibleSideEffect();
         await browserHelper.configureProfile(ctrl.browser, nome, manifest.cookies);
-        try { provisionAudit.append({ ts: Date.now(), event: 'configure_inject_cookies_done', nome: String(nome||''), operator: op || null }); } catch {}
+        try { provisionAudit.append({ ts: Date.now(), event: 'configure_auth_surface_ready', authMode: require('./loginPolicy').authMode(), nome: String(nome||''), operator: op || null }); } catch {}
 
         // Pós-injeção: validar estado real (login_required / appeal_submitted / etc)
         // Inclui hard URL /checkpoint/ mesmo se detectLoginRequired falhar (overlay humano).
@@ -13968,12 +13896,12 @@ const handlers = {
             try { provisionAudit.append({ ts: Date.now(), event: 'configure_abort_appeal_submitted', nome: String(nome||''), operator: op || null, url: String(best.url || '').slice(0, 220) }); } catch {}
             return { ok: false, error: 'appeal_submitted' };
           }
-          // CAPTCHA / CHECKPOINT / 2FA / DISABLED: humano imediato, zero login retries.
+          // Confirmed captcha/checkpoint/disabled restrictions stop immediately.
           // Evidência MAE1 (porto_alegre-1786212097772): 3 attempts × ~67s = ~3.5min mortos em captcha_persona.
           if (isHumanGateReason(rr)) {
             enteredHuman = true;
             try {
-              if(/two_factor|2fa/.test(rr))await setTwoFactorFlag(nome,{reason:rr});
+              if(/two_factor|2fa/.test(rr))await routeAuthenticatorLogin(nome,{reason:rr});
               else await setCaptchaCheckpointFlag(nome, {
                 reason: rr || 'captcha_checkpoint',
                 source: 'configure',
@@ -14107,7 +14035,7 @@ const handlers = {
             if (isHumanGateReason(afterReason)) {
               enteredHuman = true;
               try {
-                if(/two_factor|2fa/.test(afterReason))await setTwoFactorFlag(nome,{reason:afterReason});
+                if(/two_factor|2fa/.test(afterReason))await routeAuthenticatorLogin(nome,{reason:afterReason});
                 else await setCaptchaCheckpointFlag(nome, {
                   reason: afterReason,
                   source: 'configure_login_fallback',
@@ -14628,7 +14556,7 @@ const handlers = {
       const startedAt = Date.now();
       const op = String(operator || '').trim() || `login_remediate:${String(nome || '').trim()}:${startedAt}`;
       const opts = (options && typeof options === 'object') ? options : {};
-      const authMode = 'cookies_first';
+      const authMode = require('./loginPolicy').authMode();
       const skipAttempt1InjectCookies = (
         authMode === 'password_first' ||
         opts.skipAttempt1InjectCookies === true ||
@@ -14879,7 +14807,7 @@ const handlers = {
 
       await ctrl.browser.__ctCadastroProxy?.possibleSideEffect();
 
-      // Cookie primeiro. Se cair em Continuar (perfil salvo), clica Continuar e segue na senha.
+      // Current authentication policy selects password or saved-cookie entry.
       const isStockProvisionOp = String(op || '').toLowerCase().startsWith('stock_provision');
       pushStep({ step: 'aymh_continue_then_password_allowed', stock: !!isStockProvisionOp });
 
@@ -14904,7 +14832,7 @@ const handlers = {
         pushStep({ step: 'headroom_recover_failed' });
       }
 
-      // 4) Padrão: cookies primeiro. Senha primeiro somente quando configurado explicitamente.
+      // 4) Saved-cookie restoration is controlled by loginPolicy.
       let sessionRestored = false;
       let credentialAttempted = false;
       const pcGate = require('./pcSessionLogin.js');
@@ -14917,7 +14845,7 @@ const handlers = {
       // Senha primeiro não pode pular a digitação só porque o arranque já marcou trabalhando.
       if (ctrl.trabalhando) {
         pushStep({ step: 'attempt1_inject_cookies_skipped', reason: 'already_posting' });
-      } else if (pSession) {
+      } else if (pSession && require('./loginPolicy').cookieLoginEnabled()) {
         try {
           await recordLoginFlow(nome,{stage:'cookies',cookiesAttempted:true});pushStep({ step: 'attempt1_restore_cookies' });
           const restored = await pcGate.tryExistingPcSession(pSession, nome);
@@ -14930,7 +14858,7 @@ const handlers = {
           if (String(e && e.message || e).startsWith('account_security:')) throw e;
         }
       } else {
-        pushStep({ step: 'attempt1_no_page' });
+        pushStep({ step: 'saved_cookie_restore_skipped', reason: require('./loginPolicy').cookieLoginEnabled() ? 'no_page' : 'cookie_login_disabled' });
       }
 
       // 5) validar loginRequired em TODAS as abas reais (sem “puxar” tudo para /marketplace)
@@ -15136,7 +15064,7 @@ const handlers = {
           }
 
           // Qualquer ordem: Continuar, senha, login+senha, captcha de imagem. Até 3 falhas de cada.
-          // Captcha antigo, ban, 2FA e identidade param na hora.
+          // Confirmed captcha, ban and identity restrictions stop the attempt.
           pushStep({ step: 'login_drive_begin' });
           if (await checkAndAbortIfBanned(p0, 'before_login_drive')) return { ok: false, error: 'banned', steps, closedForRam, pausedVirtus };
           if (credentialAttempted) {
@@ -15258,10 +15186,10 @@ const handlers = {
       const na = nonAutomatableReason(lrMessenger) || nonAutomatableReason(lrFacebook);
       if (na) {
         pushStep({ step: 'non_automatable_after_login', reason: na, lrMessenger, lrFacebook });
-        // 2FA => exclusão automática (não vira humano)
+        // An unfinished authenticator step remains a login failure with evidence.
         if (String(na) === 'two_factor') {
-          pushStep({ step: 'auth_app_stop_without_delete', reason: na });
-          return { ok: false, error: 'auth_app_stop', steps, closedForRam, pausedVirtus };
+          await routeAuthenticatorLogin(nome, { reason: na });
+          return { ok: false, error: 'auth_app_code_failed', steps, closedForRam, pausedVirtus };
         }
         try { await setLoginRequiredFlag(nome, { reason: na, source: 'login_remediate' }); } catch {}
         await failFastToHuman(na);
@@ -16526,7 +16454,7 @@ const handlers = {
             if (isTwoFactor) {
               preflight.state = 'two_factor';
               try { await issues.append(nome, 'human_resume_preflight', `state=two_factor reason=${String(lr.reason||'')}`); } catch {}
-              try { await setTwoFactorFlag(nome, { reason: rr || 'two_factor', snippet: String(lr && lr.title || '') }); } catch {}
+              try { await routeAuthenticatorLogin(nome, { reason: rr || 'two_factor', snippet: String(lr && lr.title || '') }); } catch {}
               await snapshotStatusAndWrite();
               logger.info('[HANDLER] human-resume preflight -> two_factor', { nome, reason: lr.reason || '' });
               return { ok: false, error: 'two_factor', preflight };
@@ -19430,7 +19358,7 @@ async function autoLoginRemediateTick() {
   const now = Date.now();
 
   // Contrato 2026-08-08: runtime NÃO tenta cookies/login/senha automaticamente.
-  // Login automático só no cadastro (stock_provision → configure / password_first).
+  // Cadastro and runtime remediation share the current loginPolicy.
   // Exceção atual: login_form clássico pode seguir no fluxo novo de login_remediate.
   const runtimeHumanOnly = String(process.env.AUTO_LOGIN_REMEDIATE_RUNTIME_HUMAN_ONLY || '1').trim() !== '0';
   if (runtimeHumanOnly) {
@@ -19465,12 +19393,10 @@ async function autoLoginRemediateTick() {
         reasonNow.includes('captcha') ||
         reasonNow.includes('checkpoint') ||
         reasonNow.includes('identity') ||
-        reasonNow.includes('two_factor') ||
-        reasonNow.includes('2fa') ||
         reasonNow.includes('banned')
       );
       // login_form e o resíduo genérico login_required seguem no cookie/senha.
-      // Humano só no problema real (captcha, checkpoint, identidade, 2FA, AYMH, ban).
+      // Authenticator challenges stay eligible for the automatic login flow.
       const allowRuntimeAuto = !hardHumanReason;
       if (allowRuntimeAuto) {
         hasRuntimeAutoEligible = true;
@@ -20386,6 +20312,7 @@ async function nurseTick() {
     // the same posting later inside startRobeDynamic.
     if(!require('./proxyOpenBatch').holds())robeQueue.tick();
     if(!_cadastroCredentialRecoveryDone){
+      await require('./authenticatorLoginState').recoverLegacy({snapshot:readJsonFile(desiredPath,{perfis:{}}),read:n=>manifestStore.read(n),write:(n,fn)=>manifestStore.update(n,fn),update:fn=>fileStore.withDesiredFileLockUpdate(fn),allow:inShard,audit:row=>provisionAudit.append(row)});
       await require('./cadastroRecovery').recover({snapshot:readJsonFile(desiredPath,{perfis:{}}),read:n=>manifestStore.read(n),update:fn=>fileStore.withDesiredFileLockUpdate(fn),allow:inShard,bootAt:BUILD_INFO.startedAt,audit:row=>provisionAudit.append(row)});
       _cadastroCredentialRecoveryDone=true;
     }
@@ -20527,11 +20454,9 @@ async function nurseTick() {
               const terminal = !!(
                 flags &&
                 (flags.banned === true ||
-                  flags.twoFactor === true ||
                   flags.marketplaceDisabled === true ||
                   flags.captchaCheckpoint === true ||
-                  flags.idVirtus === true ||
-                  (flags.loginRequired === true && (rr.includes('two_factor') || rr.includes('2fa') || rr.includes('two factor'))))
+                  flags.idVirtus === true)
               );
               if (!terminal) continue;
               if (row.active === true || row.humanHold === true) {
@@ -20915,14 +20840,12 @@ async function nurseTick() {
       try {
         const flagsTerm = await readAccountFlags(nome).catch(() => ({}));
         const banned = !!(flagsTerm && flagsTerm.banned === true);
-        const twoFa = !!(flagsTerm && flagsTerm.twoFactor === true);
         const mktOff = !!(flagsTerm && flagsTerm.marketplaceDisabled === true);
         const idVirtus = !!(flagsTerm && flagsTerm.idVirtus === true);
         const captchaHold = !!(flagsTerm && flagsTerm.captchaCheckpoint === true && isNonLrAutomationPaused());
-        if (banned || twoFa || mktOff || idVirtus || captchaHold) {
+        if (banned || mktOff || idVirtus || captchaHold) {
           const reason =
             banned ? `banned:${String(flagsTerm.bannedReason || 'banned').slice(0, 120)}` :
-            twoFa ? `two_factor:${String(flagsTerm.twoFactorReason || 'two_factor').slice(0, 120)}` :
             mktOff ? `marketplace_disabled:${String(flagsTerm.marketplaceDisabledReason || 'cannot_buy_or_sell').slice(0, 100)}` :
             idVirtus ? `id_virtus:${String(flagsTerm.idVirtusReason || 'id_virtus').slice(0, 100)}` :
             `captcha_checkpoint:${String(flagsTerm.captchaCheckpointReason || 'captcha').slice(0, 100)}`;
@@ -20938,7 +20861,7 @@ async function nurseTick() {
           const rr = String(flags3.loginReason || flags3.reason || '').toLowerCase();
           const isTwoFactor = rr.includes('two_factor') || rr.includes('2fa') || rr.includes('two factor');
           if (isTwoFactor) {
-            try { await setTwoFactorFlag(nome, { reason: rr || 'two_factor', snippet: String(flags3.loginReason || '') }); } catch {}
+            try { await routeAuthenticatorLogin(nome, { reason: rr || 'two_factor', snippet: String(flags3.loginReason || '') }); } catch {}
             continue;
           }
         }
@@ -21932,7 +21855,7 @@ async function nurseTick() {
               }
             } catch {}
           } catch {}
-          // 2FA => humanHold (setTwoFactorFlag). NÃO abortar nurseTick:
+          // Queue authenticator login without aborting nurseTick.
           // return aqui engessava "Abrir Todos" (pending eternamente). Segue o próximo perfil.
           try {
             const rr0 = String(lr && lr.reason || '').toLowerCase();
@@ -21964,7 +21887,7 @@ async function nurseTick() {
                 }
                 continue;
               }
-              try { await setTwoFactorFlag(nome, { reason: rr0 || 'two_factor', snippet: String(lr && lr.title || '') }); } catch {}
+              try { await routeAuthenticatorLogin(nome, { reason: rr0 || 'two_factor', snippet: String(lr && lr.title || '') }); } catch {}
               continue;
             }
           } catch {}

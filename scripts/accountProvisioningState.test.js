@@ -37,10 +37,10 @@ test('explicit manual configure reopens a login block for technical retries whil
  const d={perfis:{a:p}};await settle([{profileName:'a',ok:false,error:'carrier_unavailable'}],{update:async f=>f(d)});assert.equal(d.perfis.a.provisioningPending,true);assert.equal(d.perfis.a.provisioningResult,undefined);
  const restricted={provisioningResult:{state:'blocked',reason:'captcha_checkpoint'}};assert.equal(require('./accountProvisioningState').manualRetry(restricted),restricted);
 });
-test('resultado real encerra pendência com motivo sem liberar conta restrita para trabalhar',async()=>{
+test('a 2FA challenge remains a bounded login retry without terminal classification or false working status',async()=>{
  const desired={perfis:{account:{provisioningPending:true,active:true,virtus:'on'}}};
  await settle([{profileName:'account',ok:false,error:'configure_blocked_two_factor'}],{update:async fn=>fn(desired),now:()=>100});
- const p=desired.perfis.account;assert.equal(p.provisioningPending,false);assert.equal(p.provisioningResult.reason,'two_factor');assert.equal(p.provisioningResult.at,100);assert.equal(p.active,false);assert.equal(unready(p),true);
+ const p=desired.perfis.account;assert.equal(p.provisioningPending,true);assert.equal(p.provisioningResult,undefined);assert.equal(p.provisioningAttempts,1);assert.equal(p.active,false);assert.equal(p.virtus,'off');assert.equal(unready(p),true);
 });
 test('falha técnica permanece recuperável e sucesso antigo não é rebaixado por retorno atrasado',async()=>{
  for(const error of ['HTTP/1.1 502 Bad Gateway','cp2_uncertain_transport_not_closed','timeout']){const d={perfis:{account:{provisioningPending:true}}};await settle([{profileName:'account',ok:false,error}],{update:async fn=>fn(d)});assert.equal(d.perfis.account.provisioningPending,true);assert.equal(d.perfis.account.provisioningResult,undefined)}

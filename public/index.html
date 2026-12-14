@@ -1427,9 +1427,6 @@
                 <input type="checkbox" id="srvTcKindCaptcha" checked /> Captcha / Checkpoint
               </label>
               <label class="muted" style="display:flex;align-items:center;gap:8px;">
-                <input type="checkbox" id="srvTcKindTwoFactor" checked /> 2FA
-              </label>
-              <label class="muted" style="display:flex;align-items:center;gap:8px;">
                 <input type="checkbox" id="srvTcKindMkt" checked /> MKT Desativado
               </label>
               <label class="muted" style="display:flex;align-items:center;gap:8px;">
@@ -1945,7 +1942,6 @@
           };
           setKind('#srvTcKindBanned', { key: 'banned', fallback: true });
           setKind('#srvTcKindCaptcha', { key: 'captcha', fallback: true });
-          setKind('#srvTcKindTwoFactor', { key: 'two_factor', fallback: true });
           setKind('#srvTcKindMkt', { key: 'marketplace_disabled', fallback: true });
           setKind('#srvTcKindIdVirtus', { key: 'id_virtus', fallback: true });
           setKind('#srvTcKindSelfie', { key: 'selfie_video', fallback: false });
@@ -2350,7 +2346,7 @@
               deleteKinds: {
                 banned: !!(box.querySelector('#srvTcKindBanned') && box.querySelector('#srvTcKindBanned').checked),
                 captcha: !!(box.querySelector('#srvTcKindCaptcha') && box.querySelector('#srvTcKindCaptcha').checked),
-                two_factor: !!(box.querySelector('#srvTcKindTwoFactor') && box.querySelector('#srvTcKindTwoFactor').checked),
+                two_factor: false,
                 marketplace_disabled: !!(box.querySelector('#srvTcKindMkt') && box.querySelector('#srvTcKindMkt').checked),
                 id_virtus: !!(box.querySelector('#srvTcKindIdVirtus') && box.querySelector('#srvTcKindIdVirtus').checked),
                 selfie_video: !!(box.querySelector('#srvTcKindSelfie') && box.querySelector('#srvTcKindSelfie').checked),
@@ -3603,8 +3599,8 @@
         // ===================== ALTERAÇÃO SOLICITADA — INÍCIO ======================
         const btnCookies = document.createElement('button');
         btnCookies.className='btn';
-        btnCookies.textContent='Cookies e Login';
-        btnCookies.title='Abrir com cadeira, tentar cookies e login/senha, validar e liberar para trabalho';
+        btnCookies.textContent='Refazer login';
+        btnCookies.title='Abrir com cadeira, entrar com login, senha e 2FA quando solicitado, validar e liberar para trabalho';
         btnCookies.onclick = async (ev) => {
           setBtnLoading(btnCookies, true, 'Autenticando...');
           try {

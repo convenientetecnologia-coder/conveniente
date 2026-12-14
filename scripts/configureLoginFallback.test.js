@@ -31,8 +31,8 @@ test('budget, transport loss and rejected credentials cannot navigate or claim l
  await assert.rejects(fallback.run({...opts,assertHealthy:()=>{throw Error('cadastro_proxy_transport_unhealthy')}}),/transport_unhealthy/);assert.equal(attempts,0);
 });
 test('only ordinary authentication surfaces enter automatic proxy remediation',()=>{
- for(const reason of ['login_form','login_wall','aymh_continue'])assert.equal(fallback.canRemediate(reason),true);
- for(const reason of ['hacked_review','checkpoint','captcha','identity_required','two_factor','probe_failed',''])assert.equal(fallback.canRemediate(reason),false);
+ for(const reason of ['login_form','login_wall','aymh_continue','two_factor','two_step','2fa'])assert.equal(fallback.canRemediate(reason),true);
+ for(const reason of ['hacked_review','checkpoint','captcha','identity_required','probe_failed',''])assert.equal(fallback.canRemediate(reason),false);
 });
 test('proxy health queues ordinary login recovery; it does not execute it inside the leased visit',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'worker.js'),'utf8').replace(/\r\n/g,'\n'),start=source.indexOf('function proxyHealthCheckFor('),end=source.indexOf('\nfunction startVirtusByEngine(',start);assert.ok(start>0&&end>start);

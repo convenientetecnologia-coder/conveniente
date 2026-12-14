@@ -12,7 +12,7 @@ test('cadastro result commits confirmed captcha before login recording and publi
     const run = vm.runInNewContext('('+source.slice(start,end)+')', {
       setCaptchaCheckpointFlag: async (nome, opts) => calls.push(['captcha', opts.confirmedPostPassword]),
       recordLoginFlow: async () => calls.push(['login']),
-      require: () => ({settle: async () => calls.push(['settle'])}),
+      require: name => name === './accountProvisioningState' ? {settle: async () => calls.push(['settle'])} : require(name),
       fileStore: {}, provisionAudit: {}, readJsonFile: () => ({}), desiredPath: '',
       clearIdentityFlags: async () => {}
     });

@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 const s=fs.readFileSync(require.resolve('./worker'),'utf8').replace(/\r\n/g,'\n');
 const begin=s.indexOf("          await recordLoginFlow(nome,{stage:'cookies',cookiesAttempted:true});pushStep({ step: 'attempt1_restore_cookies' });");
-const end=s.indexOf("      } else {\n        pushStep({ step: 'attempt1_no_page' });",begin);
+const end=s.indexOf("      } else {\n        pushStep({ step: 'saved_cookie_restore_skipped'",begin);
 const block=s.slice(begin,end).trimEnd();
 function run(error){assert.ok(begin>0&&end>begin);const ctx={pcGate:{tryExistingPcSession:async()=>{throw Error(error)}},recordLoginFlow:async()=>{},pushStep(){},pSession:{},nome:'a',sessionRestored:false};vm.createContext(ctx);return vm.runInContext('(async()=>{try{'+block+';return "continue_login"})()',ctx);}
 test('confirmed security challenge stops before password flow, technical session uncertainty can continue',async()=>{

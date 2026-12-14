@@ -5387,7 +5387,7 @@ async function startVirtusDeltaStandaloneRuntime({
     } catch (_) {}
   });
   try {
-    if (cookieFp && fsSync.existsSync(cookieFp)) {
+    if (require('./loginPolicy').cookieLoginEnabled() && cookieFp && fsSync.existsSync(cookieFp)) {
       const cookies = await loadCookies(cookieFp);
       try {
         await page.setCookie(...cookies);

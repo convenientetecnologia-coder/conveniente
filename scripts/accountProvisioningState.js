@@ -16,7 +16,7 @@ function restriction(error){
  if(/account_code_/.test(e))return 'account_code';
  if(e==='account_security:device_unlock_required')return 'account_code';
  if(/account_security:identity/.test(e))return 'identity_required';
- if(/two_factor|two.factor|2fa/.test(e))return 'two_factor';
+ if(require('./authenticatorLoginState').isReason(e))return null;
  if(/^(?:identity_required|identity_submitted|id_virtus)(?:$|:)|^configure_blocked_identity|^still_login_required:identity/.test(e))return 'identity_required';
  if(/captcha|checkpoint/.test(e))return 'captcha_checkpoint';
  if(/marketplace_disabled/.test(e))return 'marketplace_disabled';

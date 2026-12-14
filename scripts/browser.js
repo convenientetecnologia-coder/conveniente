@@ -212,6 +212,7 @@ async function disableGlassForWorkBrowser(browser, nome, opts = {}) {
  * Injeta cookies normalizados numa page/context (campo seguro)
  */
 async function injectCookies(page, cookies) {
+  if (!require('./loginPolicy').cookieLoginEnabled()) return { applied: 0, reason: 'cookie_login_disabled' };
   try {
     if (!Array.isArray(cookies) || !cookies.length) return;
     const allowed = ['name','value','domain','path','expires','httpOnly','secure','sameSite'];
@@ -5422,6 +5423,11 @@ async function configureProfile(browser, nome, cookiesOverride = null) {
     throw e;
   }
   const pcLogin = require('./pcSessionLogin.js');
+  if (!require('./loginPolicy').cookieLoginEnabled()) {
+    await pcLogin.openFreshLoginPage(p0, nome);
+    await require('./accountSecurityGate').assertAllowed(p0, nome);
+    return;
+  }
   const loginNow = manifest && (manifest.login || manifest.email || manifest.user || manifest.username);
   const passNow = manifest && (manifest.password || manifest.pass);
   // Cookie já autenticado (com 2FA) entra primeiro, em mbasic.
@@ -5447,6 +5453,7 @@ async function configureProfile(browser, nome, cookiesOverride = null) {
       cookieReason: restored && restored.reason ? String(restored.reason) : null
     });
   } catch {}
+  if (restored?.authenticationRequired) return;
   try { await p0.goto(fb0Url, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(()=>{}); } catch {}
   try { await sleep(900); } catch {}
   try {

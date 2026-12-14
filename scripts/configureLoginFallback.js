@@ -26,5 +26,5 @@ async function runOnce({page,nome,login,password,begin,resume,refund,onProgress=
  return result;
  } finally {if(!submitted&&refund)await refund();}
 }
-function canRemediate(reason){return /^(login_form|login_wall|login_required|aymh_continue|aymh|password_only)$/.test(String(reason||'').toLowerCase())}
+function canRemediate(reason){return /^(login_form|login_wall|login_required|aymh_continue|aymh|password_only|two_factor|two_step|2fa)$/.test(String(reason||'').toLowerCase())}
 module.exports={run,canRemediate};

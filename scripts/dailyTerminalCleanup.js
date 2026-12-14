@@ -28,7 +28,7 @@ const STATE_PATH = path.join(__dirname, '..', 'dados', 'daily_terminal_cleanup_s
 const DEFAULT_DELETE_KINDS = Object.freeze({
   banned: true,
   captcha: true,
-  two_factor: true,
+  two_factor: false,
   marketplace_disabled: true,
   id_virtus: true,
   selfie_video: false,
@@ -96,7 +96,7 @@ function resolveDeleteKinds(termCleanOrKinds) {
   return {
     banned: dk.banned === true,
     captcha: dk.captcha === true,
-    two_factor: dk.two_factor === true,
+    two_factor: false,
     marketplace_disabled: dk.marketplace_disabled === true,
     id_virtus: dk.id_virtus === true,
     selfie_video: dk.selfie_video === true,
@@ -177,20 +177,6 @@ function classifyTerminalDelete(flags, opts = {}) {
   if(f.whatsappConfirm===true||f.accountCodePhone===true||f.accountCodeWhatsapp===true||f.accountCodeEmail===true){
     return {delete:kinds.account_code,category:kinds.account_code?'account_code':'account_code_skipped',detail:kinds.account_code?'phone_whatsapp_or_email':'kind_disabled'};
   }
-  // 2) 2FA
-  if (f.twoFactor === true) {
-    if (!kinds.two_factor) {
-      return { delete: false, category: 'two_factor_skipped', detail: 'kind_disabled' };
-    }
-    return { delete: true, category: 'two_factor', detail: String(f.twoFactorReason || 'two_factor').slice(0, 120) };
-  }
-  if (f.loginRequired === true && isTwoFactorReason(loginReason)) {
-    if (!kinds.two_factor) {
-      return { delete: false, category: 'two_factor_skipped', detail: 'kind_disabled' };
-    }
-    return { delete: true, category: 'two_factor', detail: `login_reason:${loginReason}`.slice(0, 120) };
-  }
-
   // 3) MKT Desativado
   if (f.marketplaceDisabled === true) {
     if (!kinds.marketplace_disabled) {

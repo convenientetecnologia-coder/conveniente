@@ -1,8 +1,8 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),{reason}=require('./terminalAccountPolicy');
 test('every configured terminal category closes without requiring automatic deletion',()=>{
- for(const flags of [{banned:true},{captchaCheckpoint:true},{twoFactor:true},{marketplaceDisabled:true},{idVirtus:true},{identityRequired:true},{identitySubmitted:true},{whatsappConfirm:true},{accountCodePhone:true},{accountCodeWhatsapp:true},{accountCodeEmail:true}])assert.ok(reason(flags));
- for(const flags of [{},{loginRequired:true,loginReason:'login_form'},{loginRemediateFailed:true},{marketplaceDocError:true},{proxyPublishError:true}])assert.equal(reason(flags),null);
+ for(const flags of [{banned:true},{captchaCheckpoint:true},{marketplaceDisabled:true},{idVirtus:true},{identityRequired:true},{identitySubmitted:true},{whatsappConfirm:true},{accountCodePhone:true},{accountCodeWhatsapp:true},{accountCodeEmail:true}])assert.ok(reason(flags));
+ for(const flags of [{},{twoFactor:true},{loginRequired:true,loginReason:'two_factor'},{loginRequired:true,loginReason:'login_form'},{loginRemediateFailed:true},{marketplaceDocError:true},{proxyPublishError:true}])assert.equal(reason(flags),null);
 });
 test('worker disconnects the proxy before closing the blocked browser, once, preserving account data',async()=>{
  const fs=require('node:fs'),vm=require('node:vm'),source=fs.readFileSync(require.resolve('./worker'),'utf8'),start=source.indexOf('const terminalClosePending=new Set();'),end=source.indexOf('\nasync function ensureTerminalHumanHoldOnce',start);

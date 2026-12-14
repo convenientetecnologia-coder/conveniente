@@ -342,7 +342,7 @@ const DEFAULTS = Object.freeze({
     deleteKinds: {
       banned: true,
       captcha: true,
-      two_factor: true,
+      two_factor: false,
       marketplace_disabled: true,
       id_virtus: true,
       selfie_video: false,
@@ -822,7 +822,7 @@ function buildNormalizedConfig(raw, { totalMemMB = getTotalMemMB(), source = "de
         ? {
           banned: rawKinds.banned === true,
           captcha: rawKinds.captcha === true,
-          two_factor: rawKinds.two_factor === true,
+          two_factor: false,
           marketplace_disabled: rawKinds.marketplace_disabled === true,
           id_virtus: rawKinds.id_virtus === true,
           selfie_video: rawKinds.selfie_video === true,
@@ -831,7 +831,7 @@ function buildNormalizedConfig(raw, { totalMemMB = getTotalMemMB(), source = "de
         : {
           banned: defKinds.banned !== false,
           captcha: defKinds.captcha !== false,
-          two_factor: defKinds.two_factor !== false,
+          two_factor: false,
           marketplace_disabled: defKinds.marketplace_disabled !== false,
           id_virtus: defKinds.id_virtus !== false,
           selfie_video: false,
@@ -1349,7 +1349,7 @@ function writeServerConfigAtomic({ payload, updatedBy = "unknown" } = {}) {
         return {
           banned: dk.banned === true,
           captcha: dk.captcha === true,
-          two_factor: dk.two_factor === true,
+          two_factor: false,
           marketplace_disabled: dk.marketplace_disabled === true,
           id_virtus: dk.id_virtus === true,
           selfie_video: dk.selfie_video === true,

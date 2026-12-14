@@ -45,15 +45,15 @@ test('Virtus ignora flags antigas de proxy, mas o Robe isolado mantém seu túne
   assert.ok(isolated.includes('--disable-gpu'));
 });
 
-for (const mode of ['cookies_first', 'password_first']) {
-  test(`remediação entra por cookies mesmo se pedirem ${mode}`, async () => {
+for (const enabled of [false, true]) {
+  test(`remediation respects the single saved-cookie switch: ${enabled}`, async () => {
     const source = read('worker.js');
-    const start = source.indexOf('      // 4) Padrão: cookies primeiro.');
+    const start = source.indexOf('      // 4) Saved-cookie restoration');
     const end = source.indexOf('      // 5) validar loginRequired', start);
     assert.ok(start > 0 && end > start);
     const calls = [];
     const result = await vm.runInNewContext('(async () => { ' + source.slice(start, end) + '; return sessionRestored; })()', {
-      require: () => ({
+      require: name => name === './loginPolicy' ? {cookieLoginEnabled:()=>enabled} : ({
         assertAllowed: async () => ({ok:true}),
         tryExistingPcSession: async () => { calls.push('cookies'); return { in: true }; },
         openFreshLoginPage: async () => {},
@@ -61,30 +61,37 @@ for (const mode of ['cookies_first', 'password_first']) {
       }),
       manifestStore: { read: async () => ({ login: 'synthetic-user', password: 'synthetic-pass' }) },
       ctrl: { trabalhando: false, browser: { pages: async () => [{}] } },
-      recordLoginFlow:async()=>{}, authMode: mode, nome: 'test', pushStep: () => {}, beginCredentialAttempt: async () => true
+      recordLoginFlow:async()=>{}, nome: 'test', pushStep: () => {}, beginCredentialAttempt: async () => true
     });
-    assert.equal(result, true);
-    assert.deepEqual(calls, ['cookies']);
+    assert.equal(result, enabled);
+    assert.deepEqual(calls, enabled ? ['cookies'] : []);
   });
 }
 
-for (const restored of [true, false]) {
-  test(`cadastro: cookies ${restored ? 'válidos dispensam' : 'recusados não puxam'} senha aqui`, async () => {
+for (const enabled of [true, false]) {
+  test(`cadastro opens credential login while saved cookies are disabled: ${!enabled}`, async () => {
     const source = read('browser.js');
     const start = source.indexOf("  const pcLogin = require('./pcSessionLogin.js');", source.indexOf('async function configureProfile('));
     const end = source.indexOf('  try {\n    provisionAudit.append', start);
     assert.ok(start > 0 && end > start);
     const calls = [];
     const result = await vm.runInNewContext('(async () => { ' + source.slice(start, end) + '; return sessionIn; })()', {
-      require: () => ({
+      require: name => name === './loginPolicy' ? {cookieLoginEnabled:()=>enabled} : ({
         assertAllowed: async () => ({ok:true}),
-        tryExistingPcSession: async () => { calls.push('cookies'); return { in: restored }; },
-        openFreshLoginPage: async () => {},
+        tryExistingPcSession: async () => { calls.push('cookies'); return { in: true }; },
+        openFreshLoginPage: async () => { calls.push('fresh-login'); },
         attemptCredentialRelogin: async () => { calls.push('password'); return { ok: true }; }
       }),
       manifest: { login: 'synthetic-user', password: 'synthetic-pass' }, p0: {}, nome: 'test', dbg: false
     });
-    assert.equal(result, restored);
-    assert.deepEqual(calls, ['cookies']);
+    assert.equal(result, enabled ? true : undefined);
+    assert.deepEqual(calls, enabled ? ['cookies'] : ['fresh-login']);
   });
 }
+
+test('disabled cookie entry does not read, inject or navigate even for legacy callers',async()=>{
+ const source=read('pcSessionLogin.js'),start=source.indexOf('async function tryExistingPcSession('),end=source.indexOf('\nasync function collectFreshCookies',start);
+ const restored=vm.runInNewContext('('+source.slice(start,end)+')',{require,manifestStore:{read:async()=>{throw Error('must not read saved cookies')}},Error});
+ const result=await restored({setCookie(){throw Error('must not inject')},goto(){throw Error('must not navigate')}},'fixture');
+ assert.equal(require('./loginPolicy').authMode(),'password_first');assert.equal(result.in,false);assert.equal(result.reason,'cookie_login_disabled');
+});

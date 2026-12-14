@@ -2309,7 +2309,7 @@ async function execStockProvision(cmd) {
 
   const tBatch0 = Date.now();
   const sleepMs = (ms) => new Promise(r => setTimeout(r, Math.max(0, Number(ms) || 0)));
-  const stockAuthMode = 'cookies_first';
+  const stockAuthMode = require('./loginPolicy').authMode();
 
   // Serialize cadastro jobs with a TTL; unrelated accounts keep working.
   // P1 policy (humano): permitir esperar busy por mais tempo, com deadline hard (evita “reserved preso”).

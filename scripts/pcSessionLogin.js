@@ -153,7 +153,7 @@ async function markSessionRejected(nome) {
 
 async function prepareFreshLogin(page, nome) {
   await clearFacebookSessionCookies(page);
-  await markSessionRejected(nome);
+  if (require('./loginPolicy').cookieLoginEnabled()) await markSessionRejected(nome);
   return { ok: true };
 }
 
@@ -422,6 +422,7 @@ async function placeCookies(page, cookies) {
 }
 
 async function tryExistingPcSession(page, nome, opts) {
+  if (!require('./loginPolicy').cookieLoginEnabled()) return { ok: false, in: false, loggedOut: true, reason: 'cookie_login_disabled' };
   const man = await manifestStore.read(String(nome || '')).catch(() => null);
   const cookies = man && Array.isArray(man.cookies) ? man.cookies : [];
   if (!cookiesHaveSession(cookies)) return { ok: false, loggedOut: true, reason: 'no_session' };
@@ -440,7 +441,7 @@ async function tryExistingPcSession(page, nome, opts) {
       if(!ready)return {ready:false};
       const authenticated=await feedOpened(page);
       const gate=authenticated?null:await require('./browser').detectLoginRequired(page);
-      return {ready:true,authenticated,continueRequired:gate?.loginRequired===true&&/^(aymh_continue|aymh)$/.test(gate.reason||''),loginGate:gate?.loginRequired===true&&/^(login_form|login_wall|aymh_continue|aymh|password_only)$/.test(gate.reason||'')};
+      return {ready:true,authenticated,authenticationRequired:gate?.loginRequired===true&&require('./authenticatorLoginState').isReason(gate.reason),continueRequired:gate?.loginRequired===true&&/^(aymh_continue|aymh)$/.test(gate.reason||''),loginGate:gate?.loginRequired===true&&/^(login_form|login_wall|aymh_continue|aymh|password_only)$/.test(gate.reason||'')};
     }
   });
 }
@@ -875,15 +876,15 @@ async function confirmAuthApp(page, nome) {
   }
   if (!continued) {
     await sleep(1200);
-    if (await isTrustScreen(page)) return { ok: true, outcome: 'auth_app_ok' };
+    if (await isTrustScreen(page)) return { ok: true, outcome: 'auth_app_ok', codeSubmitted: true };
     const url = pageUrl(page);
     const stillCode = /two_step_verification\/two_factor/i.test(url) && !/remember_browser/i.test(url);
     const field = await markAuthField(page);
-    if (!field && !stillCode) return { ok: true, outcome: 'auth_app_ok' };
-    return { ok: false, outcome: 'failed', error: 'auth_app_code_failed' };
+    if (!field && !stillCode) return { ok: true, outcome: 'auth_app_ok', codeSubmitted: true };
+    return { ok: false, outcome: 'failed', error: 'auth_app_code_failed', codeSubmitted: true };
   }
   await sleep(800);
-  return { ok: true, outcome: 'auth_app_ok' };
+  return { ok: true, outcome: 'auth_app_ok', codeSubmitted: true };
 }
 
 async function clickLabeled(page, labels, { forbid = [] } = {}) {
@@ -998,12 +999,13 @@ async function leaveOtherDeviceApproval(page, nome) {
 }
 
 async function passAuthenticatorCode(page, nome) {
+  let codeSubmitted = false;
   for (let attempt = 1; attempt <= 2; attempt++) {
     const url = pageUrl(page);
     const onCodeUrl = onAuthCodeUrl(url);
     if (!onCodeUrl && await isTrustScreen(page)) {
       await clickTrustThisDevice(page, nome);
-      return { asked: true, ok: true };
+      return { asked: true, ok: true, codeSubmitted };
     }
     const text = await pageText(page);
     const asked = onCodeUrl
@@ -1012,17 +1014,18 @@ async function passAuthenticatorCode(page, nome) {
       || text.includes('authentication app')
       || text.includes('aplicativo de autenticacao')
       || text.includes('codigo de autenticacao');
-    if (!asked) return { asked: attempt > 1, ok: true };
+    if (!asked) return { asked: attempt > 1, ok: true, codeSubmitted };
     const auth = await confirmAuthApp(page, nome);
+    codeSubmitted = codeSubmitted || auth?.codeSubmitted === true;
     if (auth && auth.error === 'auth_app_no_secret') {
-      return { asked: true, ok: false, error: 'auth_app_no_secret' };
+      return { asked: true, ok: false, error: 'auth_app_no_secret', codeSubmitted };
     }
-    if (auth && auth.ok !== false) return { asked: true, ok: true };
+    if (auth && auth.ok !== false) return { asked: true, ok: true, codeSubmitted };
     if (attempt === 2 && await markAuthField(page)) {
-      return { asked: true, ok: false, error: (auth && auth.error) || 'auth_app_code_failed' };
+      return { asked: true, ok: false, error: (auth && auth.error) || 'auth_app_code_failed', codeSubmitted };
     }
   }
-  return { asked: true, ok: false, error: 'auth_app_code_failed' };
+  return { asked: true, ok: false, error: 'auth_app_code_failed', codeSubmitted };
 }
 
 async function isTrustScreen(page) {
@@ -1161,6 +1164,10 @@ async function attemptCredentialRelogin(page, nome, { login, password, onProgres
     const existing=await persistFreshSessionCookies(page,nome);
     if(existing?.ok===true){await onProgress({stage:'verifying',existingSession:true});return {ok:true,existingSession:true}}
   }
+  const gate = await require('./browser').detectLoginRequired(page);
+  if (gate?.loginRequired && require('./authenticatorLoginState').isReason(gate.reason)) {
+    return finishCredentialLogin(page, nome, { onProgress, welcomeProgress, submitted: false, entry: 'two_factor' });
+  }
   const form=await require('./credentialForm').submit(page,{login:user,password:pass,openFresh:()=>openFreshLoginPage(page,nome),onProgress});
   if(!form.ok)return form;
   await sleep(800);
@@ -1193,9 +1200,17 @@ async function attemptCredentialRelogin(page, nome, { login, password, onProgres
     return { ok: false, error: 'whatsapp_confirm', terminal: 'whatsapp_confirm' };
   }
 
+  return finishCredentialLogin(page, nome, { onProgress, welcomeProgress, submitted: true, entry: form.entry });
+}
+
+// Both a cookie-restored 2FA challenge and a password submission join this
+// continuation. A submitted code alone never confirms an authenticated session.
+async function finishCredentialLogin(page, nome, { onProgress, welcomeProgress, submitted, entry }) {
+  require('./interactionLease').assert(page);
   const switched = await leaveOtherDeviceApproval(page, nome);
   if (switched && switched.ok === false) return { ok: false, error: switched.error || 'other_device_switch_failed' };
   const auth = await passAuthenticatorCode(page, nome);
+  if (auth?.asked) await onProgress({ stage: 'two_factor', twoFactorAttempted: true, twoFactorCodeSubmitted: auth.codeSubmitted === true });
   if (auth && auth.error === 'auth_app_no_secret') return { ok: false, error: 'auth_app_no_secret' };
   const trust = await clickTrustThisDevice(page, nome);
   if (auth && auth.asked && !auth.ok && !(trust && trust.clicked)) {
@@ -1203,7 +1218,7 @@ async function attemptCredentialRelogin(page, nome, { login, password, onProgres
   }
 
   const finalWelcome=await require('./postLoginWelcome').advance(page,{authenticated:()=>feedOpened(page),onProgress:welcomeProgress});
-  if(!finalWelcome.ok)return {...finalWelcome,submitted:true,entry:form.entry};
+  if(!finalWelcome.ok)return {...finalWelcome,submitted,entry};
 
   if (await whatsappScreen(page)) {
     await markWhatsappConfirm(nome);
@@ -1218,10 +1233,15 @@ async function attemptCredentialRelogin(page, nome, { login, password, onProgres
     if(blockedSaveUrl(pageUrl(page))||await loginFormStillVisible(page)||await badLoginText(page)||await humanConfirmScreen(page)||await hackedScreen(page))return {authenticated:false};
     return {authenticated:await feedOpened(page)};
   }});
-  if(!completed.ok)return {...completed,submitted:true,entry:form.entry};
+  if(!completed.ok)return {...completed,submitted,entry};
   const saved = await persistFreshSessionCookies(page, nome);
   if (!saved || saved.ok !== true) return { ok: false, error: (saved && saved.reason) || 'session_not_saved' };
-  return { ok: true };
+  const twoFactorVerified = auth?.codeSubmitted === true;
+  if (twoFactorVerified) {
+    await onProgress({ stage: 'verifying', twoFactorVerified: true });
+    require('./provisionAudit').append({ ts: Date.now(), event: 'login_two_factor_verified', nome });
+  }
+  return { ok: true, submitted, entry, twoFactorVerified };
 }
 
 module.exports = {

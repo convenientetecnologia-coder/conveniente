@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const source=fs.readFileSync(require.resolve('./pcSessionLogin'),'utf8');
 test('falha ao carregar sessão preserva distinção entre rede e cookie rejeitado',async()=>{
  const start=source.indexOf('async function tryExistingPcSession('),end=source.indexOf('\nasync function collectFreshCookies',start);let inspected=false;
- const fn=vm.runInNewContext('('+source.slice(start,end)+')',{require,manifestStore:{read:async()=>({cookies:[{name:'fixture'}]}),update:async()=>{}},cookiesHaveSession:()=>true,HOME_URL:'https://www.facebook.com/',placeCookies:async()=>{},sleep:async()=>{},feedOpened:async()=>{inspected=true;return false},Error,String});
+ const fn=vm.runInNewContext('('+source.slice(start,end)+')',{require:n=>n==='./loginPolicy'?{cookieLoginEnabled:()=>true}:require(n),manifestStore:{read:async()=>({cookies:[{name:'fixture'}]}),update:async()=>{}},cookiesHaveSession:()=>true,HOME_URL:'https://www.facebook.com/',placeCookies:async()=>{},sleep:async()=>{},feedOpened:async()=>{inspected=true;return false},Error,String});
  await assert.rejects(fn({goto:async()=>{throw Error('net::ERR_PROXY_CONNECTION_FAILED')}},'account'),e=>{assert.equal(isTransient(e.message),true);return /pc_login_navigation_failed/.test(e.message)});assert.equal(inspected,false);
 });
 test('login não começa a digitar em uma navegação que falhou',async()=>{
