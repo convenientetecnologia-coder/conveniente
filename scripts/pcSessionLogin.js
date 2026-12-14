@@ -1049,18 +1049,18 @@ async function isTrustScreen(page) {
 }
 
 // Compatibility name used by the existing login/worker callers. The chosen
-// post-2FA action preserves confirmation on future logins, per owner policy.
+// post-2FA action trusts this account's fixed local device, per owner policy.
 async function clickTrustButton(page, {timeoutMs=5000}={}) {
   const hit=await require('./interactionReadiness').clickControl(page,
-    ['Sempre confirmar que sou eu', "Always confirm it's me", 'Always confirm it is me'],
-    {exact:true,timeoutMs,stableMs:750,excludeSubstrings:['Confiar neste dispositivo','Trust this device']});
+    ['Confiar neste dispositivo', 'Confiar neste computador', 'Trust this device', 'Trust this computer'],
+    {exact:true,timeoutMs,stableMs:750,excludeSubstrings:['Sempre confirmar', 'Always confirm']});
   return hit.ok===true;
 }
 
 async function clickTrustThisDevice(page, nome, {timeoutMs=120000,presentOnly=false,onProgress=async()=>{}}={}) {
   const until=Date.now()+require('./interactionBudget').timeout(page,timeoutMs);
   let seen=false,clicked=false;
-  const event=action=>{try{require('./provisionAudit').append({ts:Date.now(),event:'login_device_confirmation',nome,action,choice:'always_confirm'})}catch{}};
+  const event=action=>{try{require('./provisionAudit').append({ts:Date.now(),event:'login_device_confirmation',nome,action,choice:'trust_device'})}catch{}};
   while(Date.now()<until){
     await require('./interactionLease').wait(page,{timeoutMs:Math.max(0,until-Date.now())});
     const present=await isTrustScreen(page),url=stripCheckpointSrc(pageUrl(page));
@@ -1071,14 +1071,14 @@ async function clickTrustThisDevice(page, nome, {timeoutMs=120000,presentOnly=fa
         if(clicked)event('clicked');
       }
     }else if(!/remember_browser/i.test(url)){
-      if(seen){event('left');logger.info('[LOGIN][pc] confirmação do dispositivo concluída',{nome,choice:'always_confirm'});return {seen:true,clicked,left:true,choice:'always_confirm'};}
+      if(seen){event('left');logger.info('[LOGIN][pc] confirmação do dispositivo concluída',{nome,choice:'trust_device'});return {seen:true,clicked,left:true,choice:'trust_device'};}
       const pastGate=/facebook\.com|messenger\.com/i.test(url)&&!/two_step_verification|\/two_factor\/|\/login|\/checkpoint/i.test(url);
       if(presentOnly||pastGate)return {seen:false,clicked:false,left:pastGate};
     }
     await sleep(Math.min(250,Math.max(0,until-Date.now())));
   }
   if(seen)event('unconfirmed');
-  return {seen,clicked,left:false,choice:'always_confirm'};
+  return {seen,clicked,left:false,choice:'trust_device'};
 }
 
 async function waitForLoginImageCaptcha(page) {
