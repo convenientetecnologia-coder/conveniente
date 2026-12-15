@@ -218,7 +218,7 @@ async function waitForLabel(page, labels, { timeoutMs = 30000, requireEnabled = 
   return false;
 }
 
-async function ensureSelling(page, { onProgress } = {}) {
+async function ensureSelling(page, { onProgress, onAudit } = {}) {
   await progress(page, onProgress, 'goto_selling', 'Abrindo Seus classificados (Selling)...');
   let onSelling = false;
   try {
@@ -231,6 +231,12 @@ async function ensureSelling(page, { onProgress } = {}) {
   if (!onSelling) {
     const connectLane = require('./connectLane.js');
     await connectLane.withHeavyNav({ kind: 'renew_selling_goto' }, async () => {
+      await require('./robeNavigationFlow').beforeRenewal(page, {
+        onEvent: row => {
+          try { onAudit?.(row.step, row); } catch {}
+          try { onProgress?.({ stage: row.step, message: 'Navegação inicial da renovação' }); } catch {}
+        }
+      });
       await page.goto(SELLING_URL, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
     });
   }
@@ -945,7 +951,7 @@ async function runMarketplaceRenewListings({
 
   try {
     if (aborted()) return abortResult();
-    await ensureSelling(page, { onProgress });
+    await ensureSelling(page, { onProgress, onAudit: audit });
     await require('./accountSecurityGate').assertAllowed(page,nome);
     if (aborted()) return abortResult();
 

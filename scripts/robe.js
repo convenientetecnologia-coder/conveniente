@@ -16,6 +16,7 @@ const serverConfig = require('./serverConfig.js');
 const { readCtConfig, normalizeCtBaseUrl } = require('./ctConfig.js');
 const robePostPublishId = require('./robePostPublishId.js');
 const robePostPublishRenew = require('./robePostPublishRenew.js');
+const robeNavigationFlow = require('./robeNavigationFlow.js');
 const anuncioFlow = require('./anuncioFlow.js');
 const flowAlertFlags = require('./flowAlertFlags.js');
 const {
@@ -3048,26 +3049,20 @@ async function preencherTitulo(page, titulo) {
   if (!inp) throw new Error('Campo Título não localizado.');
   await inp.click({ clickCount: 3 });
   await sleep(jitter(120, 220));
-  await humanTypeText(page, inp, titulo, {
-    minDelayMs: ROBE_TITLE_TYPE_DELAY_MIN_MS,
-    maxDelayMs: ROBE_TITLE_TYPE_DELAY_MAX_MS,
-    allowTypo: true,
-    typoChance: 0.2
-  });
+  await robeNavigationFlow.typeText(page, inp, titulo);
   await sleep(jitter(120, 200));
   const val = await page.evaluate(el => el.value, inp);
   if (!val || !String(val).trim()) throw new Error('Falha ao preencher Título (value vazio).');
 }
 
-// Preenche Preço 0, Enter e confere (timings otimizados)
+// Preenche Preço 0 e confere; Avançar/Publicar ficam após Localização.
 async function preencherPreco(page) {
   const inp = await findInputByLabel(page, 'Preço', 7000);
   if (!inp) throw new Error('Campo Preço não localizado.');
   await inp.click({ clickCount: 3 });
   await sleep(jitter(120, 220));
-  await inp.type('0', { delay: jitter(ROBE_PRICE_TYPE_DELAY_MIN_MS, ROBE_PRICE_TYPE_DELAY_MAX_MS) });
+  await robeNavigationFlow.typeText(page, inp, '0');
   await sleep(jitter(100, 180));
-  await inp.press('Enter');
   await sleep(jitter(200, 320));
   const val = await page.evaluate(el => el.value, inp);
   const txt = String(val || '').trim();
@@ -3130,14 +3125,7 @@ async function preencherDescricaoItem(page) {
   try { await page.keyboard.down('Control'); await page.keyboard.press('A'); await page.keyboard.up('Control'); } catch {}
   try { await page.keyboard.press('Backspace'); } catch {}
   await sleep(50);
-  try {
-    await humanTypeText(page, el, descricao, {
-      minDelayMs: ROBE_DESC_TYPE_DELAY_MIN_MS,
-      maxDelayMs: ROBE_DESC_TYPE_DELAY_MAX_MS,
-      allowTypo: true,
-      typoChance: 0.2
-    });
-  } catch {}
+  await robeNavigationFlow.typeText(page, el, descricao);
   await sleep(jitter(120, 220));
 
   // validação simples: tem algum texto
@@ -3802,7 +3790,14 @@ async function openCreateItemPageRobust(browser, nome, coords, baseAttId) {
         if (/gateway_proxy_required:/i.test(em)) throw e;
       }
       stepLog.appendJSONL(nome, 'robe', { attempt: baseAttId, step: 'goto_create', try: attempt });
-      await p.goto('https://www.facebook.com/marketplace/create/item', { waitUntil: 'domcontentloaded', timeout: 120000 });
+      if (attempt === 1) {
+        await robeNavigationFlow.prePublish(p, {
+          onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: baseAttId, ...row })
+        });
+      } else {
+        // A real navigation retry goes straight to the composer, never replays browsing.
+        await p.goto('https://www.facebook.com/marketplace/create/item', { waitUntil: 'domcontentloaded', timeout: 120000 });
+      }
       await captureCreatePageVitals(p, nome, baseAttId, `open_create_attempt_${attempt}_after_goto`);
       // MKT Desativado (URL-gated create) — antes de LR/compose
       // Contrato: fecha aba create (economia) → throw → worker marca pill + humano na aba 0.
@@ -4745,177 +4740,205 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       markComposeStart(composePlan);
     }
 
-    // Upload - procurar no documento, shadow DOM e frames; se necessário, acionar seletor de fotos.
-    // Se a tela degradar nesse ponto (após fastlane), recarrega create/item 1x para retentativa real.
-    let inputFoto = null;
-    for (let uploadAttempt = 1; uploadAttempt <= 3 && !inputFoto; uploadAttempt++) {
-      inputFoto = await findFileInputEverywhere(page);
-      if (inputFoto) break;
-      await captureCreatePageVitals(page, nome, attId, 'before_trigger_photo_picker');
-      await triggerPhotoPickerEverywhere(page);
-      await page.waitForFunction(() => {
-        const pick = (root) => {
-          if (!root) return false;
-          const direct = root.querySelector && root.querySelector('input[type="file"][accept*="image"], input[type="file"]');
-          if (direct) return true;
-          const queue = [];
-          if (root.children && root.children.length) {
-            for (const el of root.children) queue.push(el);
-          } else if (root.documentElement) {
-            queue.push(root.documentElement);
-          }
-          while (queue.length) {
-            const el = queue.shift();
-            if (!el) continue;
-            if (el.tagName === 'INPUT' && String(el.type || '').toLowerCase() === 'file') return true;
-            if (el.shadowRoot && pick(el.shadowRoot)) return true;
-            if (el.children && el.children.length) {
-              for (const c of el.children) queue.push(c);
-            }
-          }
-          return false;
-        };
-        return pick(document);
-      }, { timeout: 8000 }).catch(()=>{});
-      inputFoto = await findFileInputEverywhere(page);
-      if (inputFoto) break;
+    const titulo = pickRandomItemTitulo();
+    const completedFields = new Set();
+    let selectedCategory = null, selectedCondition = null;
+    await robeNavigationFlow.fillFields({
+      photos: async () => {
+        // Upload - procurar no documento, shadow DOM e frames; se necessário, acionar seletor de fotos.
+        // Se a tela degradar nesse ponto (após fastlane), recarrega create/item 1x para retentativa real.
+        let inputFoto = null;
+        for (let uploadAttempt = 1; uploadAttempt <= 3 && !inputFoto; uploadAttempt++) {
+          inputFoto = await findFileInputEverywhere(page);
+          if (inputFoto) break;
+          await captureCreatePageVitals(page, nome, attId, 'before_trigger_photo_picker');
+          await triggerPhotoPickerEverywhere(page);
+          await page.waitForFunction(() => {
+            const pick = (root) => {
+              if (!root) return false;
+              const direct = root.querySelector && root.querySelector('input[type="file"][accept*="image"], input[type="file"]');
+              if (direct) return true;
+              const queue = [];
+              if (root.children && root.children.length) {
+                for (const el of root.children) queue.push(el);
+              } else if (root.documentElement) {
+                queue.push(root.documentElement);
+              }
+              while (queue.length) {
+                const el = queue.shift();
+                if (!el) continue;
+                if (el.tagName === 'INPUT' && String(el.type || '').toLowerCase() === 'file') return true;
+                if (el.shadowRoot && pick(el.shadowRoot)) return true;
+                if (el.children && el.children.length) {
+                  for (const c of el.children) queue.push(c);
+                }
+              }
+              return false;
+            };
+            return pick(document);
+          }, { timeout: 8000 }).catch(()=>{});
+          inputFoto = await findFileInputEverywhere(page);
+          if (inputFoto) break;
 
-      await captureCreatePageVitals(page, nome, attId, `upload_input_not_found_attempt_${uploadAttempt}`);
-      const uploadVitals = await readCreatePageVitals(page);
-      const degradedAtUpload = isCreateFormDegraded(uploadVitals);
-      // #region agent log
-      try { provisionAudit.append({ ts: Date.now(), event: 'dbg_robe_upload_recover_probe', nome: String(nome || ''), attId: String(attId || ''), uploadAttempt: Number(uploadAttempt || 0), degradedAtUpload: !!degradedAtUpload, textLen: Number((uploadVitals && uploadVitals.textLen) || 0), fileInputs: Number((uploadVitals && uploadVitals.fileInputs) || 0) }); } catch {}
-      // #endregion
+          await captureCreatePageVitals(page, nome, attId, `upload_input_not_found_attempt_${uploadAttempt}`);
+          const uploadVitals = await readCreatePageVitals(page);
+          const degradedAtUpload = isCreateFormDegraded(uploadVitals);
+          // #region agent log
+          try { provisionAudit.append({ ts: Date.now(), event: 'dbg_robe_upload_recover_probe', nome: String(nome || ''), attId: String(attId || ''), uploadAttempt: Number(uploadAttempt || 0), degradedAtUpload: !!degradedAtUpload, textLen: Number((uploadVitals && uploadVitals.textLen) || 0), fileInputs: Number((uploadVitals && uploadVitals.fileInputs) || 0) }); } catch {}
+          // #endregion
 
-      const rl = page && page.__ctMarketplaceComposerRateLimited ? page.__ctMarketplaceComposerRateLimited : null;
-      if (!degradedAtUpload || uploadAttempt >= 3 || (rl && Number(rl.ts || 0) > 0)) break;
+          const rl = page && page.__ctMarketplaceComposerRateLimited ? page.__ctMarketplaceComposerRateLimited : null;
+          if (!degradedAtUpload || uploadAttempt >= 3 || (rl && Number(rl.ts || 0) > 0)) break;
 
-      try {
-        await connectLane.withHeavyNav({ kind: 'robe_upload_recover_create_goto', nome }, async () => {
-          await page.goto('https://www.facebook.com/marketplace/create/item', { waitUntil: 'domcontentloaded', timeout: 45000 });
-        });
-      } catch {}
-      await waitForCreateItemReady(page, { timeout: 7000 }).catch(()=>false);
-      await page.waitForSelector('input[type="file"][accept*="image"], input[type="file"]', { timeout: 6000 }).catch(()=>{});
-      await captureCreatePageVitals(page, nome, attId, `upload_recover_create_attempt_${uploadAttempt}`);
-    }
-    if (!inputFoto) {
-      await require('./accountSecurityGate').assertAllowed(page,nome);
-    await require('./workAuthentication').assertAuthenticated(page,nome);
-      await captureCreatePageVitals(page, nome, attId, 'upload_input_not_found_final');
-      // #region agent log
-      try { provisionAudit.append({ ts: Date.now(), event: 'dbg_robe_upload_input_not_found_after_trigger', nome: String(nome || ''), attId: String(attId || ''), url: (typeof page.url === 'function') ? String(page.url() || '') : '' }); } catch {}
-      // #endregion
-      // Antes de falhar, última checagem de bloqueio
-      const late = await detectLimitOverlayEverywhere(page, 1500).catch(()=>null);
-      if (late && late.blocked) {
-        await applyLimitPostingAndAbort({ page, nome, attId, where: 'no_file_input_overlay', overlaySnapshot: late });
-        return; // aborta por limit_posting como deve
-      }
-      // Última checagem semântica: ausência de input também pode ser "login_required" no fluxo do Robe.
-      try {
-        const lrNow = await detectLoginRequired(page).catch(() => ({ loginRequired: false }));
-        if (lrNow && lrNow.loginRequired === true) {
-          const rr = String((lrNow && lrNow.reason) || '').toLowerCase();
-          if (rr === 'probe_failed' || rr.startsWith('probe_failed')) {
-            try {
-              provisionAudit.append({
-                ts: Date.now(),
-                event: 'dbg_robe_upload_probe_failed_retry',
-                nome: String(nome || ''),
-                attId: String(attId || ''),
-                reason: String(lrNow.reason || ''),
-                source: String(lrNow.domain || ''),
-                url: (typeof page.url === 'function') ? String(page.url() || '') : ''
-              });
-            } catch {}
-            throw makeRobeProbeFailedError('upload_input_probe_failed');
-          }
+          if (completedFields.size) throw new Error('create_form_degraded_after_fields');
           try {
-            provisionAudit.append({
-              ts: Date.now(),
-              event: 'dbg_robe_upload_login_required_detected',
-              nome: String(nome || ''),
-              attId: String(attId || ''),
-              reason: String(lrNow.reason || ''),
-              source: String(lrNow.domain || ''),
-              url: (typeof page.url === 'function') ? String(page.url() || '') : ''
+            await connectLane.withHeavyNav({ kind: 'robe_upload_recover_create_goto', nome }, async () => {
+              await page.goto('https://www.facebook.com/marketplace/create/item', { waitUntil: 'domcontentloaded', timeout: 45000 });
             });
           } catch {}
-          throw makeRobeLoginRequiredError(lrNow);
+          await waitForCreateItemReady(page, { timeout: 7000 }).catch(()=>false);
+          await page.waitForSelector('input[type="file"][accept*="image"], input[type="file"]', { timeout: 6000 }).catch(()=>{});
+          await captureCreatePageVitals(page, nome, attId, `upload_recover_create_attempt_${uploadAttempt}`);
         }
-      } catch (e) {
-        if (e && (e.ROBE_LOGIN_REQUIRED === true || e.ROBE_PROBE_FAILED === true)) throw e;
+        if (!inputFoto) {
+          await require('./accountSecurityGate').assertAllowed(page,nome);
+        await require('./workAuthentication').assertAuthenticated(page,nome);
+          await captureCreatePageVitals(page, nome, attId, 'upload_input_not_found_final');
+          // #region agent log
+          try { provisionAudit.append({ ts: Date.now(), event: 'dbg_robe_upload_input_not_found_after_trigger', nome: String(nome || ''), attId: String(attId || ''), url: (typeof page.url === 'function') ? String(page.url() || '') : '' }); } catch {}
+          // #endregion
+          // Antes de falhar, última checagem de bloqueio
+          const late = await detectLimitOverlayEverywhere(page, 1500).catch(()=>null);
+          if (late && late.blocked) {
+            await applyLimitPostingAndAbort({ page, nome, attId, where: 'no_file_input_overlay', overlaySnapshot: late });
+            return; // aborta por limit_posting como deve
+          }
+          // Última checagem semântica: ausência de input também pode ser "login_required" no fluxo do Robe.
+          try {
+            const lrNow = await detectLoginRequired(page).catch(() => ({ loginRequired: false }));
+            if (lrNow && lrNow.loginRequired === true) {
+              const rr = String((lrNow && lrNow.reason) || '').toLowerCase();
+              if (rr === 'probe_failed' || rr.startsWith('probe_failed')) {
+                try {
+                  provisionAudit.append({
+                    ts: Date.now(),
+                    event: 'dbg_robe_upload_probe_failed_retry',
+                    nome: String(nome || ''),
+                    attId: String(attId || ''),
+                    reason: String(lrNow.reason || ''),
+                    source: String(lrNow.domain || ''),
+                    url: (typeof page.url === 'function') ? String(page.url() || '') : ''
+                  });
+                } catch {}
+                throw makeRobeProbeFailedError('upload_input_probe_failed');
+              }
+              try {
+                provisionAudit.append({
+                  ts: Date.now(),
+                  event: 'dbg_robe_upload_login_required_detected',
+                  nome: String(nome || ''),
+                  attId: String(attId || ''),
+                  reason: String(lrNow.reason || ''),
+                  source: String(lrNow.domain || ''),
+                  url: (typeof page.url === 'function') ? String(page.url() || '') : ''
+                });
+              } catch {}
+              throw makeRobeLoginRequiredError(lrNow);
+            }
+          } catch (e) {
+            if (e && (e.ROBE_LOGIN_REQUIRED === true || e.ROBE_PROBE_FAILED === true)) throw e;
+          }
+          throw new Error('Campo para upload de foto não localizado (frames varridos).');
+        }
+        await waitBeforeComposeAction(composePlan, 'before_upload', { nome, attId, page });
+        const photoUpload = require('./photoUpload').watchPhotoUpload(page);
+        stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'upload_start', file: fotoNome });
+        let photoResult;
+        try {
+          await inputFoto.uploadFile(fotoPath);
+          photoResult = await photoUpload.wait();
+        } finally { photoUpload.cancel(); }
+        stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'photo_upload_result', ...photoResult });
+        if (!photoResult?.ok) throw new Error('photo_upload_unconfirmed:' + String(photoResult?.reason || 'unknown'));
+        fotoUploaded = true;
+        await sleep(jitter(250, 450));
+        completedFields.add('photos');
+      },
+      title: async () => {
+        // TÍTULO
+        await waitBeforeComposeAction(composePlan, 'before_title', { nome, attId, page });
+        await preencherTitulo(page, titulo);
+        stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'title_ok', value: titulo });
+        await sleep(jitter(120, 220));
+        completedFields.add('title');
+      },
+      price: async () => {
+        // PREÇO
+        await waitBeforeComposeAction(composePlan, 'before_price', { nome, attId, page });
+        await preencherPreco(page);
+        stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'price_ok', value: '0' });
+        completedFields.add('price');
+      },
+      category: async () => {
+        // CATEGORIA
+        await waitBeforeComposeAction(composePlan, 'before_category', { nome, attId, page });
+        const cat = selectedCategory = await selecionarCategoriaMoveis(page);
+        stepLog.appendJSONL(nome, 'robe', {
+          attempt: attId,
+          step: 'category_ok',
+          value: (cat && cat.value) ? cat.value : 'unknown',
+          method: (cat && cat.method) ? cat.method : 'unknown'
+        });
+        completedFields.add('category');
+      },
+      condition: async () => {
+        // CONDIÇÃO
+        await waitBeforeComposeAction(composePlan, 'before_condition', { nome, attId, page });
+        const cond = selectedCondition = await selecionarCondicaoNovo(page);
+        stepLog.appendJSONL(nome, 'robe', {
+          attempt: attId,
+          step: 'condition_ok',
+          value: (cond && cond.value) ? cond.value : 'unknown',
+          method: (cond && cond.method) ? cond.method : 'unknown'
+        });
+        completedFields.add('condition');
+      },
+      description: async () => {
+        let useItemDescriptionInAds = false;
+        try {
+          const cfgDesc = serverConfig.readServerConfigEffective();
+          useItemDescriptionInAds = !!(cfgDesc && cfgDesc.robe && cfgDesc.robe.useItemDescriptionInAds === true);
+        } catch {}
+        if (useItemDescriptionInAds) {
+          await waitBeforeComposeAction(composePlan, 'before_description', { nome, attId, page });
+          const descRes = await preencherDescricaoItem(page);
+          if (!descRes || descRes.ok !== true) {
+            throw new Error(`descricao_item_falhou:${String((descRes && descRes.reason) || 'unknown')}`);
+          }
+          stepLog.appendJSONL(nome, 'robe', {
+            attempt: attId,
+            step: 'description_ok',
+            len: Number(descRes.len || 0) || null
+          });
+        } else {
+          stepLog.appendJSONL(nome, 'robe', {
+            attempt: attId,
+            step: 'description_skipped',
+            reason: 'config_disabled'
+          });
+        }
+        completedFields.add('description');
       }
-      throw new Error('Campo para upload de foto não localizado (frames varridos).');
+    }, { onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row }) });
+    // A category render can reset condition. Repair only observed lost values,
+    // after the shuffled fields and before Location/Next/Publish.
+    if (!await _assertCategoriaApplied(page, selectedCategory.value)) {
+      selectedCategory = await selecionarCategoriaMoveis(page);
+      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'category_revalidated' });
     }
-    await waitBeforeComposeAction(composePlan, 'before_upload', { nome, attId, page });
-    const photoUpload = require('./photoUpload').watchPhotoUpload(page);
-    stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'upload_start', file: fotoNome });
-    let photoResult;
-    try {
-      await inputFoto.uploadFile(fotoPath);
-      photoResult = await photoUpload.wait();
-    } finally { photoUpload.cancel(); }
-    stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'photo_upload_result', ...photoResult });
-    if (!photoResult?.ok) throw new Error('photo_upload_unconfirmed:' + String(photoResult?.reason || 'unknown'));
-    fotoUploaded = true;
-    await sleep(jitter(250, 450));
-
-    // TÍTULO
-    const titulo = pickRandomItemTitulo();
-    await waitBeforeComposeAction(composePlan, 'before_title', { nome, attId, page });
-    await preencherTitulo(page, titulo);
-    stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'title_ok', value: titulo });
-    await sleep(jitter(120, 220));
-
-    // PREÇO
-    await waitBeforeComposeAction(composePlan, 'before_price', { nome, attId, page });
-    await preencherPreco(page);
-    stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'price_ok', value: '0' });
-
-    // CATEGORIA
-    await waitBeforeComposeAction(composePlan, 'before_category', { nome, attId, page });
-    const cat = await selecionarCategoriaMoveis(page);
-    stepLog.appendJSONL(nome, 'robe', {
-      attempt: attId,
-      step: 'category_ok',
-      value: (cat && cat.value) ? cat.value : 'unknown',
-      method: (cat && cat.method) ? cat.method : 'unknown'
-    });
-
-    // CONDIÇÃO
-    await waitBeforeComposeAction(composePlan, 'before_condition', { nome, attId, page });
-    const cond = await selecionarCondicaoNovo(page);
-    stepLog.appendJSONL(nome, 'robe', {
-      attempt: attId,
-      step: 'condition_ok',
-      value: (cond && cond.value) ? cond.value : 'unknown',
-      method: (cond && cond.method) ? cond.method : 'unknown'
-    });
-
-    let useItemDescriptionInAds = false;
-    try {
-      const cfgDesc = serverConfig.readServerConfigEffective();
-      useItemDescriptionInAds = !!(cfgDesc && cfgDesc.robe && cfgDesc.robe.useItemDescriptionInAds === true);
-    } catch {}
-    if (useItemDescriptionInAds) {
-      await waitBeforeComposeAction(composePlan, 'before_description', { nome, attId, page });
-      const descRes = await preencherDescricaoItem(page);
-      if (!descRes || descRes.ok !== true) {
-        throw new Error(`descricao_item_falhou:${String((descRes && descRes.reason) || 'unknown')}`);
-      }
-      stepLog.appendJSONL(nome, 'robe', {
-        attempt: attId,
-        step: 'description_ok',
-        len: Number(descRes.len || 0) || null
-      });
-    } else {
-      stepLog.appendJSONL(nome, 'robe', {
-        attempt: attId,
-        step: 'description_skipped',
-        reason: 'config_disabled'
-      });
+    if (!await require('./robeCategory').conditionApplied(page, selectedCondition.value)) {
+      selectedCondition = await selecionarCondicaoNovo(page);
+      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'condition_revalidated' });
     }
 
     // LOCALIZAÇÃO
@@ -5148,6 +5171,13 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_anuncio', skipped: true, reason: 'page_gone' });
     }
 
+    // Finish the optional work-tab tail before checkVirtus makes Aba 1 offline.
+    if (!preserveCreatePageForHuman && published && page && page !== postPublishSource && postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
+      await robeNavigationFlow.postPublish(page, {
+        confirmed: true,
+        onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row })
+      });
+    }
     if(published&&robeRailHandle?.withStage&&accountBrowser?.__ctVirtusProxy){
       try{const visit=await robeRailHandle.checkVirtus(accountBrowser.__ctVirtusProxy);stepLog.appendJSONL(nome,'robe',{step:'post_publish_virtus',...visit});}
       catch(error){stepLog.appendJSONL(nome,'robe',{step:'post_publish_virtus',ok:false,error:String(error.message||error)});}

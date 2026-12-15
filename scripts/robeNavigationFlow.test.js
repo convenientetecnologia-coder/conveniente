@@ -1,0 +1,143 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createNavigationFlow, FIELDS } = require('./robeNavigationFlow');
+
+function fixture(random = () => 0) {
+  let time = 0;
+  const moves = [], navigations = [], pauses = [], events = [];
+  const page = {
+    browser: () => null, isClosed: () => false,
+    mouse: { wheel: async row => moves.push(row.deltaY) },
+    goto: async url => navigations.push(new URL(url).pathname),
+    waitForFunction: async () => true,
+    evaluateHandle: async () => ({ asElement: () => null, dispose: async () => {} })
+  };
+  const flow = createNavigationFlow({ random, clock: () => time, sleep: async ms => { time += ms; pauses.push(ms); } });
+  return { flow, page, moves, navigations, pauses, events, onEvent: row => events.push(row), time: () => time };
+}
+
+test('the 100 weighted tickets give exactly 25/25/20/15/5/5/5 outcomes', () => {
+  const counts = Array(7).fill(0);
+  for (let ticket = 0; ticket < 100; ticket++) counts[createNavigationFlow({ random: () => ticket / 100 }).chooseFlow() - 1]++;
+  assert.deepEqual(counts, [25, 25, 20, 15, 5, 5, 5]);
+});
+
+test('waitRandom covers both interval endpoints and rejects invalid ranges', async () => {
+  const low = fixture(), high = fixture(() => 0.999999);
+  assert.equal(await low.flow.waitRandom(45, 140), 45);
+  assert.equal(await high.flow.waitRandom(45, 140), 140);
+  await assert.rejects(low.flow.waitRandom(20, 10), /invalid_navigation_interval/);
+});
+
+test('scroll uses 1–4 wheel events with upward and downward bounds', async () => {
+  const low = fixture(), high = fixture(() => 0.999999);
+  await low.flow.scrollPage(low.page);
+  await high.flow.scrollPage(high.page);
+  assert.deepEqual(low.moves, [-90]);
+  assert.deepEqual(high.moves, [620, 620, 620, 620]);
+  assert.equal(high.time(), 3 * 5500);
+});
+
+test('the upward direction is selected by exactly 30 of 100 tickets', async () => {
+  let up = 0;
+  for (let ticket = 0; ticket < 100; ticket++) {
+    const f = fixture(() => ticket / 100);
+    await f.flow.scrollPage(f.page, { count: 1 });
+    if (f.moves[0] < 0) up++;
+    assert.ok(f.moves[0] < 0 ? f.moves[0] >= -220 && f.moves[0] <= -90 : f.moves[0] >= 180 && f.moves[0] <= 620);
+  }
+  assert.equal(up, 30);
+});
+
+test('a missing menu produces one warning and direct composer fallback within five seconds', async () => {
+  const f = fixture(() => 0.3);
+  const result = await f.flow.prePublish(f.page, { onEvent: f.onEvent });
+  assert.deepEqual(result, { flow: 2, fallback: true });
+  assert.equal(f.navigations.at(-1), '/marketplace/create/item');
+  assert.equal(f.events.filter(row => row.step === 'navigation_warning').length, 1);
+  // Two downwards scrolls have one 2700ms interval before the 5000ms menu search.
+  assert.equal(f.time(), 7700);
+});
+
+test('the direct route never probes a menu or scrolls', async () => {
+  const f = fixture(() => 0.99);
+  f.page.evaluateHandle = () => assert.fail('menu lookup');
+  assert.deepEqual(await f.flow.prePublish(f.page), { flow: 7, fallback: false });
+  assert.deepEqual(f.navigations, ['/marketplace/create/item']);
+  assert.deepEqual(f.moves, []);
+});
+
+test('losing a proxy lease cannot trigger direct fallback or more interaction', async () => {
+  const f = fixture();
+  f.page.browser = () => ({ __ctIsolatedFlow: { proxyRequired: true, rail: { isProxyArmed: false, operationSnapshot: () => ({ closed: true, healthy: false }) } } });
+  await assert.rejects(f.flow.prePublish(f.page), /interaction_without_healthy_proxy_turn/);
+  assert.deepEqual(f.navigations, []);
+  assert.deepEqual(f.moves, []);
+});
+
+test('an expired operation budget prevents any page access', async () => {
+  const f = fixture();
+  f.page.browser = () => ({ __ctIsolatedFlow: { deadlineAt: Date.now() - 1 } });
+  await assert.rejects(f.flow.prePublish(f.page), /navigation_budget_exhausted/);
+  assert.deepEqual(f.navigations, []);
+});
+
+test('shuffle keeps exactly the six fields; location and publish never enter the shuffle', async () => {
+  const orders = new Set();
+  for (const rng of [() => 0, () => 0.4, () => 0.99999]) {
+    const f = fixture(rng), done = [];
+    const order = await f.flow.fillFields(Object.fromEntries(FIELDS.map(field => [field, async () => done.push(field)])));
+    assert.deepEqual([...order].sort(), [...FIELDS].sort());
+    assert.deepEqual(done, order);
+    orders.add(order.join(','));
+  }
+  assert.equal(orders.size, 3);
+});
+
+test('a failed field stops the sequence without pretending to publish or proceeding', async () => {
+  const f = fixture(() => 0.99999), done = [];
+  const actions = Object.fromEntries(FIELDS.map(field => [field, async () => { done.push(field); if (field === 'price') throw Error('field failure'); }]));
+  await assert.rejects(f.flow.fillFields(actions), /field failure/);
+  assert.deepEqual(done, ['photos', 'title', 'price']);
+  await assert.rejects(f.flow.fillFields({}), /missing_compose_action/);
+});
+
+test('post-publication A waits 8–15 seconds, without navigating or closing a tab itself', async () => {
+  const f = fixture();
+  assert.deepEqual(await f.flow.postPublish(f.page, { confirmed: true }), { ok: true, choice: 'A' });
+  assert.equal(f.time(), 8000);
+  assert.deepEqual(f.navigations, []);
+});
+
+for (const [rng, choice, destination, duration] of [[0.5, 'B', '/marketplace/you/selling', 16000], [0.99, 'C', '/', 17940]]) {
+  test('post-publication ' + choice + ' stays inside its timed scroll window', async () => {
+    const f = fixture(() => rng);
+    assert.deepEqual(await f.flow.postPublish(f.page, { confirmed: true }), { ok: true, choice });
+    assert.deepEqual(f.navigations, [destination]);
+    assert.equal(f.time(), duration);
+    assert.ok(f.moves.length > 0);
+  });
+}
+
+test('an unconfirmed publication never starts post-publication browsing', async () => {
+  const f = fixture();
+  assert.equal((await f.flow.postPublish(f.page)).skipped, true);
+  assert.equal(f.time(), 0);
+  assert.deepEqual(f.navigations, []);
+});
+
+test('renewal prelude has one wheel event and does not create a renewal task or navigate to ID', async () => {
+  const f = fixture();
+  assert.deepEqual(await f.flow.beforeRenewal(f.page), { ok: true });
+  assert.deepEqual(f.navigations, ['/marketplace']);
+  assert.equal(f.moves.length, 1);
+});
+
+test('a failed optional tail preserves the already confirmed publication and never retries it', async () => {
+  const f = fixture(() => 0.5);
+  f.page.goto = async () => { throw Error('ERR_CONNECTION_RESET'); };
+  const result = await f.flow.postPublish(f.page, { confirmed: true, onEvent: f.onEvent });
+  assert.equal(result.skipped, true);
+  assert.equal(f.events.filter(row => row.step === 'navigation_warning').length, 1);
+});
