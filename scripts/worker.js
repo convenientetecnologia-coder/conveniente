@@ -20827,6 +20827,12 @@ async function nurseTick() {
             const want = desired.perfis[n] || {};
             if(require('./accountProvisioningState').unready(want))continue;
             if (want.active !== true || controllers.has(n)) continue;
+            // A verified rest survives a worker restart. It must not hold
+            // the open-all lock while the scheduler deliberately keeps it closed.
+            if(directScheduleEnabled()){
+              const schedule=directVirtusScheduler.snapshot(n);
+              if(schedule.phase==='rest'&&schedule.lastCheckAt>0&&schedule.nextOpenAt>Date.now())continue;
+            }
             try {
               const rm = robeMeta[n] || {};
               if (rm.banned === true || rm.twoFactor === true || rm.marketplaceDisabled === true) continue;

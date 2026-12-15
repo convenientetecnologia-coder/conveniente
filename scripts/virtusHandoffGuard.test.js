@@ -4,6 +4,34 @@ const fs=require('node:fs'),vm=require('node:vm');
 const s=fs.readFileSync(require.resolve('./virtusDelta'),'utf8');
 const makeQueue=vm.runInNewContext('('+s.slice(s.indexOf('function createSerialQueue(opts)'),s.indexOf('\nasync function loadCookies('))+')',{setTimeout,clearTimeout});
 const tick=()=>new Promise(setImmediate);
+test('the real FIFO releases the probe itself before the scheduler checks for other work',async()=>{
+ // A VM from another realm wraps the promise and adds an artificial turn.
+ const q=vm.runInThisContext('('+s.slice(s.indexOf('function createSerialQueue(opts)'),s.indexOf('\nasync function loadCookies('))+')')();
+ const {EventEmitter}=require('node:events'),browser=new EventEmitter();
+ browser.isConnected=()=>true;
+ let now=1000000,closed=0,reads=0;
+ const scheduler=require('./virtusDirectScheduler').create({
+   clock:()=>now,readState:()=>({}),saveState:()=>{},setTimer:()=>({}),clearTimer:()=>{}
+ });
+ const h=scheduler.attach({nome:'real-fifo',browser,
+   isBusy:()=>q.isRunning()||q.getDepth()>0,
+   probe:()=>q(async()=>{reads++;return {ready:true,pending:false}}),
+   close:async()=>{closed++}});
+ await h.tick();now+=16000;await h.tick();
+ assert.equal(reads,2);assert.equal(closed,1);assert.equal(h.snapshot().phase,'rest');
+});
+test('a new job behind the idle probe still inhibits closure',async()=>{
+ const q=vm.runInThisContext('('+s.slice(s.indexOf('function createSerialQueue(opts)'),s.indexOf('\nasync function loadCookies('))+')')();
+ const b=new (require('node:events').EventEmitter)();b.isConnected=()=>true;
+ let now=1000000,closed=0,reads=0,release;
+ const task=new Promise(r=>{release=r;});
+ const scheduler=require('./virtusDirectScheduler').create({clock:()=>now,readState:()=>({}),saveState:()=>{},setTimer:()=>({}),clearTimer:()=>{}});
+ const h=scheduler.attach({nome:'next-job',browser:b,isBusy:()=>q.isRunning()||q.getDepth()>0,
+   probe:()=>q(async()=>{if(++reads===2)q(()=>task,{priority:'reply'});return {ready:true,pending:false}}),
+   close:async()=>{closed++;}});
+ await h.tick();now+=16000;await h.tick();assert.equal(closed,0);
+ release();await tick();await h.tick();assert.equal(closed,1);
+});
 test('a drain fences new actions and lets the running send finish before pause',async()=>{
  const q=makeQueue(),events=[];let finish;
  const sent=q(async()=>{await new Promise(r=>finish=r);events.push('sent')},{priority:'reply'});

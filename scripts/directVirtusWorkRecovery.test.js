@@ -1,6 +1,16 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync(require.resolve('./worker'),'utf8');
+test('a confirmed rest across restart does not keep the fleet waiting, initial jitter and expired rest still count',()=>{
+ const start=source.indexOf('if (want.active !== true || controllers.has(n)) continue;',source.indexOf('let ramDeniedPending = []'));
+ const end=source.indexOf('const rm = robeMeta[n]',start);
+ assert(start>0&&end>start);
+ const probe=vm.runInNewContext('(direct,s)=>{let count=0;const directScheduleEnabled=()=>direct,directVirtusScheduler={snapshot:()=>s,mayOpen:()=>s.nextOpenAt<=Date.now()},controllers=new Map(),want={active:true};for(const n of ["fixture"]){'+source.slice(start,end).replace(/try\s*\{\s*$/,'')+'count++;}return count;}',{Date});
+ const rest={phase:'rest',lastCheckAt:Date.now()-30000,nextOpenAt:Date.now()+100000};
+ assert.equal(probe(true,rest),0);
+ for(const other of [{lastCheckAt:0},{nextOpenAt:Date.now()-1},{phase:'hot'}])assert.equal(probe(true,{...rest,...other}),1);
+ assert.equal(probe(false,rest),1);
+});
 test('sleeping Virtus does not freeze the independent Robe clock or postpone a due posting',async()=>{
  const a=source.indexOf('async function normalizeCooldown('),b=source.indexOf('\nfunction _robeBlockedByFromMeta',a);let man={robeCooldownUntil:Date.now()+60000},writes=0;
  const normalize=vm.runInNewContext(source.slice(a,b)+';normalizeCooldown',{Date,Math,Number,controllers:new Map(),robeMeta:{},directRobeClockRuns:()=>true,manifestStore:{read:async()=>man,update:async(n,fn)=>{writes++;man=fn(man)}},require:()=>({holdUntil:()=>0}),issues:{append:async()=>{}},releaseLimitPostingIfExpired:async()=>{}});

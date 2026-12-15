@@ -23,7 +23,11 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
     if(p.snapshot().phase==='hot'&&p.hotActive())return;
     s.busy=true;const revision=s.revision;
     try{
-     const read=await probe();if(s.closed||revision!==s.revision||await isBusy())return;
+     const read=await probe();
+     // The FIFO resolves the reader one microtask before its own finally
+     // updates depth/running. Let it finish, then recheck real competing work.
+     await Promise.resolve();
+     if(s.closed||revision!==s.revision||await isBusy())return;
      if(read?.ready!==true){s.settledAt=null;onEvent({nome,event:'direct_virtus_inbox_unconfirmed',reason:read?.reason||'not_ready'});return;}
      if(read.pending){s.settledAt=null;p.checked({ready:true,pending:true});persist(nome);return;}
      if(s.settledAt===null){s.settledAt=clock();return;}
