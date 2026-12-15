@@ -2447,77 +2447,19 @@ module.exports = (app, workerClient, fileStore) => {
   app.post('/api/perfis/open-all-24h', async (req, res) => {
     const issues = require('./issues.js');
     const op = String(req.headers['x-operator'] || 'bulk_open_all');
-    let lockOwner = null;
-    let independentProxy = false;
-    const releaseOpenAllLock = () => { if (!independentProxy && lockOwner) provisionLock.release({ owner: String(lockOwner) }); };
-
+    // Opening is a set of intents, never a lock on the whole server.
+    const lockOwner = 'open_all_dispatch:' + Date.now();
+    const checkDispatch = () => {
+      const current = provisionLock.get();
+      if (!current?.active) return;
+      const owner = String(current.lock?.owner || '');
+      const kind = String(current.lock?.meta?.kind || '');
+      if (kind === 'stock_provision' || (!kind && /^stock_provision:/.test(owner))) return;
+      throw new Error('open_all_lock_busy owner=' + owner);
+    };
     try {
-      independentProxy = serverConfig.readServerConfigEffective().virtus?.proxyEnabled === true;
-      // 0) Lock global: pausa Virtus/Robe durante o mapeamento (open_all_map).
-      // - Evita que login_remediate/virtus/robe rodem durante a abertura e baguncem o estado/ordem.
-      // - O nurse continua abrindo/probando 1 por vez (owner atravessa o lock).
-      lockOwner = `open_all_map:${Date.now()}`;
-      if (independentProxy) {
-        const current = provisionLock.get();
-        const kind = String(current?.lock?.meta?.kind || '');
-        const owner = String(current?.lock?.owner || '');
-        if (current?.active && !/^(stock_provision|open_all_map)$/.test(kind) && !/^(stock_provision:|open_all_map:)/.test(owner)) {
-          return res.json({ ok: false, error: 'open_all_lock_busy owner=' + owner });
-        }
-      } else {
-      try {
-        // TTL curto e renovável: workers fazem keepalive enquanto houver perfis do shard a abrir.
-        const ttl0 = Math.max(60_000, Number(process.env.OPEN_ALL_LOCK_TTL_MS || (2 * 60 * 1000)) || (2 * 60 * 1000));
-        const lk = provisionLock.tryAcquire({ owner: lockOwner, ttlMs: ttl0, meta: { kind: 'open_all_map', by: op.slice(0, 120) } });
-        if (!lk || !lk.ok) {
-          const curLock = lk && lk.lock ? lk.lock : null;
-          const curOwner = curLock && curLock.owner ? String(curLock.owner) : '';
-          const curKind = (curLock && curLock.meta && curLock.meta.kind) ? String(curLock.meta.kind) : '';
-          const isOpenAllLock = !!(curOwner && /^open_all_map:/i.test(curOwner)) || (curKind === 'open_all_map');
-
-          // Idempotência enterprise: se já existe um open_all em andamento, NÃO devolver erro.
-          // Isso evita “nada aconteceu” + 2º clique virar falha.
-          if (lk && lk.error === 'busy' && isOpenAllLock && curOwner) {
-            try {
-              const desiredNow = fileStore.readJsonSafe(fileStore.desiredPath, { perfis: {} }) || {};
-              const oa = (desiredNow && desiredNow._openAll && typeof desiredNow._openAll === 'object') ? desiredNow._openAll : null;
-              const oaActive = !!(oa && oa.active === true);
-              const oaOwner = oa ? String(oa.lockOwner || oa.op || '') : '';
-              if (oaActive && oaOwner && oaOwner === curOwner) {
-                try {
-                  if (require('./cellLifecycle.js').isCellsStopped()) {
-                    return res.json({ ok: false, error: 'cells_stopped', alreadyRunning: false });
-                  }
-                } catch {}
-                try { require('./bootIntent.js').clearHumanHold({ by: op }); } catch {}
-                return res.json({
-                  ok: true,
-                  alreadyRunning: true,
-                  lockOwner: curOwner,
-                  sinceMs: Number(curLock && curLock.sinceMs || 0) || 0,
-                  untilMs: Number(curLock && curLock.untilMs || 0) || 0
-                });
-              }
-
-              // Stale recovery (safe): lock open_all_map existe mas desired._openAll não está ativo
-              // (ou aponta para outro owner) => liberar e tentar novamente 1x.
-              try { provisionLock.release({ force: true }); } catch {}
-              const lk2 = provisionLock.tryAcquire({ owner: lockOwner, ttlMs: ttl0, meta: { kind: 'open_all_map', by: op.slice(0, 120) } });
-              if (!lk2 || !lk2.ok) {
-                const curOwner2 = lk2 && lk2.lock && lk2.lock.owner ? String(lk2.lock.owner) : curOwner;
-                return res.json({ ok: false, error: `open_all_lock_busy${curOwner2 ? ` owner=${curOwner2}` : ''}` });
-              }
-            } catch {}
-          }
-
-          return res.json({ ok: false, error: `open_all_lock_busy${curOwner ? ` owner=${curOwner}` : ''}` });
-        }
-      } catch (e) {
-        return res.json({ ok: false, error: `open_all_lock_error ${(e && e.message) || String(e)}` });
-      }
-
-      }
-
+      const independentProxy = serverConfig.readServerConfigEffective().virtus?.proxyEnabled === true;
+      checkDispatch();
       const startedGen = readEncerrarGen(fileStore);
       if (isAutomaticOpenAllOperator(op)) {
         let holdStop = false;
@@ -2528,7 +2470,6 @@ module.exports = (app, workerClient, fileStore) => {
         let latch = false;
         try { latch = require('./cellLifecycle.js').isCellsStopped(); } catch {}
         if (holdStop || latch) {
-          try { releaseOpenAllLock(); } catch {}
           return res.json({ ok: false, error: 'human_hold_stop_workers' });
         }
       }
@@ -2567,17 +2508,17 @@ module.exports = (app, workerClient, fileStore) => {
           err.code = 'cancelled_by_encerrar';
           throw err;
         }
+        checkDispatch();
         desired._cellsStopped = false;
         try { fileStore.clearBootStartClosedOnOpen(desired, op); } catch {}
         desired.perfis = desired.perfis || {};
-        // Sequencer global de abertura (ordem do dashboard/perfis.json):
-        // - um único perfil "inFlight" por vez, para o usuário acompanhar.
-        // - workers coordenam via desired.json (cross-process).
+        // Track progress without suspending accounts that are already ready.
         const batchNames=independentProxy?[...new Set([...eligibleNames,...Object.keys(cadastroDesired.perfis||{}).filter(n=>cadastroDesired.perfis[n]?.provisioningPending&&!cadastroDesired.perfis[n]?.humanHold)])]:eligibleNames;
         const queueDone = batchNames.length === 0;
         desired._openAll = {
           active: !queueDone,
-          mode: independentProxy ? 'proxy_bootstrap' : 'mapped',
+          mode: independentProxy ? 'proxy_bootstrap' : 'direct_independent',
+          independent: true,
           startedAt: Date.now(),
           doneAt: queueDone ? Date.now() : undefined,
           idx: 0,
@@ -2601,14 +2542,13 @@ module.exports = (app, workerClient, fileStore) => {
         for (const p of perfisArr) {
           if (!p || !p.nome) continue;
           const nome = p.nome;
-          if (cadastroDesired.perfis?.[nome]?.provisioningPending === true || ['blocked','failed'].includes(cadastroDesired.perfis?.[nome]?.provisioningResult?.state)) continue;
+          const current = desired.perfis[nome];
+          if (current?.humanHold || current?.provisioningPending || ['blocked','failed'].includes(current?.provisioningResult?.state)) continue;
           if (eligibleSet.has(nome)) {
             desired.perfis[nome] = {
               ...(desired.perfis[nome] || {}),
               active: true,
-              // Durante mapeamento, manter Virtus pausado.
-              // O probe decide quais ficam virtus='on' (ok), mas o provision_lock segura a execução até o fim.
-              virtus: independentProxy ? 'on' : 'off',
+              virtus: 'on',
               humanHold: false
             };
           } else {
@@ -2625,14 +2565,12 @@ module.exports = (app, workerClient, fileStore) => {
       }, { resumeCells: true });
       } catch (eWrite) {
         if (/cancelled_by_encerrar/.test(String((eWrite && eWrite.code) || (eWrite && eWrite.message) || ''))) {
-          try { releaseOpenAllLock(); } catch {}
           return res.json({ ok: false, error: 'cancelled_by_encerrar' });
         }
         throw eWrite;
       }
 
       if (readEncerrarGen(fileStore) !== startedGen) {
-        try { releaseOpenAllLock(); } catch {}
         return res.json({ ok: false, error: 'cancelled_by_encerrar' });
       }
 
@@ -2657,7 +2595,6 @@ module.exports = (app, workerClient, fileStore) => {
           if (workerClient && typeof workerClient.haltRespawn === 'function') workerClient.haltRespawn();
           else if (workerClient && typeof workerClient.beginStop === 'function') workerClient.beginStop();
         } catch {}
-        try { releaseOpenAllLock(); } catch {}
         return res.json({ ok: false, error: 'cancelled_by_encerrar' });
       }
 
@@ -2673,7 +2610,6 @@ module.exports = (app, workerClient, fileStore) => {
 
       // Se não há ninguém elegível, libera o lock imediatamente (missão concluída: nada a abrir).
       if (eligibleNames.length === 0) {
-        try { releaseOpenAllLock(); } catch {}
         try {
           provisionAudit.append({
             ts: Date.now(),
@@ -2721,11 +2657,7 @@ module.exports = (app, workerClient, fileStore) => {
         });
       } catch {}
 
-      // 2) Ack rápido (ULTRA enterprise) + sequência estrita:
-      // - Não manter o HTTP pendurado.
-      // - NÃO iniciar activates em paralelo aqui.
-      // A abertura real fica 100% a cargo do NURSE tick (que já tem MAX_OPEN_CONCURRENCY=1),
-      // garantindo: Messenger OK -> Robe OK/erro -> próximo.
+      // Acknowledge dispatch only. Runtime evidence is reported by each worker.
       try { require('./bootIntent.js').clearHumanHold({ by: op }); } catch {}
       return res.json({
         ok: true,
@@ -2737,7 +2669,6 @@ module.exports = (app, workerClient, fileStore) => {
 
     } catch (e) {
       // Se falhou após adquirir o lock, liberar (best-effort).
-      try { if (lockOwner) releaseOpenAllLock(); } catch {}
       return res.json({ ok: false, error: (e && e.message) || String(e) });
     }
   });

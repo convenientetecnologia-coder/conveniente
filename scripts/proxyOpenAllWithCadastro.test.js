@@ -12,9 +12,13 @@ test('proxy open-all starts eligible accounts alongside cadastro without acquiri
  const r=await invoke();assert.equal(r.response.ok,true);assert.equal(r.response.total,1);assert.equal(r.acquires,0);assert.equal(r.releases,0);assert.equal(r.desired.perfis.ready.active,true);assert.equal(r.desired.perfis.ready.virtus,'on');assert.equal(r.desired._autoOpen.enabled,true);assert.equal(r.desired._openAll.active,true);assert.equal(r.desired._openAll.mode,'proxy_bootstrap');
  assert.equal(r.desired.perfis.pending.active,true);assert.equal(r.desired.perfis.pending.provisioningPending,true);assert.equal(r.desired.perfis.pending.humanHold,true);
 });
-test('close-all still blocks proxy opening; direct mode keeps its existing global lock protection',async()=>{
- const closed=await invoke({kind:'close_all'});assert.equal(closed.response.ok,false);assert.match(closed.response.error,/open_all_lock_busy/);assert.equal(closed.desired.perfis.ready.active,false);assert.equal(closed.releases,0);
- const direct=await invoke({proxy:false});assert.equal(direct.response.ok,false);assert.equal(direct.acquires,1);assert.equal(direct.releases,0);
+test('direct and proxy keep ready accounts independent during cadastro, respecting shutdown',async()=>{
+ for(const proxy of [false,true]){
+  const closed=await invoke({proxy,kind:'close_all'});assert.equal(closed.response.ok,false);assert.match(closed.response.error,/open_all_lock_busy/);assert.equal(closed.desired.perfis.ready.active,false);assert.equal(closed.releases,0);
+  const r=await invoke({proxy});assert.equal(r.response.ok,true);assert.equal(r.acquires,0);assert.equal(r.releases,0);
+  assert.equal(r.desired._openAll.mode,proxy?'proxy_bootstrap':'direct_independent');assert.equal(r.desired._openAll.independent,true);
+  assert.equal(r.desired.perfis.ready.virtus,'on');assert.equal(r.desired.perfis.pending.virtus,'off');assert.equal(r.desired.perfis.pending.humanHold,true);
+ }
 });
 test('stock lock exempts independent openings of accounts whose cadastro is complete on either network',()=>{
  const {mayOpenAlongsideStock}=require('./virtusProxyOpenQueue');assert.equal(mayOpenAlongsideStock({proxy:true,pending:false,kind:'stock_provision'}),true);

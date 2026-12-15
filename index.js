@@ -4386,6 +4386,7 @@ function __buildServerEventTelemetry(status) {
     perfisCount: perfis.length,
     activeCount: perfis.filter((p) => p && p.active).length,
     workingCount: perfis.filter((p) => p && p.trabalhando).length,
+    activity: require('./scripts/independentOpening').summary(perfis),
     sourceTs: Number(status && status.ts) || Date.now(),
     source: 'api_status',
     fotosCount,
@@ -4764,6 +4765,7 @@ async function __serverEventBridgeTick(reason) {
     const countsChanged = !!(statusHasHud && prevQuick && telemetry.quick && (
       Number(prevQuick.activeCount || 0) !== Number(telemetry.quick.activeCount || 0) ||
       Number(prevQuick.workingCount || 0) !== Number(telemetry.quick.workingCount || 0) ||
+      JSON.stringify(prevQuick.activity) !== JSON.stringify(telemetry.quick.activity) ||
       Number(prevQuick.perfisCount || 0) !== Number(telemetry.quick.perfisCount || 0)
     ));
     const identitySig = statusHasHud ? __serverEventIdentitySig(status) : __serverEventLastIdentitySig;

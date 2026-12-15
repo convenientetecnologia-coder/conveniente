@@ -5576,7 +5576,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
   let sweepIdleHook = null;
   const proxySession=browser.__ctVirtusProxy||null;
   const serialQueue = createSerialQueue({
-    isBlocked:()=>!!proxySession&&require('./proxyOpenBatch').holds(),
+    isBlocked:()=>!!proxySession&&require('./proxyOpenBatch').holds(nome),
     onJobIdle: () => { try { if (typeof sweepIdleHook === "function") sweepIdleHook(); } catch {} }
   });
   // Cancel ungranted passive admission before joining the runtime FIFO; doing
@@ -7156,7 +7156,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
   // A escuta de rede + fila/ingest stateless são responsabilidade exclusiva do `worker.js`.
 
   let proxyObserverVersion;
-  if(proxySession){proxySession.finishBoot();proxyObserverVersion=proxySession.startObserver({prepareInbox:()=>prepareProxyInbox(page,cfg.proxyHealthCheck),canObserve:()=>{enqueue.wake();return running&&epochOk()&&!enqueue.isRunning()&&!require('./proxyOpenBatch').holds()},describeGuard:()=>({running,epochOk:epochOk(),queueRunning:enqueue.isRunning(),queueDepth:enqueue.getDepth(),queuePaused:enqueue.isPaused()})})}
+  if(proxySession){proxySession.finishBoot();proxyObserverVersion=proxySession.startObserver({prepareInbox:()=>prepareProxyInbox(page,cfg.proxyHealthCheck),canObserve:()=>{enqueue.wake();return running&&epochOk()&&!enqueue.isRunning()&&!require('./proxyOpenBatch').holds(nome)},describeGuard:()=>({running,epochOk:epochOk(),queueRunning:enqueue.isRunning(),queueDepth:enqueue.getDepth(),queuePaused:enqueue.isPaused()})})}
 
   let cityCache = { at: 0, value: null };
   let cityTimer = null;

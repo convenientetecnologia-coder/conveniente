@@ -8042,6 +8042,7 @@ function buildStatusSnap() {
   try {
     return Object.assign({}, BUILD_INFO, {
       hybridPolicy: 'direct-handoff-v1',
+      openingPolicy: 'independent-v1',
       virtusSchedulePolicy: 'sao-paulo-inbound24-v1',
       pid: process.pid,
       cwd: process.cwd(),
@@ -9131,6 +9132,7 @@ async function activateOnce(nome, source = '', operator = '', {networkPurpose='a
 
         robeMeta[nome] = robeMeta[nome] || {};
         robeMeta[nome].activatedAt = Date.now();
+        robeMeta[nome].profileRetry = null;
         robeMeta[nome].ramHist = [];
         robeMeta[nome].cpuHistory = [];
         robeMeta[nome].lastWarn = null;
@@ -11476,7 +11478,7 @@ async function startRobeDynamic(browser, nome, robePauseMs, workingNow, photoDel
   if(isProfileHumanHeld(nome))return {ok:false,error:'profile_in_human_mode'};
   const identityHold=require('./marketplaceIdentityState').holdUntil(await manifestStore.read(nome)||{});
   if(identityHold>Date.now())return {ok:false,skipped:true,reason:'identity_review_24h',nextAt:identityHold};
-  if(browser?.__ctVirtusProxy&&require('./proxyOpenBatch').holds())return {ok:false,blocked:true,error:'host_opening_batch'};
+  if(browser?.__ctVirtusProxy&&require('./proxyOpenBatch').holds(nome))return {ok:false,blocked:true,error:'host_opening_batch'};
   const authFlags=await readAccountFlags(nome);
   if(authFlags?.loginRequired===true){
     queueAutoLoginRemediate(nome,{reason:require('./proxyHealthFlags').loginReason(authFlags)||'login_required',source:'robe_auth_preflight',immediate:true});
@@ -15772,10 +15774,10 @@ const handlers = {
     if(require('./deltaFinalCollectState').blocked(String(nome||''),String(thread_key||''),require('./deltaFinalCollectState').issuedAt(client_message_id)))return {ok:false,status:'canceled_final_collect',error:'final_collect_deadline'};
     const boot = await __deltaAwaitHostBootReady();
     if (!boot.ready) return { ok: false, error: 'host_boot_not_ready' };
-    if(require('./proxyOpenBatch').holds())return {ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'};
+    if(require('./proxyOpenBatch').holds(nome))return {ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'};
     if(String(nome||'').trim()&&String(thread_key||'').trim()&&String(texto_resposta||'').trim())await wakeDirectForTask(String(nome).trim());
     return admitDeltaReply(nome,()=>priorityProfileAction(nome,'reply', async () => {
-      if(require('./proxyOpenBatch').holds())return {ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'};
+      if(require('./proxyOpenBatch').holds(nome))return {ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'};
       const n = String(nome || '').trim();
       const tk = String(thread_key || '').trim();
       const tr = String(texto_resposta || '').replace(/\r/g, '');
@@ -18085,13 +18087,16 @@ const robeSessionSummary = await (async () => {
   }
 })();
 
-const accountWork=require('./accountWorkStatus').assess({ctrl:controllers.get(nome),want:desiredSnap?.perfis?.[nome]||{},flags:{...man?.accountFlags,loginRequired,loginReason,loginRemediateFailed,loginRemediateFailedReason},loginFlow:man?.loginFlow,authenticatedAt:man?.lastRobeSubmission?.confirmedAt,batchHeld:require('./proxyOpenBatch').holds()});
+const accountWork=require('./accountWorkStatus').assess({ctrl:controllers.get(nome),want:desiredSnap?.perfis?.[nome]||{},flags:{...man?.accountFlags,loginRequired,loginReason,loginRemediateFailed,loginRemediateFailedReason},loginFlow:man?.loginFlow,authenticatedAt:man?.lastRobeSubmission?.confirmedAt,batchHeld:require('./proxyOpenBatch').holds(nome)});
 perfis.push({
   nome,
   label: p.label || null,
   cidade: p.cidade,
   uaPresetId: p.uaPresetId,
   active: controllers.has(nome),
+  openingNow: !!(directOpeningCoordinator.running.has(nome)||proxyOpeningCoordinator.running.has(nome)||opening[nome]||
+    (accountWork.reason==='automation_stopped' && !controllers.get(nome)?.humanControl && Date.now()-(robeMeta[nome]?.activatedAt||0)<60000)),
+  profileRetry: !controllers.has(nome)&&desiredSnap?.perfis?.[nome]?.active&&!desiredSnap?.perfis?.[nome]?.humanHold?robeMeta[nome]?.profileRetry||null:null,
   trabalhando: accountWork.working,
   workStatus: !controllers.has(nome)&&directScheduleEnabled()&&!directVirtusScheduler.mayOpen(nome)?'virtus_rest_scheduled':accountWork.reason,
   browserNetwork: (()=>{
@@ -18176,7 +18181,7 @@ perfis.push({
   reopenAt: robeMeta[nome]?.reopenAt || null,
   manifestStatus,
   closingReason: robeMeta[nome]?.closingReason || null,
-  proxyOpening: proxyOpeningEnabled()?{inFlight:proxyOpeningCoordinator.running.has(nome),readiness:proxyOpenReadiness.snapshot(),localLimit:proxyOpeningCoordinator.limit,batchHeld:require('./proxyOpenBatch').holds()}:null,
+  proxyOpening: proxyOpeningEnabled()?{inFlight:proxyOpeningCoordinator.running.has(nome),readiness:proxyOpenReadiness.snapshot(),localLimit:proxyOpeningCoordinator.limit,batchHeld:require('./proxyOpenBatch').holds(nome)}:null,
   proxyWaiting: require('./carrierV2/accountOperation').getWaiting(nome),
   virtusProxy: controllers.get(nome)?.browser?.__ctVirtusProxy?.snapshot() || null,
   cadastroProxy: controllers.get(nome)?.browser?.__ctCadastroProxy?.snapshot() || null,
@@ -18932,9 +18937,13 @@ function rememberCheapTabScan(tabs, url, now, patch) {
   tabs[u] = Object.assign({ url: u, lastHeavyAt: now }, patch || {});
 }
 
-const MAX_OPEN_CONCURRENCY = 1;
+const openingPolicy = require('./independentOpening');
+const directOpeningCoordinator = new (require('./virtusProxyOpenQueue').ProxyOpeningCoordinator)({
+  // Two bounded tasks allow one slow launch while the other makes progress.
+  // Chrome launches still pass through the host-wide launch spacer.
+  limit: 2, cooldownMs: 15000
+});
 const OPEN_ALL_SETTLE_MS = Math.max(15_000, Math.min(90_000, Number(process.env.OPEN_ALL_SETTLE_MS || 55000) || 55000));
-let slotsInUse = 0;
 const proxyOpeningCoordinator=new (require('./virtusProxyOpenQueue').ProxyOpeningCoordinator)({limit:2,onResult:(nome,result)=>{robeMeta[nome]=robeMeta[nome]||{};robeMeta[nome].lastProxyOpenResult={at:Date.now(),ok:result?.ok===true,error:result?.error||null};try{provisionAudit.append({ts:Date.now(),event:'proxy_open_independent_result',nome,ok:result?.ok===true,error:result?.error||null})}catch{}}});
 const proxyOpenReadiness=new (require('./virtusProxyOpenReadiness').ProxyOpenReadiness)({probe:async()=>{
  const account=require('./carrierV2/accountOperation');await account.ensureConfig();
@@ -18943,7 +18952,6 @@ const proxyOpenReadiness=new (require('./virtusProxyOpenReadiness').ProxyOpenRea
 }});
 let proxyOpenModeCache={at:0,value:false};
 function proxyOpeningEnabled(){const now=Date.now();if(now-proxyOpenModeCache.at<1000)return proxyOpenModeCache.value;try{proxyOpenModeCache={at:now,value:require('./serverConfig').readServerConfigEffective().virtus?.proxyEnabled===true}}catch{proxyOpenModeCache={at:now,value:false}}return proxyOpenModeCache.value}
-const OPEN_ACTIVATION_DELAY_MS = parseInt(process.env.OPEN_ACTIVATION_DELAY_MS || '1200', 10);
 const SUPERVISOR_SLOT_HOLD_MS = Math.max(5000, parseInt(process.env.SUPERVISOR_SLOT_HOLD_MS || '30000', 10) || 30000);
 const SUPERVISOR_OTHER_HOLD_MS = Math.max(5000, parseInt(process.env.SUPERVISOR_OTHER_HOLD_MS || '12000', 10) || 12000);
 const ACTIVATE_RAM_HOLD_MS = Math.max(5000, parseInt(process.env.ACTIVATE_RAM_HOLD_MS || '15000', 10) || 15000);
@@ -20010,7 +20018,7 @@ function isOpenAllSessionActive(desiredHint = null) {
   try {
     const d = desiredHint || readDesiredForNurse();
     const oa = d && d._openAll && typeof d._openAll === 'object' ? d._openAll : null;
-    return !!(oa && oa.active === true);
+    return !!(oa && oa.active === true && !oa.independent);
   } catch {
     return false;
   }
@@ -20463,13 +20471,14 @@ function kickCadastroRetry() {
   if (cadastroRetryBusy) return;
   let desired;
   try { desired = readJsonFile(desiredPath, { perfis: {} }); } catch { return; }
-  if (desired && desired._openAll && desired._openAll.active === true && !proxyOpeningEnabled()) return;
+  if (desired?._openAll?.active && !desired._openAll.independent && !proxyOpeningEnabled()) return;
   try { if (provisionLock.isActive()) return; } catch { return; }
   const state = require('./accountProvisioningState');
   const stillOpening = Object.keys((desired && desired.perfis) || {}).some((nome) => {
     if (!inShard(nome)) return false;
     const w = desired.perfis[nome] || {};
     if (w.active !== true || w.humanHold === true || state.unready(w) || controllers.has(nome)) return false;
+    if (robeMeta[nome]?.profileRetry || (directScheduleEnabled() && !directVirtusScheduler.mayOpen(nome))) return false;
     const held = Number((robeMeta[nome] && robeMeta[nome].activationHeldUntil) || 0) || 0;
     return held <= Date.now();
   });
@@ -20528,12 +20537,26 @@ async function nurseTick() {
       }
     }
     for(const [n]of controllers){const f=await readAccountFlags(n);if(require('./terminalAccountPolicy').reason(f))scheduleTerminalBrowserClose(n,f);}
-    if(proxyOpeningEnabled()){
-      const before=readJsonFile(desiredPath,{perfis:{}});
+    if(terminalSnapshot._openAll?.active && terminalSnapshot._openAll.mode==='mapped'){
+      const owner=terminalSnapshot._openAll.lockOwner;
+      let changed=false;
+      await fileStore.withDesiredFileLockUpdate(d=>{
+        changed=openingPolicy.upgrade(d,owner,Number(terminalSnapshot._encerrarGen||0));
+        return d;
+      });
+      if(changed){
+        provisionLock.release({owner});
+        invalidateNurseDesiredCache();
+        try{provisionAudit.append({ts:Date.now(),event:'open_all_mapped_retired'})}catch{}
+      }
+    }
+    if(proxyOpeningEnabled()||(terminalSnapshot._openAll?.active&&terminalSnapshot._openAll.mode==='direct_independent')){
+      const before=terminalSnapshot;
       if(before._openAll?.mode==='proxy_independent'&&!before._openAll.doneAt&&before._autoOpen?.enabled&&!before._cellsStopped){
         await fileStore.withDesiredFileLockUpdate(d=>{if(d._openAll?.mode==='proxy_independent'&&!d._openAll.doneAt){d._openAll.mode='proxy_bootstrap';d._openAll.active=true;d._openAll.progress={};}return d});
       }
-      await require('./proxyOpenBatch').reconcile({snapshot:readJsonFile(desiredPath,{perfis:{}}),allow:inShard,
+      const snapshot=before._openAll?.mode==='proxy_independent'?readJsonFile(desiredPath,{perfis:{}}):before;
+      await require('./proxyOpenBatch').reconcile({snapshot,allow:inShard,
         update:fn=>fileStore.withDesiredFileLockUpdate(fn),audit:row=>provisionAudit.append(row),
         observe:async(n,w,startedAt)=>{
           if(w.provisioningPending)return {state:'waiting',reason:'cadastro_pending'};
@@ -20541,6 +20564,12 @@ async function nurseTick() {
           if(terminal||w.humanHold||['blocked','failed'].includes(w.provisioningResult?.state))return {state:'blocked',reason:terminal||w.provisioningResult?.reason||'human_hold'};
           if(!w.active&&!controllers.has(n))return {state:'blocked',reason:'account_inactive'};
           const c=controllers.get(n),session=c?.browser?.__ctVirtusProxy;
+          if(!session&&snapshot._openAll?.mode==='direct_independent'){
+            const pending=directOpeningCoordinator.running.has(n)||isProfileOpening(n);
+            const online=!!(c?.virtus&&c.trabalhando&&isLiveBrowserCtrl(c)&&!c.configurando&&!c.humanControl);
+            return openingPolicy.observe({online,opening:pending,retry:robeMeta[n]?.profileRetry,
+              schedule:!c&&directScheduleEnabled()?directVirtusScheduler.snapshot(n):null});
+          }
           const startup=session?.snapshot().bootstrapOutcome;
           if(startup?.at>=startedAt)return {state:startup.ok?'ready':'deferred',reason:startup.ok?'inbox_verified_offline':startup.reason||'startup_incomplete'};
           if(session?.snapshot().startupFinished&&!session.snapshot().operationId&&!c.configurando&&!isProfileOpening(n)){
@@ -20799,13 +20828,13 @@ async function nurseTick() {
 
     // ===== OPEN-ALL (sequência) — manter lock vivo e finalizar automaticamente =====
     // Modelo:
-    // - /api/perfis/open-all-24h cria desired._openAll.active=true e segura provision_lock (kind=open_all_map).
+    // Compatibility for legacy requests only. Independent batches never acquire or renew this lock.
     // - Enquanto existirem perfis do shard para abrir, cada worker mantém o TTL vivo (reentrante).
     // - Quando todos os shards terminarem (ninguém mais renova), o lock expira sozinho.
     // - Ao detectar expiração, finalizamos desired._openAll e religamos virtus para perfis que não estão em humanHold.
     try {
       const oa = (desired && desired._openAll && typeof desired._openAll === 'object') ? desired._openAll : null;
-      const oaActive = !!(oa && oa.active === true && oa.mode!=='proxy_bootstrap');
+      const oaActive = !!(oa && oa.active === true && !oa.independent && oa.mode!=='proxy_bootstrap');
       const oaOwner = oa ? String(oa.lockOwner || oa.op || '') : '';
       const lkActive = !!(provisionLockSnap && provisionLockSnap.active);
       const lkOwner = provisionLockSnap && provisionLockSnap.lock && provisionLockSnap.lock.owner ? String(provisionLockSnap.lock.owner) : '';
@@ -20816,8 +20845,8 @@ async function nurseTick() {
       // Finalizar: openAll ativo, mas lock já expirou/foi removido => concluir e reativar virtus (safe).
       if (oaActive && (!lkActive || !oaOwner || lkOwner !== oaOwner)) {
         await fileStore.withDesiredFileLockUpdate((d) => {
-          d = d || {}; d.perfis = d.perfis || {};
-          d._openAll = d._openAll || {};
+          if(!d?._openAll?.active||d._openAll.independent||d._openAll.startedAt!==oa.startedAt||d._cellsStopped)return d;
+          d.perfis = d.perfis || {};
           d._openAll.active = false;
           d._openAll.doneAt = Date.now();
           d._openAll.lastError = d._openAll.lastError || null;
@@ -20989,26 +21018,10 @@ async function nurseTick() {
       }
     } catch {}
 
-    // Se achamos um "Pronto!", abre ele agora e não abre outros nesta rodada.
-    if (appealReadyPick) {
-      if (robeMeta[appealReadyPick]?.activationHeldUntil && robeMeta[appealReadyPick].activationHeldUntil > Date.now()) {
-        // Não deve acontecer (guard), mas não travar: segue o loop normal.
-      } else if(proxyOpeningEnabled()){
-        if(proxyOpenReadiness.check().ready)proxyOpeningCoordinator.start(appealReadyPick,()=>activateOnce(appealReadyPick,'nurse_appeal_ready'));
-      } else if (slotsInUse < MAX_OPEN_CONCURRENCY) {
-        slotsInUse++;
-        try {
-          await reportAction(appealReadyPick, 'nurse_restart', 'appeal_ready_priority_open');
-          await activateOnce(appealReadyPick, 'nurse_appeal_ready').catch(()=>null);
-        } catch {} finally {
-          slotsInUse--;
-        }
-        await new Promise(r => setTimeout(r, OPEN_ACTIVATION_DELAY_MS));
-        return;
-      }
-    }
-
-    for (const nome of Object.keys(desired.perfis || {})) {
+    // Priority changes position only. A busy profile cannot consume every tick.
+    const nurseNames=Object.keys(desired.perfis||{});
+    if(appealReadyPick)nurseNames.sort((a,b)=>Number(b===appealReadyPick)-Number(a===appealReadyPick));
+    for (const nome of nurseNames) {
       const ctrlExisting = controllers.get(nome);
       if (!inShard(nome) && !ctrlExisting) {
         // Debug enterprise (P0 gaps): se o perfil está desired.active=true mas não está no shard,
@@ -21034,6 +21047,7 @@ async function nurseTick() {
       }
       const want = desired.perfis[nome] || {};
       if(accountHost.workPending(nome)||['cadastro','account-work'].includes(ctrlExisting?.browser?.__ctNetworkPurpose))continue;
+      if(directOpeningCoordinator.running.has(nome))continue;
       if(!ctrlExisting&&directScheduleEnabled()&&!directVirtusScheduler.mayOpen(nome))continue;
       const ctrl = ctrlExisting || null;
       const proxySession=ctrl?.browser?.__ctVirtusProxy;
@@ -21422,6 +21436,7 @@ async function nurseTick() {
           if (require('./accountProvisioningState').unready(liveWant)) continue;
         } catch {}
 
+        if (robeMeta[nome]?.profileRetry?.nextAt > Date.now()) continue;
         if (robeMeta[nome]?.activationHeldUntil && robeMeta[nome].activationHeldUntil > Date.now()) {
           continue;
         }
@@ -21491,11 +21506,17 @@ async function nurseTick() {
 
         const proxyOpenMode=proxyOpeningEnabled();
         if(proxyOpenMode&&!proxyOpenReadiness.check().ready){robeMeta[nome]=robeMeta[nome]||{};robeMeta[nome].whyNotOpen=proxyOpenReadiness.snapshot().reason;continue;}
-        if(proxyOpenMode?!proxyOpeningCoordinator.canStart(nome):slotsInUse>=MAX_OPEN_CONCURRENCY)continue;
+        const coordinator=proxyOpenMode?proxyOpeningCoordinator:directOpeningCoordinator;
+        if(!coordinator.canStart(nome))continue;
         const openAccount=async()=>{
           let openingResult=null;
-          if(!proxyOpenMode)slotsInUse++;
+          const priorProfileRetry=robeMeta[nome]?.profileRetry;
         try {
+          // A shutdown or manual takeover may have won since the nurse snapshot.
+          const current=readDesiredForNurse({force:true});
+          const row=current?.perfis?.[nome];
+          if(current?._cellsStopped||!row?.active||row.humanHold||require('./accountProvisioningState').unready(row)||
+             accountHost.workPending(nome)||isLiveBrowserCtrl(controllers.get(nome)))return {ok:true,deferred:true};
           let _flags = null;
           try { _flags = await readAccountFlags(nome).catch(()=>null); } catch {}
           if (_flags && _flags.appealSubmitted === true) {
@@ -21521,10 +21542,9 @@ async function nurseTick() {
               try { provisionAudit.append({ ts: Date.now(), event: 'nurse_open_attempt', nome: String(nome||''), source: useOpenAll ? 'open_all_24h' : 'nurse_auto', oaActive: !!oaActive, lkActive: !!lkActive, lkKind: lkKind || null }); } catch {}
               r = useOpenAll
                 ? await activateOnce(nome, 'open_all_24h', oaOwner)
-                : await activateOnce(nome, 'nurse_auto');
-            } catch {
-              try { provisionAudit.append({ ts: Date.now(), event: 'nurse_open_attempt', nome: String(nome||''), source: 'nurse_auto', oaActive: false, lkActive: false, lkKind: null }); } catch {}
-              r = await activateOnce(nome, 'nurse_auto');
+                : await activateOnce(nome, nome===appealReadyPick?'nurse_appeal_ready':'nurse_auto');
+            } catch(error) {
+              r={ok:false,error:String(error.message||error)};
             }
             openingResult=r||{ok:false,error:'activate_no_result'};
             if (!r || !r.ok) {
@@ -21587,12 +21607,20 @@ async function nurseTick() {
             }
           } catch(error) {openingResult={ok:false,error:String(error.message||error)};}
         } finally {
-          if(!proxyOpenMode)slotsInUse--;
+          if(openingResult && !openingResult.deferred){
+            const meta=robeMeta[nome]||(robeMeta[nome]={});
+            const prev=priorProfileRetry;
+            meta.profileRetry=openingPolicy.conflict(prev,openingResult.ok?null:openingResult.error);
+            if(meta.profileRetry && meta.profileRetry!==prev){
+              try{provisionAudit.append({ts:Date.now(),event:'profile_open_retry',nome,...meta.profileRetry})}catch{}
+            }else if(prev&&openingResult.ok){
+              try{provisionAudit.append({ts:Date.now(),event:'profile_open_recovered',nome,attempts:prev.attempts})}catch{}
+            }
+          }
         }
           return openingResult||{ok:false,error:'open_task_incomplete'};
         };
-        if(proxyOpenMode){proxyOpeningCoordinator.start(nome,openAccount);}
-        else {await openAccount();await new Promise(r=>setTimeout(r,OPEN_ACTIVATION_DELAY_MS));}
+        coordinator.start(nome,openAccount);
         continue;
       }
 
@@ -23005,7 +23033,7 @@ setInterval(async()=>{
   if(directRestRobeTickBusy||!__deltaIsHostBootReady()||!directScheduleEnabled())return;
   directRestRobeTickBusy=true;
   try{
-    const d=readJsonFile(desiredPath,{perfis:{}});if(d._cellsStopped||d._openAll?.active||provisionLock.isActive())return;
+    const d=readJsonFile(desiredPath,{perfis:{}});if(d._cellsStopped||(d._openAll?.active&&!d._openAll.independent)||provisionLock.isActive())return;
     for(const [nome,w] of Object.entries(d.perfis||{})){
       if(!inShard(nome)||controllers.has(nome)||!w.active||w.humanHold||w.virtus==='off'||require('./accountProvisioningState').unready(w)||directVirtusScheduler.snapshot(nome).phase!=='rest'||accountHost.workPending(nome))continue;
       const enqueued=await robeEnqueueAuto(nome,'direct_rest_due');if(enqueued?.ok)break;

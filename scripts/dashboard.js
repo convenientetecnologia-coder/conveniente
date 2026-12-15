@@ -821,6 +821,8 @@ function buildQuickSnapshot(status) {
     perfisCount,
     activeCount,
     workingCount,
+    activity: require('./independentOpening').summary(perfis),
+    sourceTs: Number(status?.ts)||0,
     sys,
     risk,
     ts: now(),
@@ -864,6 +866,8 @@ function buildPollLightTelemetry(status) {
       perfisCount: Number(quick && quick.perfisCount || 0) || 0,
       activeCount: Number(quick && quick.activeCount || 0) || 0,
       workingCount: Number(quick && quick.workingCount || 0) || 0,
+      activity: quick.activity,
+      sourceTs: quick.sourceTs,
       fotosCount: Number(quick && quick.fotosCount || 0) || 0,
       fotos: (quick && quick.fotos && typeof quick.fotos === 'object') ? {
         dir: String(quick.fotos.dir || ''),
