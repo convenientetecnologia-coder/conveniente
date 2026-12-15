@@ -14,6 +14,22 @@ $Repo = Split-Path -Parent $PSScriptRoot
 $DataDir = Join-Path $Repo 'dados'
 $LastPath = Join-Path $DataDir 'windows_forensic_deep_last.json'
 
+# Existing read-only command, bounded Chrome-only mode for browser separation.
+if ($Reason -eq 'chrome_inventory') {
+    try {
+        . (Join-Path $PSScriptRoot 'chromeBrowserInventory.ps1')
+        $inventory = @(Get-ChromeBrowserInventory)
+        $report = [ordered]@{ ok = $true; kind = 'chrome_inventory'; collectedAtUtc = (Get-Date).ToUniversalTime().ToString('o'); chromeBrowsers = $inventory }
+        $json = $report | ConvertTo-Json -Compress -Depth 7
+        [IO.File]::WriteAllText($LastPath, $json, (New-Object Text.UTF8Encoding($false)))
+        Write-Output $json
+        exit 0
+    } catch {
+        Write-Output '{"ok":false,"error":"chrome_inventory_unavailable"}'
+        exit 1
+    }
+}
+
 function Clip-Text([object]$Value, [int]$Max = 500) {
     if ($null -eq $Value) { return $null }
     $s = [string]$Value
