@@ -5216,6 +5216,17 @@ function createSerialQueue(opts) {
   const onJobIdle = (opts && typeof opts.onJobIdle === "function") ? opts.onJobIdle : null;
   const isBlocked=opts&&typeof opts.isBlocked==='function'?opts.isBlocked:()=>false;
   const fifoQueue = [];
+  let handoff = null;
+  let currentReply = false;
+  function sealWhenIdle() {
+    if (!handoff || handoff.held || running || fifoQueue.length) return;
+    const hold = handoff;
+    hold.held = true;
+    clearTimeout(hold.timer);
+    hold.resolve(() => {
+      if (handoff === hold) { handoff = null; drain(); }
+    });
+  }
   let running = false;
   let paused = false;
   let depth = 0;
@@ -5239,6 +5250,8 @@ function createSerialQueue(opts) {
     const blocked=isBlocked();
     deferBlockedReplies(blocked);
     if (running) return;
+    sealWhenIdle();
+    if (handoff?.held) return;
     if (paused) return;
     const index = blocked ? fifoQueue.findIndex(item => item.bypassBlocked) : 0;
     if (index < 0 || !fifoQueue.length) return;
@@ -5254,6 +5267,7 @@ function createSerialQueue(opts) {
         deferBlockedReplies(blockedNow);
         const at=blockedNow?fifoQueue.findIndex(p=>p.bypassBlocked):0;
         if(at<0)return;item=fifoQueue.splice(at,1)[0];if(!item)return;
+        currentReply = item.priority === 1;
         item.signal?.removeEventListener('abort',item.onAbort);lastDequeueAt=Date.now();
         try {
           return await item.fn();
@@ -5268,6 +5282,8 @@ function createSerialQueue(opts) {
       .finally(() => {
         if(item){depth = Math.max(0, depth - 1);lastDoneAt = Date.now();}
         running = false;
+        currentReply = false;
+        sealWhenIdle();
         try { if (item&&onJobIdle) onJobIdle(); } catch {}
         drain();
       });
@@ -5276,6 +5292,13 @@ function createSerialQueue(opts) {
   const enqueue = (fn, options = {}) => {
     const {priority=false,propagateError=false,signal,bypassBlocked=false}=options;
     if(signal?.aborted)return Promise.reject(signal.reason||Error('queue_job_expired'));
+    // An action admitted before the fence must settle. Later senders retry
+    // through the outbox rather than waiting on a retired browser forever.
+    if (handoff?.held || (handoff && !priority)) {
+      if (Object.hasOwn(options,'blockedValue')) return Promise.resolve({ok:false,error:'delta_runtime_not_ready',reason:'account_handoff'});
+      if (propagateError) return Promise.reject(Error('account_handoff'));
+      return Promise.resolve(undefined);
+    }
     const enqueuedAt = Date.now();
     depth = Math.max(0, depth + 1);
     maxDepth = Math.max(maxDepth, depth);
@@ -5292,6 +5315,19 @@ function createSerialQueue(opts) {
     });
   };
   enqueue.wake=drain;
+  enqueue.hasReplyPending = () => currentReply || fifoQueue.some(item => item.priority === 1);
+  enqueue.holdForHandoff = (timeoutMs=15000) => new Promise((resolve,reject) => {
+    if(handoff) return reject(Error('account_drain_busy'));
+    const hold={resolve,held:false};
+    handoff=hold;
+    hold.timer=setTimeout(()=>{
+      if(handoff!==hold || hold.held)return;
+      handoff=null;
+      reject(Error('account_drain_timeout'));
+      drain();
+    },timeoutMs);
+    sealWhenIdle();
+  });
   enqueue.isBlocked=isBlocked;
   enqueue.getDepth = () => depth;
   enqueue.getMaxDepth = () => maxDepth;
@@ -8656,6 +8692,9 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
     server_id: SERVER_ID,
     account_login: ACCOUNT_LOGIN,
     page,
+    enqueueScheduleCheck: action => enqueue(action,'observe'),
+    holdForHandoff: serialQueue.holdForHandoff,
+    hasReplyPending: () => serialQueue.hasReplyPending() || !!page.__virtusDeltaReplyInFlight,
     getQueueDepth: () => {
       try { return (typeof enqueue.getDepth === "function") ? enqueue.getDepth() : null; } catch (_) { return null; }
     },

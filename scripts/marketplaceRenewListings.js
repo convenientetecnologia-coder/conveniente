@@ -490,7 +490,9 @@ async function waitRenewScreenStable(page, { onProgress, timeoutMs = RENEW_SCREE
     }else unavailableSince=null;
     if (snap && snap.hasHeader && snap.renewBtn && snap.renewBtn.enabled && !snap.loading && !snap.offline) {
       if (readySince === null || signature!==snap.signature){readySince=now();signature=snap.signature;}
-      if (now() - readySince >= RENEW_READY_STABLE_MS) return { ok: true, reason: 'ready', snapshot: snap };
+      if (now() - t0 >= RENEW_READY_MIN_ELAPSED_MS && now() - readySince >= RENEW_READY_STABLE_MS) {
+        return { ok: true, reason: 'ready', snapshot: snap };
+      }
     } else readySince = null;
     await sleep(1000);
   }

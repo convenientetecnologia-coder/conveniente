@@ -593,6 +593,7 @@ async function closeRedundantVirtusTabs(browser, { keepPage = null, nome = "", r
   const closedUrls = [];
   for (const p of pages) {
     if (!p || p === keep) continue;
+    if(p.__ctSessionNavigation===true)continue;
     if (p && p._convenienteBlinding === true) continue;
     const u = pageUrlOf(p);
     if ((robeOn || coletaOn) && isBlankUrl(u) && !isDeadTabUrl(u)) {

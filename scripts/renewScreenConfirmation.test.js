@@ -26,6 +26,13 @@ test('botão desabilitado, ausente ou fora da tela não libera', async () => {
  for(const snap of [null,{hasHeader:true,renewBtn:null},{hasHeader:true,renewBtn:{enabled:false}},{hasHeader:false,renewBtn:{enabled:true}}]){const r=await run(snap);assert.equal(r.ok,false);assert.equal(r.reason,'renew_button_unavailable_timeout');}
 });
 test('botão transitório não libera', async () => {const r=await run(clock=>({hasHeader:true,renewBtn:{enabled:clock<4000}}));assert.equal(r.ok,false);});
+test('a stable screen cannot be approved before 12s and late changes still require 6s of stability',async()=>{
+ const read={hasHeader:true,renewBtn:{enabled:true},signature:'A'};
+ assert.equal((await run(read,12000)).ok,false);
+ assert.equal((await run(read,12001)).ok,true);
+ assert.equal((await run(t=>({...read,signature:t<12000?'A':'B'}),17000)).ok,false);
+ assert.equal((await run(t=>({...read,signature:t<12000?'A':'B'}),17001)).ok,true);
+});
 test('botão disponível após carregamento libera', async () => {const r=await run(clock=>({hasHeader:true,renewBtn:{enabled:clock>=8000}}));assert.equal(r.ok,true);});
 
 test('all blocked count can stay unchanged for two minutes before eligibility finishes', async () => {

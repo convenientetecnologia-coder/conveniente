@@ -270,6 +270,16 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
   const blocked=require('./accountSecurityGate').fromFlags(known?.accountFlags);if(blocked)throw Error('account_security:'+blocked);
   if(isolatedProfiles.has(profileKey))throw Error('isolated_flow_busy');
   const browser=require('./accountBrowserHost').requireBrowser(nome,liveBrowser);
+  if(!browser.__ctVirtusProxy&&proxyRequired){
+    const handoff=await require('./accountBrowserHost').openWork(nome,browser,{purpose});
+    try{
+      const result=await openRobeRail({nome,liveBrowser:handoff.browser,purpose,proxyRequired,deadlineAt});
+      const destroy=result.destroy.bind(result);
+      result.hybrid=true;
+      result.destroy=async options=>{try{await destroy(options)}finally{await handoff.close()}};
+      return result;
+    }catch(error){try{await handoff.close()}catch{}throw error;}
+  }
   const transport=browser.__ctVirtusProxy;
   if(!transport?.openAccountWork)throw Error('account_shared_transport_unavailable');
   if(!proxyRequired)throw Error('account_work_requires_5g');

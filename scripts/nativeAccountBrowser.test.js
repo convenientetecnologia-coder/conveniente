@@ -32,6 +32,7 @@ test('native Chrome shares its locally created session across work tabs and pres
   assert.deepEqual((await reopened.cookies(origin)).map(c=>[c.name,c.value]).sort(),initial.map(c=>[c.name,c.value]).sort());assert.equal(await reopened.evaluate(()=>localStorage.getItem('native-fixture')),'persisted');
  }finally{
   if(browser)await browser.close();ownership?.release();await new Promise(resolve=>server.close(resolve));
-  const resolved=path.resolve(dir);if(!resolved.startsWith(path.resolve(os.tmpdir())+path.sep))throw Error('unsafe fixture cleanup');fs.rmSync(resolved,{recursive:true,force:true});
+  const resolved=path.resolve(dir);if(!resolved.startsWith(path.resolve(os.tmpdir())+path.sep))throw Error('unsafe fixture cleanup');
+  await fs.promises.rm(resolved,{recursive:true,force:true,maxRetries:8,retryDelay:350});
  }
 });

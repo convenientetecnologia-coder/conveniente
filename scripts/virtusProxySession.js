@@ -1,12 +1,12 @@
 'use strict';
 const {VirtusTurn}=require('./virtusTurn');
 const {Activity}=require('./virtusActivity');
-async function create({nome,onState=()=>{},dependencies={}}){
+async function create({nome,onState=()=>{},dependencies={},workOnly=false}){
  const config=dependencies.config||require('./serverConfig').readServerConfigEffective();
  const pilot=dependencies.pilot===undefined?readPilot():dependencies.pilot;
  const accountPilot=pilot?.enabled===true&&pilot.accountId===nome;
- if(config.virtus?.proxyEnabled!==true&&!accountPilot)return null;
- if(config.virtus?.proxyEnabled!==true&&!dependencies.allowPilot&&!accountPilot&&process.env.VIRTUS_PROXY_PILOT_ACCOUNT!==nome)throw Error('virtus_proxy_pilot_not_enabled_for_account');
+ if(config.virtus?.proxyEnabled!==true&&!accountPilot&&!workOnly)return null;
+ if(config.virtus?.proxyEnabled!==true&&!dependencies.allowPilot&&!accountPilot&&!workOnly&&process.env.VIRTUS_PROXY_PILOT_ACCOUNT!==nome)throw Error('virtus_proxy_pilot_not_enabled_for_account');
  if(!dependencies.allowPilot){const fs=require('node:fs'),path=require('node:path');let desired={};try{desired=JSON.parse(fs.readFileSync(path.join(__dirname,'../dados/desired.json'),'utf8'))}catch{}const engine=String(desired._autoMode?.engine||desired.autoMode?.engine||desired.engine||'delta').toLowerCase();if(engine==='legacy')throw Error('virtus_proxy_requires_delta_engine');}
  const cp2=dependencies.cp2||require('./carrierV2/accountOperation');
  await cp2.ensureConfig();

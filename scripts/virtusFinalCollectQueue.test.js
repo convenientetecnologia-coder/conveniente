@@ -47,3 +47,8 @@ test('a hanging runtime resolver returns its deadline without enqueueing or touc
  const runtime=vm.runInNewContext('({'+worker.slice(a,b)+'})',{require,isRobeBusy:()=>false,isOxyFaxinaHold:()=>false,Date,Number,String,setTimeout,clearTimeout,controllers:new Map([['test',{browser:{isConnected:()=>true}}]]),isProfileHumanHeld:()=>false,__deltaResolveVirtusRunner:()=>new Promise(r=>resolve=r)});
  const out=await runtime['delta-final-collect-task']({account_login:'test',thread_key:'123456789012345',request_id:'fixture',expires_at:Date.now()+25});assert.equal(out.error,'final_collect_runtime_deadline');resolve({enqueueFinalCollect:()=>assert.fail('late resolution must not enqueue a read')});await tick();
 });
+test('waking a sleeping direct account is also bounded by the final collection deadline',async()=>{
+ const worker=fs.readFileSync(path.join(__dirname,'worker.js'),'utf8'),a=worker.indexOf("  async ['delta-final-collect-task']"),b=worker.indexOf('  // Recebe resposta',a);let wakes=0;
+ const runtime=vm.runInNewContext('({'+worker.slice(a,b)+'})',{require,isRobeBusy:()=>false,isOxyFaxinaHold:()=>false,Date,Number,String,setTimeout,clearTimeout,controllers:new Map(),isProfileHumanHeld:()=>false,wakeDirectForTask:()=>{wakes++;return new Promise(()=>{})},__deltaResolveVirtusRunner:()=>assert.fail('no runtime before wake')});
+ const out=await runtime['delta-final-collect-task']({account_login:'test',thread_key:'123456789012345',request_id:'fixture',expires_at:Date.now()+25});assert.equal(out.error,'final_collect_runtime_deadline');assert.equal(wakes,1);
+});

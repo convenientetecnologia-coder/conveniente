@@ -1446,7 +1446,7 @@ function _installForceCloseExtras(browser) {
       if (pages && pages.length > 1) {
         const robeOn = !!(browser && browser._robeActiveFor);
         for (const p of pages.slice(1)) {
-          if (_pageIsBlinding(p)) continue;
+          if (_pageIsBlinding(p)||p.__ctSessionNavigation===true) continue;
           let u = '';
           try { u = await p.url(); } catch {}
           if (robeOn && /facebook.com\/marketplace\/create\/(item|vehicle)/i.test(u)) continue;
@@ -1460,7 +1460,7 @@ function _installForceCloseExtras(browser) {
       const pages = await browser.pages();
       if (pages && pages.length > 1) {
         for (const p of pages.slice(1)) {
-          if (_pageIsBlinding(p)) continue;
+          if (_pageIsBlinding(p)||p.__ctSessionNavigation===true) continue;
           if (typeof p.close === 'function') await p.close({ runBeforeUnload: false }).catch(()=>{});
         }
       }
@@ -2378,7 +2378,7 @@ function installOneTabGuard(browser, nome, {
           if (remaining <= lim) break;
           if (i === keepIdx) continue;
           const p = pages[i];
-          if (_pageIsBlinding(p)) continue;
+          if (_pageIsBlinding(p)||p.__ctSessionNavigation===true) continue;
           let u = '';
           try { u = typeof p.url === 'function' ? String(p.url() || '') : ''; } catch {}
           if (robeOn && hygiene && typeof hygiene.isRobeMarketplaceWorkUrl === 'function' && hygiene.isRobeMarketplaceWorkUrl(u)) {
@@ -2571,7 +2571,7 @@ async function maximizeAccountWindow(page) {
 /**
  * Ativar perfil: abre browser dedicado.
  */
-async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, ctrl=undefined, openingMap=undefined, networkPurpose='auto' } = {}) {
+async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, ctrl=undefined, openingMap=undefined, networkPurpose='auto', signal } = {}) {
   let browser = null;
   let pruneTimer = null;
   let directSwitch = null;
@@ -2587,10 +2587,7 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
     ensureUserDataDirUnderChrome(manifest);
     const userDataDir = manifest.userDataDir;
     if(normalizePathForCompare(userDataDir)!==normalizePathForCompare(require('./accountBrowserHost').profileDir(manifest.nome)))throw Error('account_profile_path_mismatch');
-    profileOwnership=await require('./accountBrowserHost').lock(userDataDir,{recoverOrphan:async()=>{
-      killChromeProfileProcesses(userDataDir,openingMap);
-      await new Promise(resolve=>setTimeout(resolve,800));
-    }});
+    profileOwnership=await require('./accountBrowserHost').lock(userDataDir,require('./recoverProfileOrphan'));
     const accountNome = String((manifest && manifest.nome) || nome || '').trim();
     try { ensureRobeProfile(accountNome); } catch {}
     const launchFallbackLocale = resolveServerCountryLocale();
@@ -2603,10 +2600,7 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
       throw new Error('UserDataDir sem permissão de escrita: ' + userDataDir);
     }
 
-    // RAM: Encerra processos do perfil e limpa locks ANTES das prefs/sessão
-    // (Chrome morrendo depois das prefs reescrevia Last Session com 2 abas).
-    try { killChromeProfileProcesses(userDataDir, openingMap); } catch {}
-    try { cleanupUserDataLocks(userDataDir); } catch {}
+    // Chrome owns its native locks. Only the verified orphan above can be retired.
     try { clearChromeSessionRestore(userDataDir); } catch {}
     ensureChromeProfilePreferences(userDataDir, launchLocale);
 
@@ -2619,10 +2613,11 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
 
     // FLAGS “OURO” ONLY! A lista mora em buildAccountChromeLaunchArgs (Virtus e Robe).
     const cadastroRoute=require('./cadastroProxySession');
-    const networkMode=cadastroRoute.mode({purpose:networkPurpose,pending:networkPurpose==='auto'?cadastroRoute.pending(nome):false,config:require('./serverConfig').readServerConfigEffective()});
+    const accountWorkOnly=networkPurpose==='account-work';
+    const networkMode=accountWorkOnly?{cadastro:false,proxy:true}:cadastroRoute.mode({purpose:networkPurpose,pending:networkPurpose==='auto'?cadastroRoute.pending(nome):false,config:require('./serverConfig').readServerConfigEffective()});
     if(networkMode.cadastro&&networkMode.proxy)cadastroProxySession=await cadastroRoute.create({nome,onState:state=>{try{require('./stepLog').appendJSONL(nome,'cadastro-proxy',state)}catch{}}});
-    if(!networkMode.cadastro)virtusProxySession = await require('./virtusProxySession').create({nome,onState:state=>{try{require('./stepLog').appendJSONL(nome,'virtus-proxy',state)}catch{}}});
-    if(virtusProxySession)await virtusProxySession.boot();
+    if(!networkMode.cadastro&&networkMode.proxy)virtusProxySession = await require('./virtusProxySession').create({nome,workOnly:accountWorkOnly,onState:state=>{try{require('./stepLog').appendJSONL(nome,'virtus-proxy',state)}catch{}}});
+    if(virtusProxySession&&!accountWorkOnly)await virtusProxySession.boot();
     const proxyServer = cadastroProxySession?.proxyServer || virtusProxySession?.proxyServer || '';
     try {
       require('./phoneProxyMode').note('phone_proxy_chrome', {
@@ -2661,7 +2656,7 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
         if (process.env.BROWSER_DEBUG === '1') {
           logger.debug(`>> [BROWSER][STEP] Puppeteer about to launch (${tag}).`);
         }
-        const b = await puppeteer.launch({
+        const b = await require('./globalLaunchSpacer').run(accountNome, () => puppeteer.launch({
           headless: isHeadless ? true : false,
           executablePath,
           userDataDir,
@@ -2669,7 +2664,7 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
           defaultViewport,
           dumpio: !!process.env.BROWSER_DEBUG,
           protocolTimeout: 120000 // 120 segundos garante o Stealth/plugin
-        });
+        }),{signal});
         if (process.env.BROWSER_DEBUG === '1') {
           const spawnargs = b.process && b.process ? b.process().spawnargs : null;
           logger.debug('[BROWSER][DEBUG] spawnargs: ' + JSON.stringify(spawnargs));
@@ -2706,15 +2701,13 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
     let browserTry = await tryLaunch(launchArgs, 'LAUNCH 1');
 
     if (!browserTry) {
-      try { killChromeProfileProcesses(userDataDir, openingMap); } catch {}
-      try { cleanupUserDataLocks(userDataDir); } catch {}
+      signal?.throwIfAborted();
       try { clearChromeSessionRestore(userDataDir); } catch {}
       browserTry = await tryLaunch(launchArgs, 'LAUNCH 2');
     }
 
     if (!browserTry) {
-      try { killChromeProfileProcesses(userDataDir, openingMap); } catch {}
-      try { cleanupUserDataLocks(userDataDir); } catch {}
+      signal?.throwIfAborted();
       try { clearChromeSessionRestore(userDataDir); } catch {}
       browserTry = await tryLaunch(launchArgs, 'LAUNCH 3');
     }
@@ -2725,11 +2718,13 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
     }
     browser = browserTry;
     profileOwnership.attach(browser);
+    browser.__ctProfileOwnership=profileOwnership;
+    signal?.throwIfAborted();
     require('./accountBrowserHost').register(accountNome,browser);
-    browser.__ctNetworkPurpose=networkMode.cadastro?'cadastro':'virtus';
+    browser.__ctNetworkPurpose=accountWorkOnly?'account-work':networkMode.cadastro?'cadastro':'virtus';
     browser.__ctCadastroNetworkMode=networkMode.cadastro?(networkMode.proxy?'proxy':'direct'):null;
     if(cadastroProxySession)cadastroProxySession.attach(browser);
-    if(virtusProxySession){virtusProxySession.attach(browser);require('./virtusStartupGuard').install({browser,session:virtusProxySession,onError:error=>{try{logger.warn('[VIRTUS_PROXY] startup cleanup failed',{error:String(error.message||error)})}catch{}}})}
+    if(virtusProxySession){virtusProxySession.attach(browser);if(!accountWorkOnly)require('./virtusStartupGuard').install({browser,session:virtusProxySession,onError:error=>{try{logger.warn('[VIRTUS_PROXY] startup cleanup failed',{error:String(error.message||error)})}catch{}}})}
     if (directSwitch) {
       browser.__ctDirectSwitch = directSwitch;
       browser.on('disconnected', () => {
@@ -2819,7 +2814,10 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
     }
     return browser;
   } catch (err) {
-    try { await safeCloseBrowser(browser); } catch {}
+    try {
+      if(browser?.__ctProfileOwnership)await require('./accountBrowserHost').closeAndWait(browser);
+      else await safeCloseBrowser(browser);
+    } catch {}
     try { if (directSwitch) await directSwitch.close(); } catch {}
     try { await require('./phoneProxyMode').releaseSession(nome); } catch {}
     try {if(virtusProxySession)await virtusProxySession.close()}catch{}
