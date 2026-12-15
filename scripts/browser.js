@@ -2511,6 +2511,29 @@ function buildAccountChromeLaunchArgs(proxyServer, { directNetwork = false } = {
       launchArgs.push(...cleaned);
     }
   }
+  // Chrome 158 schedules a model benchmark even when inference is disabled.
+  // Use the same preselected class as Chrome for Testing. This concerns the
+  // local AI service only, not the renderer/GPU or the machine's Chrome policy.
+  const disabled = new Set(['OptimizationGuideModelExecution']);
+  for (let i = 0; i < launchArgs.length; i++) {
+    const arg = launchArgs[i];
+    if (/^--optimization-guide-performance-class(?:=|$)/.test(arg)) {
+      const separate = !arg.includes('=') && /^-?\d+$/.test(launchArgs[i+1] || '');
+      launchArgs.splice(i--, separate ? 2 : 1);
+    } else if (arg.startsWith('--disable-features=')) {
+      for (const feature of arg.slice('--disable-features='.length).split(',')) {
+        if (feature) disabled.add(feature);
+      }
+      launchArgs.splice(i--, 1);
+    } else if (arg.startsWith('--enable-features=')) {
+      const keep = arg.slice('--enable-features='.length).split(',').filter(
+        f => f && !/^OptimizationGuideModelExecution(?:[:<]|$)/.test(f)
+      );
+      if (keep.length) launchArgs[i] = '--enable-features=' + keep.join(',');
+      else launchArgs.splice(i--, 1);
+    }
+  }
+  launchArgs.push('--disable-features=' + [...disabled].join(','), '--optimization-guide-performance-class=8');
   if (directNetwork) {
     const direct = launchArgs.filter(arg => !/^--(?:proxy-|no-proxy-server|host-resolver-rules)/i.test(arg));
     direct.push('--no-proxy-server');

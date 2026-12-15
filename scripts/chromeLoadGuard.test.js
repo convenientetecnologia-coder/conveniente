@@ -1,6 +1,21 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const host=require('./accountBrowserHost');
+test('account Chrome does not benchmark the local model on direct or proxy startup',()=>{
+ const source=fs.readFileSync(require.resolve('./browser'),'utf8');
+ const a=source.indexOf('function buildAccountChromeLaunchArgs('),b=source.indexOf('function accountChromeLaunchConfig(',a);
+ const env={CHROME_EXTRA_ARGS:'--optimization-guide-performance-class=0 --disable-features=OtherDisabled --enable-features=OtherEnabled,OptimizationGuideModelExecution --disable-gpu'};
+ const build=vm.runInNewContext(source.slice(a,b)+';buildAccountChromeLaunchArgs',{browserLanguageVoice:()=>({}),process:{env}});
+ for(const proxy of ['', '127.0.0.1:12345']){
+  const args=Array.from(build(proxy,{directNetwork:!proxy}));
+  assert.deepEqual(args.filter(x=>x.startsWith('--optimization-guide-performance-class')),['--optimization-guide-performance-class=8']);
+  const flags=args.filter(x=>x.startsWith('--disable-features='));
+  assert.equal(flags.length,1);
+  for(const feature of ['OptimizationGuideModelExecution','OtherDisabled','MediaRouter'])assert(flags[0].split('=')[1].split(',').includes(feature));
+  assert(args.includes('--enable-features=OtherEnabled'));
+  assert(args.includes('--disable-gpu'));
+ }
+});
 test('a planned close uses the owned child once and does not start broad process scans',async()=>{
  const code=fs.readFileSync(require.resolve('./worker'),'utf8');
  const start=code.indexOf('async function hardCloseController('),end=code.indexOf('\nasync function killStrayChromes',start);

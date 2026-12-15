@@ -17,7 +17,14 @@ test('real Chrome handoff direct -> proved CONNECT proxy -> direct keeps the exa
  async function launch(proxyServer){
   assert(!current?.isConnected?.());const ownership=await host.lock(root);
   const b=await puppeteer.launch({headless:true,executablePath:require('./fileStore').findChromeStablePath(),userDataDir:root,args:[...argsFor(proxyServer,{directNetwork:!proxyServer}),'--ignore-certificate-errors','--proxy-bypass-list=<-loopback>','--disable-background-networking']});
-  ownership.attach(b);b.__ctProfileOwnership=ownership;host.register(nome,b);current=b;events.push({kind:proxyServer?'proxy':'direct',pid:b.process().pid,args:b.process().spawnargs.filter(a=>/^--(?:proxy-server|no-proxy-server)/.test(a))});return b;
+   ownership.attach(b);b.__ctProfileOwnership=ownership;host.register(nome,b);current=b;events.push({kind:proxyServer?'proxy':'direct',pid:b.process().pid,args:b.process().spawnargs.filter(a=>/^--(?:proxy-server|no-proxy-server)/.test(a))});
+   const cdp=await b.target().createCDPSession();
+   try {
+     const {arguments:actual}=await cdp.send('Browser.getBrowserCommandLine');
+     assert(actual.includes('--optimization-guide-performance-class=8'));
+     assert(actual.some(x=>x.startsWith('--disable-features=')&&x.includes('OptimizationGuideModelExecution')));
+   } finally { await cdp.detach(); }
+   return b;
  }
  const close=async b=>{const pid=b.process().pid;await host.closeAndWait(b);assert.throws(()=>process.kill(pid,0));events.push({kind:'exit',pid});};
  try{

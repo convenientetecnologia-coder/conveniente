@@ -47,7 +47,9 @@ function create({ cores = os.cpus().length || 1, now = Date.now } = {}) {
         total += delta;
         if (delta > peak) { peak = delta; top = p.id; topType = p.type; }
       }
-      return top === null ? null : { root: child.pid, top, topType, topCpu: pct(peak), cpu: pct(total), ms };
+      const model = processInfo.find(p => p.type === 'on_device_model.mojom.OnDeviceModelService');
+      const modelPid = model?.id || null;
+      return top === null ? null : { root: child.pid, top, topType, topCpu: pct(peak), cpu: pct(total), ms, modelPid };
     } finally { try { await session.detach(); } catch {} }
   }
   return { read, poll, sample, busy: () => pressure, snapshot: () => ({ cpu, pressure }) };
@@ -78,7 +80,7 @@ function observe(controllers, append) {
       const stats = await guard.sample(b);
       if (!stats || b.__ctPlannedLifecycleClose) return;
       const at = Date.now(), elapsed = at - (lastReport.get(b) || 0);
-      if (elapsed < (stats.cpu >= 20 || guard.busy() ? 12000 : 60000)) return;
+      if (elapsed < (stats.cpu >= 20 || guard.busy() || stats.modelPid ? 12000 : 60000)) return;
       lastReport.set(b, at);
       report({ event: 'chrome_cpu_sample', ...stats, hostCpu: guard.snapshot().cpu,
         purpose: b.__ctNetworkPurpose, phase: b.__ctVirtusDirectSession?.snapshot?.().phase });
