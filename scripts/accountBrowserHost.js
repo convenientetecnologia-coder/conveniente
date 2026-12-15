@@ -166,13 +166,21 @@ async function retire(nome,browser,{before=async()=>{},close=closeAndWait,onRetr
   }finally{gate.release();}
 }
 
-async function closeAndWait(browser,{
+const shutdowns=new WeakMap();
+function closeAndWait(browser,options){
+  const pending=shutdowns.get(browser);
+  if(pending)return pending;
+  const job=waitForExit(browser,options).finally(()=>shutdowns.delete(browser));
+  shutdowns.set(browser,job);
+  return job;
+}
+async function waitForExit(browser,{
   timeoutMs=WATCHDOG_MS, graceMs=GRACE_MS, signal, isAlive=alive,
   clock=Date.now, sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 }={}){
   const started=clock(),owner=browser.__ctProfileOwnership;
   const child=browser.process?.()||owner?.childFor?.(browser),pid=child?.pid;
-  if(owner?.childFor&&owner.childFor(browser)!==child)throw Error('account_browser_owner_unconfirmed');
+  if(owner?.childFor&&(!child?.pid||owner.childFor(browser)!==child))throw Error('account_browser_owner_unconfirmed');
   let forced=false;
   const exited=()=>pid ? child.exitCode!=null || !!child.signalCode || !isAlive(pid) : !browser.isConnected?.();
   signal?.throwIfAborted();

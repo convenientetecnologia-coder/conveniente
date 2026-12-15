@@ -22,6 +22,13 @@ test('local Chrome preserves a slow send, spaces two profiles, and retires only 
  }
  try{
   const direct=await launch('local-one'),second=await launch('local-two');
+  const meter=require('./chromeLoadGuard').create();
+  assert.equal(await meter.sample(direct),null);
+  await new Promise(resolve=>setTimeout(resolve,300));
+  const measurement=await meter.sample(direct);
+  assert.equal(measurement.root,direct.process().pid);
+  assert(Number.isFinite(measurement.cpu)&&measurement.top>0);
+  t.diagnostic('Chrome CPU '+JSON.stringify(measurement));
   assert(starts[1]-starts[0]>=4000);
   const page=(await direct.pages())[0];
   await page.setContent('<input id="reply">');

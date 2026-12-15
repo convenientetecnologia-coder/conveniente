@@ -9,7 +9,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
 // contains a single lease and a transient FIFO. No profile data is stored.
 function create({
   file = path.resolve(__dirname, '../dados/global-launch-spacer.sqlite'),
-  clock = Date.now, random = Math.random, wait = sleep,
+  clock = Date.now, random = Math.random, wait = sleep, busy = require('./chromeLoadGuard').busy,
   isAlive = pid => { try { process.kill(pid,0); return true; } catch(e) { return e.code !== 'ESRCH'; } }
 } = {}) {
   fs.mkdirSync(path.dirname(file),{recursive:true});
@@ -30,7 +30,7 @@ function create({
   const remove = db.prepare('DELETE FROM waiting WHERE owner=?');
   const start = db.prepare('UPDATE launch_state SET owner=?, pid=?, account=?, until_ms=? WHERE id=1');
   const finish = db.prepare('UPDATE launch_state SET owner=NULL,pid=NULL,until_ms=? WHERE id=1 AND owner=?');
-  const claim = db.transaction((token,account) => {
+  const claim = db.transaction((token,account,underPressure) => {
     const now = clock();
     sweep.run(now - 30000);
     add.run(token, now);
@@ -43,6 +43,7 @@ function create({
       return 1000;
     }
     if (prev.account !== account && prev.until_ms > now) return Math.min(prev.until_ms - now,1000);
+    if (underPressure) return 2000;
     remove.run(token);
     start.run(token, process.pid, account, now + 150000);
     return 0;
@@ -50,11 +51,13 @@ function create({
   async function run(account, launch, { signal } = {}) {
     if (!account || typeof launch !== 'function') throw Error('launch_request_invalid');
     const token = randomUUID();
-    let acquired = false;
+    let acquired = false, heldMs = 0;
     try {
       for (;;) {
         signal?.throwIfAborted();
-        const delay = claim.immediate(token, account);
+        const delay = claim.immediate(token, account, heldMs < 20000 && busy());
+        // Only charge time when this request is at the front and otherwise ready.
+        if (delay === 2000) heldMs += delay;
         if (!delay) { acquired = true; break; }
         await wait(delay, undefined, {signal});
       }

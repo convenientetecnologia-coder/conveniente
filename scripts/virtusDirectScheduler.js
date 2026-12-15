@@ -18,18 +18,23 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
    detach(nome);const p=policy(nome);p.opened();persist(nome);const s={browser,closed:false,busy:false,revision:0,settledAt:null,navDone:!navigate||random()>=.35};sessions.set(nome,s);
    browser.__ctVirtusDirectSession={incoming:(at,key)=>api.incoming(nome,at,key),snapshot:()=>p.snapshot(),stop:()=>detach(nome,browser)};
    browser.once('disconnected',()=>detach(nome,browser));
+   let failures=0,nextCheck=0;
+   const deferCheck=()=>{s.settledAt=null;nextCheck=clock()+Math.min(60000,15000*2**Math.min(2,failures++));};
    s.tick=async()=>{
-    if(s.closed||s.busy||!browser.isConnected?.()||await isBusy())return;
+    if(s.closed||s.busy||!browser.isConnected?.()||clock()<nextCheck)return;
     if(p.snapshot().phase==='hot'&&p.hotActive())return;
     s.busy=true;const revision=s.revision;
     try{
+     if(await isBusy()||s.closed||revision!==s.revision)return;
+     if(s.settledAt!==null&&clock()-s.settledAt<15000)return;
      const read=await probe();
      // The FIFO resolves the reader one microtask before its own finally
      // updates depth/running. Let it finish, then recheck real competing work.
      await Promise.resolve();
      if(s.closed||revision!==s.revision||await isBusy())return;
-     if(read?.ready!==true){s.settledAt=null;onEvent({nome,event:'direct_virtus_inbox_unconfirmed',reason:read?.reason||'not_ready'});return;}
-     if(read.pending){s.settledAt=null;p.checked({ready:true,pending:true});persist(nome);return;}
+     if(read?.ready!==true){deferCheck();onEvent({nome,event:'direct_virtus_inbox_unconfirmed',reason:read?.reason||'not_ready'});return;}
+     failures=0;
+     if(read.pending){s.settledAt=null;nextCheck=clock()+15000;p.checked({ready:true,pending:true});persist(nome);return;}
      if(s.settledAt===null){s.settledAt=clock();return;}
      if(clock()-s.settledAt<15000)return;
      if(!s.navDone){s.navDone=true;await navigate();s.settledAt=null;return;}
@@ -39,7 +44,7 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
       try{await close(decision);detach(nome,browser);persist(nome);onEvent({nome,event:'direct_virtus_rest',...decision,emptyStreak:p.snapshot().emptyStreak});}
       catch(error){if(revision===s.revision&&p.snapshot().lastInboundAt<=before.lastInboundAt)p.state=before;onEvent({nome,event:'direct_virtus_close_unconfirmed',error:String(error.message||error)});throw error;}
      }
-    }catch(error){onEvent({nome,event:'direct_virtus_check_failed',error:String(error.message||error)});}
+    }catch(error){deferCheck();onEvent({nome,event:'direct_virtus_check_failed',error:String(error.message||error)});}
     finally{s.busy=false;}
    };
    s.timer=setTimer(()=>s.tick().catch(()=>{}),5000);s.timer.unref?.();return {tick:s.tick,stop:()=>detach(nome,browser),snapshot:()=>p.snapshot()};

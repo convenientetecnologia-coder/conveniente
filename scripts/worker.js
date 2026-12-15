@@ -7864,6 +7864,10 @@ function isPidAlive(pid) {
 }
 
 async function hardCloseController(nome, ctrl, { reason = '', allowKillUserDataDir = true } = {}) {
+  const ownedBrowser = ctrl?.browser?.__ctProfileOwnership ? ctrl.browser : null;
+  const ownedChild = ownedBrowser?.__ctProfileOwnership.childFor?.(ownedBrowser);
+  // Mark before the first await. An intentional close must not start recovery.
+  if (ownedBrowser) ownedBrowser.__ctPlannedLifecycleClose = 'controller_shutdown';
   try { await require('./phoneProxyMode').releaseSession(nome); } catch {}
   const t0 = Date.now();
   const flowId = newFlowId('hard_close');
@@ -7882,8 +7886,11 @@ async function hardCloseController(nome, ctrl, { reason = '', allowKillUserDataD
   // O ouvido CDP pertence ao ciclo de vida do controller. Desliga listeners e
   // destaca a sessão antes de fechar/matar o browser; a função zera as
   // referências somente depois da tentativa de detach.
-  try { await __deltaDetachCdpSession(nome, { expectedCtrl: ctrl }); } catch {}
-  let rootPid = (robeMeta[nome] && robeMeta[nome].rootPid) || null;
+  try {
+    const detach = __deltaDetachCdpSession(nome, { expectedCtrl: ctrl });
+    await (ownedBrowser ? Promise.race([detach, sleep(1500)]) : detach);
+  } catch {}
+  let rootPid = ownedBrowser ? ownedChild?.pid : (robeMeta[nome] && robeMeta[nome].rootPid) || null;
   try {
     if (!rootPid && ctrl && ctrl.browser && typeof ctrl.browser.process === 'function') {
       const proc = ctrl.browser.process();
@@ -7912,6 +7919,15 @@ async function hardCloseController(nome, ctrl, { reason = '', allowKillUserDataD
   }
   let closeOutcome = { ok: false, timeout: false, err: null };
   const rootPidAliveBefore = rootPid ? isPidAlive(rootPid) : null;
+  if (ownedBrowser) {
+    try {
+      if (!ownedChild?.pid) throw Error('account_browser_owner_unconfirmed');
+      await accountHost.closeAndWait(ownedBrowser);
+      closeOutcome = { ok: true, timeout: false };
+    } catch (err) {
+      closeOutcome = { ok: false, timeout: err.message === 'account_browser_exit_unconfirmed', err };
+    }
+  } else {
   const closePromise = (async () => {
     try {
       if (ctrl && ctrl.browser && typeof ctrl.browser.close === 'function') {
@@ -7937,12 +7953,14 @@ async function hardCloseController(nome, ctrl, { reason = '', allowKillUserDataD
   if (allowKillUserDataDir && userDataDir) {
     try { browserHelper.killChromeProfileProcesses(userDataDir); } catch {}
   }
-  const rootPidAliveAfter = rootPid ? isPidAlive(rootPid) : null;
+  }
+  const rootPidAliveAfter = ownedChild && (ownedChild.exitCode != null || ownedChild.signalCode)
+    ? false : rootPid ? isPidAlive(rootPid) : null;
   let udirPidsAfter = null;
   let udirPidsMetaOk = null;
   let udirPidsMetaErr = null;
   try {
-    if (userDataDir && browserHelper.getChromeProfilePidsMeta) {
+    if (!ownedBrowser && userDataDir && browserHelper.getChromeProfilePidsMeta) {
       const chk = browserHelper.getChromeProfilePidsMeta(userDataDir);
       udirPidsMetaOk = chk ? !!chk.ok : null;
       udirPidsMetaErr = chk && chk.error ? String(chk.error).slice(0, 180) : null;
@@ -7980,7 +7998,8 @@ async function hardCloseController(nome, ctrl, { reason = '', allowKillUserDataD
       udirPidsAfter
     });
   } catch {}
-  return { ok: true, flowId, durMs, rootPid: rootPid || null, userDataDir: userDataDir || null, closeOutcome, rootPidAliveBefore, rootPidAliveAfter, udirPidsMetaOk, udirPidsMetaErr, udirPidsAfter };
+  const ok = !ownedBrowser || (closeOutcome.ok && rootPidAliveAfter === false);
+  return { ok, error: ok ? undefined : 'account_browser_exit_unconfirmed', flowId, durMs, rootPid: rootPid || null, userDataDir: userDataDir || null, closeOutcome, rootPidAliveBefore, rootPidAliveAfter, udirPidsMetaOk, udirPidsMetaErr, udirPidsAfter };
 }
 
 async function killStrayChromes() {
@@ -8252,6 +8271,8 @@ await issues.append(nome, type, msg);
 }
 
 const controllers = new Map();
+const chromeLoadGuard = require('./chromeLoadGuard');
+chromeLoadGuard.observe(controllers, row => provisionAudit.append(row));
 
 const robeMeta = {};
 
@@ -13633,6 +13654,7 @@ const handlers = {
     hc = { ok: false, error: (e && e.message) ? String(e.message) : String(e) };
   }
 
+  if (ctrl.browser?.__ctProfileOwnership && !hc?.ok) return {ok:false,error:hc?.error || 'account_browser_exit_unconfirmed'};
   // ENTERPRISE HARD: em fluxo de delete, NÃO retornar ok:true se ainda existir Chrome vivo.
   // (Isso causa exatamente o cenário: perfil deletado + navegador aberto/bugado.)
   if (strictCloseRequired) {
@@ -13726,6 +13748,7 @@ const handlers = {
     }
   }
   // cleanup pós-fechamento
+  if (controllers.has(nome) && controllers.get(nome) !== ctrl) return { ok: false, error: 'controller_replaced_during_close' };
   try {
     const root = robeMeta[nome]?.rootPid;
     if (root) {
