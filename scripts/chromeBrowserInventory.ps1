@@ -4,9 +4,9 @@ function ConvertTo-ChromeBrowserInventory {
     foreach ($row in @($ProcessRows | Select-Object -First 2000)) {
         $command = [string]$row.CommandLine
         if ([string]$row.Name -notmatch '^(chrome|chromium)\.exe$' -or $command -match '(?i)(?:^|\s)--type(?:=|\s)') { continue }
-        $match = [regex]::Match($command, '(?i)--user-data-dir=(?:"([^"]+)"|''([^'']+)''|([^\s]+))')
+        $match = [regex]::Match($command, '(?i)(?:"--user-data-dir=([^"]+)"|--user-data-dir=(?:"([^"]+)"|''([^'']+)''|([^\s"]+)))')
         if (-not $match.Success) { continue }
-        $directory = @($match.Groups[1].Value, $match.Groups[2].Value, $match.Groups[3].Value) | Where-Object { $_ } | Select-Object -First 1
+        $directory = @($match.Groups[1].Value, $match.Groups[2].Value, $match.Groups[3].Value, $match.Groups[4].Value) | Where-Object { $_ } | Select-Object -First 1
         $role = 'other'
         if ($command -match '(?i)(?:^|\s)--conveniente-city-collector(?:\s|$)') { $role = 'collector' }
         elseif ($directory -match '(?i)[\\/]Conveniente[\\/]') { $role = 'account' }
