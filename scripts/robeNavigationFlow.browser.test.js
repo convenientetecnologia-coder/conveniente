@@ -146,3 +146,17 @@ test('real Chrome runs the three confirmed-publication tails and renewal prelude
     assert.equal((await browser.pages()).length, 1);
   } finally { await browser.close(); await new Promise(resolve => fixture.server.close(resolve)); }
 });
+
+test('real Chrome preserves the zero-price contract when the field formats its value, rejecting nonzero values', { timeout: 30000 }, async () => {
+  const browser = await require('puppeteer').launch({ headless: true, executablePath: require('./fileStore').findChromeStablePath(), args: ['--disable-background-networking'] });
+  try {
+    const page = await browser.newPage(), flow = createNavigationFlow();
+    const valueMatches = value => { const digits = String(value || '').replace(/\D/g, ''); return !!digits && !/[1-9]/.test(digits); };
+    for (const formatted of ['0,00', 'R$ 0,00', '0.00', '1,00']) {
+      await page.setContent('<input id="price" oninput="if(this.value===\'0\')this.value=window.formatted">');
+      await page.evaluate(value => { window.formatted = value; }, formatted);
+      if (formatted === '1,00') await assert.rejects(flow.typeText(page, '#price', '0', { valueMatches }), /navigation_input_value_unconfirmed/);
+      else { assert.equal((await flow.typeText(page, '#price', '0', { valueMatches })).ok, true); assert.equal(await page.$eval('#price', el => el.value), formatted); }
+    }
+  } finally { await browser.close(); }
+});

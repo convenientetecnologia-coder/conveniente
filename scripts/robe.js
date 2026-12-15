@@ -3061,7 +3061,12 @@ async function preencherPreco(page) {
   if (!inp) throw new Error('Campo Preço não localizado.');
   await inp.click({ clickCount: 3 });
   await sleep(jitter(120, 220));
-  await robeNavigationFlow.typeText(page, inp, '0');
+  await robeNavigationFlow.typeText(page, inp, '0', {
+    valueMatches: value => {
+      const digits = String(value || '').replace(/\D/g, '');
+      return !!digits && !/[1-9]/.test(digits);
+    }
+  });
   await sleep(jitter(100, 180));
   await sleep(jitter(200, 320));
   const val = await page.evaluate(el => el.value, inp);

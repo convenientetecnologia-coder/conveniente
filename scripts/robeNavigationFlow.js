@@ -84,7 +84,7 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     if (remaining > 0) await pause(page, remaining, remaining);
     return duration;
   }
-  async function typeText(page, selector, text) {
+  async function typeText(page, selector, text, { valueMatches = (actual, expected) => actual === expected } = {}) {
     await guard(page);
     const ownHandle = typeof selector === 'string';
     const handle = ownHandle ? await page.waitForSelector(selector, { visible: true, timeout: budget.timeout(page, 5000) }) : selector;
@@ -104,7 +104,7 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
         await handle.type(character, { delay: integer(45, 140) });
       }
       const actual = await handle.evaluate(el => el.value ?? el.textContent ?? '');
-      if (actual !== String(text ?? '')) throw failure('navigation_input_value_unconfirmed');
+      if (!await valueMatches(actual, String(text ?? ''))) throw failure('navigation_input_value_unconfirmed');
       return { ok: true, length: String(text ?? '').length };
     } finally { if (ownHandle) await handle.dispose(); }
   }
