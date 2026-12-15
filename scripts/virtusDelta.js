@@ -528,8 +528,6 @@ const HUMAN_TIMINGS = {
   postMarketplace: envMs("VIRTUS_DELTA_HUMAN_POST_MARKETPLACE_MS_MIN", "VIRTUS_DELTA_HUMAN_POST_MARKETPLACE_MS_MAX", 300, 800),
   /** Extra após UI Marketplace estável */
   marketplaceLoad: envMs("VIRTUS_DELTA_HUMAN_MARKETPLACE_LOAD_MS_MIN", "VIRTUS_DELTA_HUMAN_MARKETPLACE_LOAD_MS_MAX", 200, 600),
-  /** Antes de clicar no card do cliente */
-  preThreadClick: envMs("VIRTUS_DELTA_HUMAN_PRE_THREAD_MS_MIN", "VIRTUS_DELTA_HUMAN_PRE_THREAD_MS_MAX", 200, 600),
   /** Após abrir o chat — só respiro curto; composer usa waitForSelector */
   postThreadOpen: envMs("VIRTUS_DELTA_HUMAN_POST_OPEN_MS_MIN", "VIRTUS_DELTA_HUMAN_POST_OPEN_MS_MAX", 400, 1200),
   /** Antes de focar o composer */
@@ -4314,7 +4312,59 @@ async function readLastConversationMessage(page, threadKey) {
   };
 }
 
-async function openThreadByClick(page, threadKey, { maxScrollSteps: _maxScrollSteps = 16, forensicAccountLogin = null } = {}) {
+// One delay per change of conversation. A retry in the same operation and a
+// reply in the already selected conversation do not need another wait.
+const lastOpenedThread = new WeakMap();
+async function waitForThreadSwitch(page, target) {
+  const url = page.url();
+  const previous = lastOpenedThread.get(page);
+  if (!__deltaIsThreadKeyPathMatch(url, target) &&
+      (__isMessengerThreadUrl(url) || (previous && previous !== target))) {
+    await sleep(randomBetween(1800, 4800));
+  }
+  if (page.isClosed?.() || page.__virtusDeltaHumanHold === true) return false;
+  require('./interactionLease').assert(page);
+  return true;
+}
+
+// Only reveal the last message inside the selected conversation. Never move
+// the thread list, the outer document, or a conversation already at the end.
+function revealLatestMessage(target) {
+  const route = /^\/(?:messages\/)?(?:e2ee\/)?t\/([^/]+)\/?$/.exec(location.pathname);
+  if (!route || route[1] !== target) return false;
+  const main = document.querySelector('[role="main"]');
+  if (!main) return false;
+  const grids = [...main.querySelectorAll('[role="grid"],[role="log"]')].filter(grid =>
+    grid.clientHeight > 0 && !grid.closest('[aria-hidden="true"]') &&
+    !grid.querySelector('a[href*="/messages/t/"],a[href*="/messages/e2ee/t/"]') &&
+    grid.querySelector('[role="row"]'));
+  if (grids.length !== 1) return false;
+  const grid = grids[0];
+  const last = [...grid.querySelectorAll('[role="row"]')].pop();
+  for (let box = grid; box && box !== main; box = box.parentElement) {
+    if (!/^(auto|scroll)$/.test(getComputedStyle(box).overflowY) || box.scrollHeight <= box.clientHeight) continue;
+    const overflow = last.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom;
+    if (overflow <= 1) return false;
+    box.scrollBy({top:Math.min(96, Math.ceil(overflow)), behavior:'instant'});
+    return true;
+  }
+  return false;
+}
+
+async function alignOpenThread(page, target) {
+  if (page.isClosed?.() || page.__virtusDeltaHumanHold === true || !__deltaIsThreadKeyPathMatch(page.url(), target)) return;
+  lastOpenedThread.set(page, target);
+  require('./interactionLease').assert(page);
+  await page.evaluate(revealLatestMessage, target).catch(() => false);
+}
+
+async function openThreadByClick(page, threadKey, options = {}) {
+  const result = await openThreadByClickCore(page, threadKey, options);
+  if (result?.ok) await alignOpenThread(page, String(threadKey).trim());
+  return result;
+}
+
+async function openThreadByClickCore(page, threadKey, { maxScrollSteps: _maxScrollSteps = 16, forensicAccountLogin = null } = {}) {
   try {
     if (page && page.__virtusDeltaHumanHold === true) {
       return { ok: false, error: "identity_hold", skipped: true };
@@ -4398,6 +4448,9 @@ async function openThreadByClick(page, threadKey, { maxScrollSteps: _maxScrollSt
   const cardSelectors = __deltaBuildThreadCardSelectors(t);
   const primaryCardSelector = cardSelectors[0] || `div[role="row"] a[href*="/messages/t/${t}"]`;
 
+  if (!await waitForThreadSwitch(page, t)) {
+    return {ok:false, error:page.isClosed?.() ? "page_closed" : "identity_hold", skipped:true};
+  }
   let stepAError = "thread_card_not_found";
   let stepASelector = null;
   for (let si = 0; si < cardSelectors.length; si += 1) {
@@ -4437,7 +4490,6 @@ async function openThreadByClick(page, threadKey, { maxScrollSteps: _maxScrollSt
       }
     } catch (_) {}
 
-    await humanPause("preThreadClick", "pre_thread_card_click");
     try {
       await cardElement.evaluate((el) => {
         try { el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }); } catch (_) {}
@@ -4826,6 +4878,7 @@ async function sendReplyFlow({ page, threadKey, textoResposta, clientMessageId =
     );
 
     if (canUseOpenLineFastPath) {
+      await alignOpenThread(page, t);
       try {
         logInfo(`[virtusDelta][reply] open_line_fast_path thread_key=${t} skip_marketplace_and_reopen=sim`);
       } catch (_) {}

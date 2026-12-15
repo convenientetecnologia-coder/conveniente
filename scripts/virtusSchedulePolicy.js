@@ -1,5 +1,15 @@
 'use strict';
-const MINUTE=60000;
+const {createHash}=require('node:crypto');
+const MINUTE=60000,DAY=1440*MINUTE;
+const localTime=new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+const DAWN=[[30,55],[80,130],[140,210]],TRANSITION=[[15,30],[45,75],[90,140]];
+const BUSINESS=[[10,22],[28,50],[55,85]],EVENING=[[15,30],[40,65],[75,115]];
+
+// The file stores only timestamps and one-way event keys. Never publish this list in /api/status.
+function eventKey(at,thread,id){
+ const stable=id ? ['id',String(id)] : ['time',String(thread),at];
+ return createHash('sha256').update(JSON.stringify(stable)).digest('hex').slice(0,32);
+}
 class Policy {
  constructor({state={},clock=Date.now,random=Math.random}={}){
   this.clock=clock;this.random=random;const safe=state?.version===1?state:{};
@@ -8,37 +18,84 @@ class Policy {
   if(!this.state.hotMinUntil&&this.state.hotUntil>0&&this.state.lastInboundAt>0){
    this.state.hotMinUntil=Math.min(this.state.hotUntil,this.state.lastInboundAt+35*MINUTE);
   }
-  this.inbound=new Map();
+  this.events=new Map();
+  this.expiresAt=Infinity;
+  const now=this.clock();
+  for(const row of Array.isArray(safe.inboundEvents24h)?safe.inboundEvents24h:[]){
+   if(!Array.isArray(row))continue;
+   const [at,id]=row;
+   if(!Number.isSafeInteger(at)||at<=0||at<=now-DAY||at>now+5000||typeof id!=='string'||!/^[\da-f]{32}$/.test(id))continue;
+   this.events.set(id,at);
+   this.expiresAt=Math.min(this.expiresAt,at+DAY);
+  }
+  this.historyDirty=(safe.inboundCount24h??0)!==this.events.size||(safe.inboundEvents24h?.length??0)!==this.events.size;
  }
  draw(min,max){return min+Math.floor(Math.max(0,Math.min(1-Number.EPSILON,Number(this.random())||0))*(max-min+1));}
- snapshot(){return {...this.state};}
+ prune(now=this.clock()){
+  if(now<this.expiresAt)return;
+  this.expiresAt=Infinity;
+  for(const [id,at] of this.events){
+   if(at<=now-DAY){this.events.delete(id);this.historyDirty=true;}
+   else this.expiresAt=Math.min(this.expiresAt,at+DAY);
+  }
+ }
+ snapshot(){this.prune();return {...this.state,inboundCount24h:this.events.size};}
+ serialize(){return {...this.snapshot(),inboundEvents24h:Array.from(this.events,([id,at])=>[at,id])};}
+ nextColdDelayMs(now=this.clock()){
+  this.prune(now);
+  const [hour,minutes,seconds]=localTime.format(now).split(':').map(Number);
+  const ranges=hour<7?DAWN:hour<8?TRANSITION:hour<20?BUSINESS:EVENING;
+  const [low,high]=ranges[Math.max(0,this.state.emptyStreak-1)];
+  const priority=this.events.size>=2;
+  const cap=priority&&hour>=8&&hour<23?40:Infinity;
+  const delay=this.draw(Math.min(low,cap)*MINUTE,Math.min(high,cap)*MINUTE);
+  // At the morning boundary do not leave a still-priority account asleep past 08:40.
+  if(priority&&hour<8){
+   const untilEight=((8-hour)*60-minutes)*MINUTE-seconds*1000-now%1000;
+   let count=0;
+   for(const at of this.events.values()){
+    if(at>now+untilEight-DAY&&++count>=2)return Math.min(delay,untilEight+40*MINUTE);
+   }
+  }
+  return delay;
+ }
  mayOpen(){return this.clock()>=this.state.nextOpenAt;}
  deferInitial(){if(this.state.phase==='new'){this.state.nextOpenAt=this.clock()+this.draw(2000,15000);this.state.phase='rest';}return this.state.nextOpenAt;}
  hotActive(now=this.clock()){
+  this.prune(now);
   const {hotUntil,hotMinUntil,lastInboundAt}=this.state;
-  return now<hotUntil&&(now<hotMinUntil||now-lastInboundAt<25*MINUTE);
+  // Priority needs an effective 60–100 minute window. The usual silence
+  // rule applies again as soon as the rolling count drops below two.
+  return now<hotUntil&&(this.events.size>=2||now<hotMinUntil||now-lastInboundAt<25*MINUTE);
  }
  opened(){this.state.phase=this.hotActive()?'hot':'checking';this.state.nextOpenAt=0;}
  deferWork(until){this.state.workDeferredUntil=Math.max(this.state.workDeferredUntil,until);}
- incoming(at,key='default'){
-  const now=this.clock();if(!Number.isFinite(at)||at<=0||at>now+5000||now-at>=30*MINUTE||at<=(this.inbound.get(key)||0))return false;
-  this.inbound.delete(key);this.inbound.set(key,at);while(this.inbound.size>256)this.inbound.delete(this.inbound.keys().next().value);
-  if(at<=this.state.lastInboundAt&&this.state.hotUntil>now)return false;
+ incoming(at,key='default',messageId){
+  const now=this.clock();this.prune(now);
+  if(!Number.isSafeInteger(at)||at<=0||at>now+5000||now-at>=DAY)return false;
+  const id=eventKey(at,key,messageId);
+  if(this.events.has(id))return false;
+  this.events.set(id,at);this.expiresAt=Math.min(this.expiresAt,at+DAY);this.historyDirty=true;
+  // A late delivery counts towards 24 h but an old message alone cannot start a hot session.
+  const priority=this.events.size>=2;
+  const promote=this.events.size===2&&this.hotActive(now);
+  if(!promote&&(now-at>=30*MINUTE||at<this.state.lastInboundAt))return false;
   const continuing=this.hotActive(now);
   if(!continuing)this.state.hotMinUntil=now+this.draw(35*MINUTE,45*MINUTE);
-  this.state.hotUntil=Math.max(continuing?this.state.hotUntil:0,now+this.draw(45*MINUTE,90*MINUTE));
+  const windowMs=priority?this.draw(60*MINUTE,100*MINUTE):this.draw(45*MINUTE,90*MINUTE);
+  this.state.hotUntil=Math.max(continuing?this.state.hotUntil:0,now+windowMs);
   this.state.lastInboundAt=Math.max(at,this.state.lastInboundAt);this.state.nextOpenAt=0;this.state.emptyStreak=0;this.state.phase='hot';return true;
  }
  checked({ready=false,pending=false,busy=false}={}){
   const now=this.clock();if(!ready||busy)return {close:false,reason:busy?'work_pending':'inbox_unconfirmed'};
   this.state.lastCheckAt=now;
-  if(pending){if(this.state.phase!=='hot')this.incoming(now,'pending');return {close:false,reason:'messages_pending'};}
+  if(pending){this.state.emptyStreak=0;return {close:false,reason:'messages_pending'};}
   if(this.state.phase==='hot'){
    if(this.hotActive(now))return {close:false,reason:'hot_session'};
    this.state.emptyStreak=0;this.state.hotUntil=0;this.state.hotMinUntil=0;
   }
-  this.state.emptyStreak=Math.min(3,this.state.emptyStreak+1);const ranges=[[15,30],[45,75],[90,140]],range=ranges[Math.min(2,this.state.emptyStreak-1)];
-  this.state.nextOpenAt=now+this.draw(range[0]*MINUTE,range[1]*MINUTE);this.state.phase='rest';return {close:true,reason:'confirmed_idle',nextOpenAt:this.state.nextOpenAt};
+  this.state.emptyStreak=Math.min(3,this.state.emptyStreak+1);
+  this.state.nextOpenAt=now+this.nextColdDelayMs(now);this.state.phase='rest';return {close:true,reason:'confirmed_idle',nextOpenAt:this.state.nextOpenAt};
  }
  retry(){this.state.phase='rest';this.state.nextOpenAt=this.clock()+this.draw(MINUTE,3*MINUTE);return this.state.nextOpenAt;}
  resumeSoon(){this.state.nextOpenAt=this.clock()+this.draw(2000,8000);this.state.phase='rest';return this.state.nextOpenAt;}

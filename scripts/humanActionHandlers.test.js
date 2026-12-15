@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const flow=require('./humanAccountFlow');
 function fixture(human=true){
- const source=fs.readFileSync(require.resolve('./worker'),'utf8');
+ const source=fs.readFileSync(require.resolve('./worker'),'utf8').replace(/\r\n/g,'\n');
  const id=source.slice(source.indexOf("  async ['human-verify-id']("),source.indexOf("  async ['anuncio-run']("));
  const renew=source.slice(source.indexOf("  async ['renew-listings']("),source.indexOf("  /**\n   * REMOVIDO: renovação fused"));
  let borrowed=0,locked=0,actions=0;

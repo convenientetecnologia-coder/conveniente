@@ -8042,6 +8042,7 @@ function buildStatusSnap() {
   try {
     return Object.assign({}, BUILD_INFO, {
       hybridPolicy: 'direct-handoff-v1',
+      virtusSchedulePolicy: 'sao-paulo-inbound24-v1',
       pid: process.pid,
       cwd: process.cwd(),
       uptimeSec: Math.round((Date.now() - (BUILD_INFO.startedAt || Date.now())) / 1000)
@@ -30354,7 +30355,16 @@ async function __deltaAttachCdpEar(nome, page) {
         }
 
         try{ctrl.browser?.__ctVirtusProxy?.noteIncoming(Number(tsForWindow),threadKey)}catch{}
-        if(!ctrl.browser?.__ctVirtusProxy&&ctrl.browser?.__ctNetworkPurpose==='virtus'&&directScheduleEnabled())try{directVirtusScheduler.incoming(nome,Number(tsForWindow),threadKey)}catch{}
+        // Only committed inbound messages count. Thread previews, old watermarks and
+        // insert/upsert mirrors can all pass the early network signal above.
+        const noteDirectInbound = () => {
+          if (ctrl.browser?.__ctVirtusProxy || ctrl.browser?.__ctNetworkPurpose !== 'virtus') return;
+          if (op !== 'insertMessage' && op !== 'upsertMessage') return;
+          if (['outbound','outgoing','sent','self'].includes(directionNormalized)) return;
+          try {
+            if (directScheduleEnabled()) directVirtusScheduler.incoming(nome, Number(tsForWindow), threadKey, dedupMetaId);
+          } catch { try { provisionAudit.append({ts:Date.now(),nome,event:'direct_schedule_incoming_failed'}); } catch {} }
+        };
         if (fromWaitingRead) {
           try { __deltaMarkThreadActiveOnDiskSync(nome, threadKey, { ensureHandsCompleted: true }); } catch {}
         }
@@ -30491,6 +30501,7 @@ async function __deltaAttachCdpEar(nome, page) {
           }
           // Trava de ciclo de vida: "active" com hands concluído — POST imediato ao CT (timer 30–90s no CT).
           try { __deltaMarkThreadActiveOnDiskSync(nome, threadKey, { ensureHandsCompleted: true }); } catch {}
+          noteDirectInbound();
           __deltaQueueActiveChatDebouncedDispatch({
             nome: String(nome || ''),
             threadKey,
@@ -30618,6 +30629,7 @@ async function __deltaAttachCdpEar(nome, page) {
           direction: directionNormalized || null
         });
         const msgSeq = Number(msg && msg.seq || st.seq || 0) || 0;
+        if (msg) noteDirectInbound();
 
         __deltaAppendPendingJsonlSync({
           event: 'lead_capturado_buffer',

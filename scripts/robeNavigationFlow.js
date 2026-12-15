@@ -10,6 +10,7 @@ const FLOW_WEIGHTS = Object.freeze([25, 25, 20, 15, 5, 5, 5]);
 const FIELDS = Object.freeze(['photos', 'title', 'price', 'category', 'condition', 'description']);
 const SEARCH_ITEMS = Object.freeze(['sofa', 'geladeira', 'bicicleta', 'mesa', 'celular', 'tv', 'fogao', 'guarda roupa', 'cadeira', 'microondas']);
 const CREATE_PATH = '/marketplace/create/item';
+const ROUTE_CONTROL_TIMEOUT_MS = 18000;
 
 function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(r => setTimeout(r, ms)), clock = Date.now, baseUrl = 'https://www.facebook.com' } = {}) {
   const origin = new URL(baseUrl).origin;
@@ -87,10 +88,16 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
   async function typeText(page, selector, text, { valueMatches = (actual, expected) => actual === expected } = {}) {
     await guard(page);
     const ownHandle = typeof selector === 'string';
-    const handle = ownHandle ? await page.waitForSelector(selector, { visible: true, timeout: budget.timeout(page, 5000) }) : selector;
+    const deadline = clock() + budget.timeout(page, ROUTE_CONTROL_TIMEOUT_MS);
+    const timeLeft = () => {
+      const ms = budget.timeout(page, deadline - clock());
+      if (ms <= 0) throw failure('navigation_budget_exhausted');
+      return ms;
+    };
+    const handle = ownHandle ? await page.waitForSelector(selector, { visible: true, timeout: timeLeft() }) : selector;
     if (!handle) throw failure('navigation_input_absent');
     try {
-      const ready = await readiness.waitElement(page, handle, { timeoutMs: 5000, stableMs: 120, pollMs: 60 });
+      const ready = await readiness.waitElement(page, handle, { timeoutMs: timeLeft(), stableMs: 120, pollMs: 60 });
       if (!ready.ok) throw failure('navigation_input_not_ready');
       await guard(page);
       await handle.click({ clickCount: 3 });
@@ -116,9 +123,10 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
   }
   // Semantic paths and accessible names; no generated Facebook CSS classes.
   async function action(page, descriptor, { optional = false } = {}) {
-    const started = clock(), timeout = budget.timeout(page, 5000);
+    const started = clock(), timeout = budget.timeout(page, ROUTE_CONTROL_TIMEOUT_MS);
     while (clock() - started < timeout) {
       await guard(page);
+      if (clock() - started >= timeout) break;
       const handle = await page.evaluateHandle(({ paths = [], labels = [], card = false, input = false }) => {
         const norm = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/^\+\s*/, '').replace(/\s+/g, ' ').trim();
         const selector = input ? 'input' : 'a,[role="link"],button,[role="button"]';
@@ -143,6 +151,7 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
           const ready = await readiness.waitElement(page, element, { timeoutMs: Math.min(600, Math.max(0, timeout - (clock() - started))), stableMs: 120, pollMs: 60 });
           if (ready.ok) {
             await guard(page);
+            if (clock() - started >= timeout) break;
             await element.click();
             return true;
           }

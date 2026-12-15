@@ -50,14 +50,29 @@ test('the upward direction is selected by exactly 30 of 100 tickets', async () =
   assert.equal(up, 30);
 });
 
-test('a missing menu produces one warning and direct composer fallback within five seconds', async () => {
+test('a missing menu gets 18 seconds, then produces one warning and falls back once', async () => {
   const f = fixture(() => 0.3);
   const result = await f.flow.prePublish(f.page, { onEvent: f.onEvent });
   assert.deepEqual(result, { flow: 2, fallback: true });
   assert.equal(f.navigations.at(-1), '/marketplace/create/item');
   assert.equal(f.events.filter(row => row.step === 'navigation_warning').length, 1);
-  // Two downwards scrolls have one 2700ms interval before the 5000ms menu search.
-  assert.equal(f.time(), 7700);
+  assert.equal(f.time(), 2700 + 18000);
+});
+
+test('two late controls get independent deadlines and do not cause a duplicate navigation', async () => {
+  const f = fixture(() => 0.3), clicks = [];
+  const since = new Map();
+  f.page.evaluateHandle = async (_, { paths: [target] }) => {
+    if (!since.has(target)) since.set(target, f.time());
+    const present = f.time() - since.get(target) >= 16400;
+    return { asElement: () => present ? { click: async () => clicks.push(target) } : null, dispose: async () => {} };
+  };
+  f.page.evaluate = async () => ({ready:true, signature:'stable'});
+  const result = await f.flow.prePublish(f.page, {onEvent:f.onEvent});
+  assert.equal(result.fallback, false);
+  assert.deepEqual(clicks, ['/marketplace/create', '/marketplace/create/item']);
+  assert.deepEqual(f.navigations, ['/marketplace']);
+  assert.equal(f.events.filter(e => e.step === 'navigation_warning').length,0);
 });
 
 test('the direct route never probes a menu or scrolls', async () => {

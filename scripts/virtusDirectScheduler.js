@@ -5,18 +5,39 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
  const policies=new Map(),sessions=new Map();
  const file=nome=>{if(!/^[a-z0-9_-]+$/i.test(nome))throw Error('direct_schedule_invalid_account');return path.join(root,nome,'virtus_schedule.json')};
  const policy=nome=>{if(!policies.has(nome)){let state={};try{state=readState?readState(nome):JSON.parse(fs.readFileSync(file(nome)))}catch(error){if(error.code!=='ENOENT'&&!readState)onEvent({nome,event:'direct_schedule_state_unreadable'});}policies.set(nome,new Policy({state,clock,random}));}return policies.get(nome)};
- const persist=nome=>{const state=policy(nome).snapshot();if(saveState)return saveState(nome,state);const dest=file(nome);fs.mkdirSync(path.dirname(dest),{recursive:true});const temp=dest+'.'+process.pid+'.tmp';fs.writeFileSync(temp,JSON.stringify(state),{mode:0o600});fs.renameSync(temp,dest);};
+ const persist=nome=>{
+  const p=policy(nome),state=p.serialize();
+  if(saveState)saveState(nome,state);
+  else{
+   const dest=file(nome);fs.mkdirSync(path.dirname(dest),{recursive:true});
+   const temp=dest+'.'+process.pid+'.tmp';fs.writeFileSync(temp,JSON.stringify(state),{mode:0o600});fs.renameSync(temp,dest);
+  }
+  p.historyDirty=false;
+ };
+ function snapshot(nome){
+  const p=policy(nome),state=p.snapshot();
+  if(p.historyDirty&&clock()>=(p.retryPersistAt||0)){
+   try{persist(nome);}catch{p.retryPersistAt=clock()+60000;onEvent({nome,event:'direct_schedule_save_failed'});}
+  }
+  return state;
+ }
  function detach(nome,browser){const s=sessions.get(nome);if(s&&(!browser||s.browser===browser)){s.closed=true;clearTimer(s.timer);sessions.delete(nome);}}
- const api={snapshot:nome=>policy(nome).snapshot(),
+ const api={snapshot,
   hotActive:nome=>policy(nome).hotActive(),
   deferWork(nome,until){policy(nome).deferWork(until);persist(nome);},
-  mayOpen(nome,{initial=false}={}){const p=policy(nome);if(initial&&p.snapshot().phase==='new'){p.deferInitial();persist(nome);}return p.mayOpen();},
+  mayOpen(nome,{initial=false}={}){const p=policy(nome);if(snapshot(nome).phase==='new'&&initial){p.deferInitial();persist(nome);}return p.mayOpen();},
   resumeSoon(nome){const at=policy(nome).resumeSoon();persist(nome);return at;},
-  incoming(nome,at,key){const changed=policy(nome).incoming(at,key);if(changed){persist(nome);const s=sessions.get(nome);if(s){s.revision++;s.settledAt=null;}onEvent({nome,event:'direct_virtus_incoming',hotUntil:policy(nome).snapshot().hotUntil});}return changed;},
+  incoming(nome,at,key,messageId){
+   const p=policy(nome),changed=p.incoming(at,key,messageId);
+   if(changed){const s=sessions.get(nome);if(s){s.revision++;s.settledAt=null;}}
+   const state=snapshot(nome);
+   if(changed)onEvent({nome,event:'direct_virtus_incoming',hotUntil:state.hotUntil,inboundCount24h:state.inboundCount24h});
+   return changed;
+  },
   detach,
   attach({nome,browser,probe,isBusy=()=>false,close,navigate}){
    detach(nome);const p=policy(nome);p.opened();persist(nome);const s={browser,closed:false,busy:false,revision:0,settledAt:null,navDone:!navigate||random()>=.35};sessions.set(nome,s);
-   browser.__ctVirtusDirectSession={incoming:(at,key)=>api.incoming(nome,at,key),snapshot:()=>p.snapshot(),stop:()=>detach(nome,browser)};
+   browser.__ctVirtusDirectSession={incoming:(at,key,messageId)=>api.incoming(nome,at,key,messageId),snapshot:()=>snapshot(nome),stop:()=>detach(nome,browser)};
    browser.once('disconnected',()=>detach(nome,browser));
    let failures=0,nextCheck=0;
    const deferCheck=()=>{s.settledAt=null;nextCheck=clock()+Math.min(60000,15000*2**Math.min(2,failures++));};
