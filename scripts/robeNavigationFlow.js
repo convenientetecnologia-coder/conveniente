@@ -12,6 +12,19 @@ const SEARCH_ITEMS = Object.freeze(['sofa', 'geladeira', 'bicicleta', 'mesa', 'c
 const CREATE_PATH = '/marketplace/create/item';
 const ROUTE_CONTROL_TIMEOUT_MS = 18000;
 
+// Route selection, an open path and a usable form are three different facts.
+function formEvidence(route, ready, recovery = false) {
+  const flow = Number.isInteger(route?.flow) && route.flow >= 1 && route.flow <= 7 ? route.flow : null;
+  let result = 'unconfirmed';
+  if (ready === true) {
+    if (recovery) result = 'recovery';
+    else if (route?.retry === true) result = 'retry';
+    else if (flow && route.fallback === true) result = 'fallback';
+    else if (flow && route.fallback === false) result = flow === 7 ? 'direct' : 'menu';
+  }
+  return { step: 'robe_form_result', flow, result, ready: ready === true };
+}
+
 function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(r => setTimeout(r, ms)), clock = Date.now, baseUrl = 'https://www.facebook.com' } = {}) {
   const origin = new URL(baseUrl).origin;
   const integer = (min, max) => {
@@ -121,18 +134,59 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     await guard(page);
     await page.waitForFunction(() => document.readyState !== 'loading' && !!document.body, { timeout: budget.timeout(page, 120000) });
   }
-  // Semantic paths and accessible names; no generated Facebook CSS classes.
-  // Only return fixed labels. Never persist listing IDs, search terms or query strings.
+  // Only fixed tags go to logs. No URLs, search parameters, profile or listing ids.
   function routeState(page) {
     try {
       const url = new URL(page.url());
-      if (url.origin !== origin) return 'other';
-      const pathname = url.pathname.replace(/\/$/, '');
-      if (pathname === CREATE_PATH) return 'item';
-      if (pathname === '/marketplace/create') return 'chooser';
-      if (pathname === '/marketplace') return 'marketplace';
-    } catch {}
-    return 'other';
+      const sameSite = origin === 'https://www.facebook.com' && url.origin === 'https://web.facebook.com';
+      if ((url.origin !== origin && !sameSite) || url.username || url.password) return 'other';
+      const path = url.pathname.replace(/\/+$/, '');
+      if (/^\/(?:login|checkpoint|two_step_verification|auth_platform|recover|security)(?:\.php|\/|$)/i.test(path)) return 'restricted';
+      if (path === CREATE_PATH) return 'item';
+      if (path === '/marketplace/create') return 'chooser';
+      if (path === '/marketplace') return 'marketplace';
+      if (path.startsWith('/marketplace/create/')) return 'other_composer';
+      if (path.startsWith('/marketplace/')) return 'marketplace_subpage';
+      if (!path || path === '/home.php') return 'home';
+      return 'other_same_origin';
+    } catch { return 'other'; }
+  }
+
+  function requireUnrestricted(page) {
+    if (routeState(page) === 'restricted') throw failure('navigation_restricted');
+  }
+
+  // A chooser can mount the form in place. Accept this only on the creation
+  // screen, with the same real controls and stability criteria used by Robe.
+  async function mountedForm(page, remaining) {
+    if (routeState(page) !== 'chooser' || remaining < 1200 || typeof page.evaluate !== 'function') return false;
+    const present = await page.evaluate(() => !!document.querySelector('input[type="file"]')).catch(error => {
+      if (/Execution context was destroyed|Cannot find context with specified id/i.test(error.message)) return false;
+      throw error;
+    });
+    if (present !== true) return false;
+    const result = await require('./composerReadiness').wait(page, {
+      timeoutMs: Math.min(1600, remaining), vehicle: false
+    });
+    await guard(page);
+    return result.ok === true && routeState(page) === 'chooser';
+  }
+
+  async function waitItemDestination(page) {
+    // The final form readiness check in robe.js is mandatory on every path.
+    if (typeof page.url !== 'function') return waitRoute(page, [CREATE_PATH]);
+    const started = clock(), timeout = budget.timeout(page, 20000);
+    while (clock() - started < timeout) {
+      await guard(page);
+      requireUnrestricted(page);
+      if (routeState(page) === 'item') return 'item';
+      if (await mountedForm(page, timeout - (clock() - started))) return 'embedded';
+      const left = timeout - (clock() - started);
+      if (left > 0) await pause(page, Math.min(250, left), Math.min(250, left));
+    }
+    const error = failure('navigation_form_transition_unconfirmed');
+    error.navigationTarget = CREATE_PATH;
+    throw error;
   }
 
   async function action(page, descriptor, { optional = false, acceptOpenItem = false } = {}) {
@@ -140,25 +194,56 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     while (clock() - started < timeout) {
       await guard(page);
       if (clock() - started >= timeout) break;
+      requireUnrestricted(page);
+      if (typeof page.url === 'function' && routeState(page) === 'other') throw failure('navigation_origin_unconfirmed');
       if (acceptOpenItem && routeState(page) === 'item') return 'already_open';
-      const handle = await page.evaluateHandle(({ paths = [], labels = [], card = false, input = false }) => {
+      if (acceptOpenItem && await mountedForm(page, timeout - (clock() - started))) return 'embedded';
+      const handle = await page.evaluateHandle(({ paths = [], labels = [], card = false, input = false, itemChoice = false }) => {
         const norm = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/^\+\s*/, '').replace(/\s+/g, ' ').trim();
-        const selector = input ? 'input' : 'a,[role="link"],button,[role="button"]';
+        const selector = input ? 'input' : 'a,[role="link"],button,[role="button"]' + (itemChoice ? ',[role="menuitem"],[role="option"]' : '');
         const found = [];
         for (const el of document.querySelectorAll(selector)) {
           const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
           if (rect.width < 2 || rect.height < 2 || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0 || el.disabled || el.getAttribute('aria-disabled') === 'true' || el.closest('[aria-hidden="true"],[hidden],[inert]') || el.target === '_blank') continue;
           let pathname = '';
-          try { const url = new URL(el.getAttribute('href'), location.href); if (url.origin === location.origin) pathname = url.pathname.replace(/\/$/, '') || '/'; } catch {}
+          const href = el.getAttribute('href');
+          if (href) {
+            try {
+              const url = new URL(href, location.href);
+              if (url.origin !== location.origin || url.username || url.password) continue;
+              pathname = url.pathname.replace(/\/+$/, '') || '/';
+            } catch { continue; }
+          }
           const name = norm(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || el.textContent);
-          const matches = card ? /^\/marketplace\/item\/[^/]+$/.test(pathname) : paths.includes(pathname) || labels.some(label => norm(label) === name);
+          let matches = card ? /^\/marketplace\/item\/[^/]+$/.test(pathname) : paths.includes(pathname) || labels.some(label => norm(label) === name);
+          if (itemChoice) {
+            // A card may have a separate heading and description. A contradictory
+            // destination wins over the name; never click a vehicle or housing link.
+            if (href && href !== '#' && !paths.includes(pathname)) continue;
+            const refs = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+            const labelled = refs.map(id => document.getElementById(id)?.textContent || '').join(' ');
+            const titles = [labelled, el.getAttribute('aria-label'), el.querySelector('h1,h2,h3,h4,[role="heading"]')?.innerText,
+              (el.innerText || '').split(/\r?\n/).find(s => s.trim())].map(norm);
+            matches = matches || labels.some(label => titles.includes(norm(label)));
+          }
           if (!matches) continue;
           const inViewport = rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth;
           if (card && !inViewport) continue;
           found.push({ el, inViewport });
         }
+        if (itemChoice) {
+          const dialog = found.filter(row => row.el.closest('[role="dialog"],[aria-modal="true"]'));
+          const scope = dialog.length ? dialog : found;
+          const visible = scope.filter(row => row.inViewport);
+          const candidates = visible.length ? visible : scope;
+          return candidates.length === 1 ? candidates[0].el : null;
+        }
         return (found.find(row => row.inViewport) || found[0])?.el || null;
-      }, descriptor);
+      }, { ...descriptor, itemChoice: acceptOpenItem }).catch(error => {
+        if (/Execution context was destroyed|Cannot find context with specified id/i.test(error.message)) return null;
+        throw error;
+      });
+      if (!handle) { await pause(page, 100, 100); continue; }
       try {
         const element = handle.asElement();
         if (element) {
@@ -166,11 +251,12 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
           if (ready.ok) {
             await guard(page);
             if (clock() - started >= timeout) break;
+            requireUnrestricted(page);
             await element.click();
             return true;
           }
         }
-      } finally { await handle.dispose(); }
+      } finally { await handle.dispose().catch(() => {}); }
       const remaining = timeout - (clock() - started);
       if (remaining > 0) await pause(page, Math.min(100, remaining), Math.min(100, remaining));
     }
@@ -191,10 +277,11 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
   async function createItem(page) {
     await action(page, { paths: ['/marketplace/create'], labels: ['Criar novo classificado', 'Criar classificado', 'Create new listing'] });
     const step = await action(page, { paths: [CREATE_PATH], labels: ['Item para venda', 'Item for sale'] }, { acceptOpenItem: true });
-    await waitRoute(page, [CREATE_PATH]);
-    return step === 'already_open' ? step : 'chooser';
+    if (step === 'embedded') return step;
+    const at = await waitItemDestination(page);
+    return at === 'embedded' ? at : step === 'already_open' ? step : 'chooser';
   }
-  const fatal = error => /^(?:interaction_without_healthy_proxy_turn|navigation_page_closed|navigation_budget_exhausted)$/.test(error?.code || '') || /Target closed|Session closed|detached Frame|browser has disconnected/i.test(error?.message || '');
+  const fatal = error => /^(?:navigation_restricted|interaction_without_healthy_proxy_turn|navigation_page_closed|navigation_budget_exhausted)$/.test(error?.code || '') || /Target closed|Session closed|detached Frame|browser has disconnected/i.test(error?.message || '');
   async function prePublish(page, options = {}) {
     const flow = chooseFlow();
     emit(options, 'navigation_flow', { flow });
@@ -231,10 +318,15 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
         }
       }
       const via = await createItem(page);
-      emit(options, 'item_route_reached', { flow, via });
+      emit(options, 'item_route_reached', { flow, via, formConfirmed: false });
       return { flow, fallback: false };
     } catch (error) {
       if (fatal(error)) throw error;
+      requireUnrestricted(page);
+      if (routeState(page) === 'item' && error.navigationTarget === CREATE_PATH) {
+        emit(options, 'item_route_reached', { flow, via: 'already_open', formConfirmed: false });
+        return { flow, fallback: false };
+      }
       emit(options, 'navigation_warning', { flow, reason: 'pre_publish_fallback', atPage: routeState(page), target: error.navigationTarget || null, cause: String(error.code || error.name || 'navigation_failed').slice(0, 80) });
       await goto(page, CREATE_PATH);
       return { flow, fallback: true };
@@ -271,6 +363,7 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
         await goto(page, choice === 1 ? '/marketplace/you/selling' : '/');
         await scrollFor(page, 12000, choice === 1 ? 20000 : 18000);
       }
+      emit(options, 'post_publish_navigation_done', { choice: ['A', 'B', 'C'][choice] });
       return { ok: true, choice: ['A', 'B', 'C'][choice] };
     } catch (error) {
       emit(options, 'navigation_warning', { reason: 'post_publish_tail_skipped' });
@@ -280,4 +373,4 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
   return { waitRandom, scrollPage, typeText, chooseFlow, shuffleFields, fillFields, prePublish, postPublish, beforeRenewal };
 }
 
-module.exports = { FLOW_WEIGHTS, FIELDS, SEARCH_ITEMS, createNavigationFlow, ...createNavigationFlow() };
+module.exports = { formEvidence, FLOW_WEIGHTS, FIELDS, SEARCH_ITEMS, createNavigationFlow, ...createNavigationFlow() };

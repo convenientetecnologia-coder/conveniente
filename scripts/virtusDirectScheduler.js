@@ -35,34 +35,46 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
    return changed;
   },
   detach,
-  attach({nome,browser,probe,isBusy=()=>false,close,navigate}){
-   detach(nome);const p=policy(nome);p.opened();persist(nome);const s={browser,closed:false,busy:false,revision:0,settledAt:null,navDone:!navigate||random()>=.35};sessions.set(nome,s);
+  attach({nome,browser,probe,isBusy=()=>false,close,navigate,routeLost=()=>false}){
+   detach(nome);const p=policy(nome);p.opened();persist(nome);const s={browser,closed:false,busy:false,revision:0,settledAt:null,recoverAfter:0,recovered:false,verified:false};sessions.set(nome,s);
    browser.__ctVirtusDirectSession={incoming:(at,key,messageId)=>api.incoming(nome,at,key,messageId),snapshot:()=>snapshot(nome),stop:()=>detach(nome,browser)};
    browser.once('disconnected',()=>detach(nome,browser));
    let failures=0,nextCheck=0;
    const deferCheck=()=>{s.settledAt=null;nextCheck=clock()+Math.min(60000,15000*2**Math.min(2,failures++));};
    s.tick=async()=>{
     if(s.closed||s.busy||!browser.isConnected?.()||clock()<nextCheck)return;
-    if(p.snapshot().phase==='hot'&&p.hotActive())return;
+    if(p.snapshot().phase==='hot'&&p.hotActive()&&(!routeLost()||clock()<s.recoverAfter))return;
     s.busy=true;const revision=s.revision;
     try{
-     if(await isBusy()||s.closed||revision!==s.revision)return;
+     if(await isBusy()||s.closed||revision!==s.revision){s.settledAt=null;return;}
      if(s.settledAt!==null&&clock()-s.settledAt<15000)return;
      const read=await probe();
      // The FIFO resolves the reader one microtask before its own finally
      // updates depth/running. Let it finish, then recheck real competing work.
      await Promise.resolve();
-     if(s.closed||revision!==s.revision||await isBusy())return;
-     if(read?.ready!==true){deferCheck();onEvent({nome,event:'direct_virtus_inbox_unconfirmed',reason:read?.reason||'not_ready'});return;}
+     if(await isBusy()||s.closed||revision!==s.revision){s.settledAt=null;return;}
+     if(read?.needsRoute===true&&navigate&&clock()>=s.recoverAfter){
+      // A route recovery belongs to this session only. Never keep the old
+      // idle observation across a document change, even if recovery fails.
+      s.settledAt=null;s.recoverAfter=clock()+120000;
+      const current=()=>!s.closed&&s.revision===revision&&sessions.get(nome)===s&&browser.isConnected?.()===true;
+      const result=await navigate(current);
+      if(!current())return;
+      if(result?.ok!==true)deferCheck();
+      else{s.recovered=true;s.verified=false;failures=0;}
+      onEvent({nome,event:'direct_virtus_route_return',ok:result?.ok===true});
+      return;
+     }
+     if(read?.ready!==true||typeof read.pending!=="boolean"){deferCheck();onEvent({nome,event:'direct_virtus_inbox_unconfirmed',reason:read?.reason||'not_ready'});return;}
      failures=0;
+     if(!s.verified){s.verified=true;onEvent({nome,event:'direct_virtus_route_checked',routeRecovered:s.recovered,pending:read.pending});}
      if(read.pending){s.settledAt=null;nextCheck=clock()+15000;p.checked({ready:true,pending:true});persist(nome);return;}
      if(s.settledAt===null){s.settledAt=clock();return;}
      if(clock()-s.settledAt<15000)return;
-     if(!s.navDone){s.navDone=true;await navigate();s.settledAt=null;return;}
-     if(s.closed||revision!==s.revision||await isBusy())return;
+     if(await isBusy()||s.closed||revision!==s.revision){s.settledAt=null;return;}
      const before=p.snapshot(),decision=p.checked({ready:true,pending:false});
      if(decision.close){
-      try{await close(decision);detach(nome,browser);persist(nome);onEvent({nome,event:'direct_virtus_rest',...decision,emptyStreak:p.snapshot().emptyStreak});}
+      try{await close(decision);detach(nome,browser);persist(nome);onEvent({nome,event:'direct_virtus_rest',routeRecovered:s.recovered,...decision,emptyStreak:p.snapshot().emptyStreak});}
       catch(error){if(revision===s.revision&&p.snapshot().lastInboundAt<=before.lastInboundAt)p.state=before;onEvent({nome,event:'direct_virtus_close_unconfirmed',error:String(error.message||error)});throw error;}
      }
     }catch(error){deferCheck();onEvent({nome,event:'direct_virtus_check_failed',error:String(error.message||error)});}

@@ -8045,6 +8045,7 @@ function buildStatusSnap() {
       hybridPolicy: 'direct-handoff-v1',
       openingPolicy: 'independent-v1',
       virtusSchedulePolicy: 'sao-paulo-inbound24-v1',
+      navigationPolicy: 'verified-inbox-form-v1',
       pid: process.pid,
       cwd: process.cwd(),
       uptimeSec: Math.round((Date.now() - (BUILD_INFO.startedAt || Date.now())) / 1000)
@@ -12589,19 +12590,30 @@ function resolveChromeUserDataRoot() {
 
 async function installDirectVirtusSchedule(nome,browser,runner){
   if(!directScheduleEnabled()||browser.__ctVirtusProxy||browser.__ctNetworkPurpose!=='virtus'||!runner)return;
-  const page=(await browser.pages()).find(p=>/facebook\.com\/messages|messenger\.com/.test(p.url()));
+  const route=require('./virtusInboxRoute');
+  const pages=await browser.pages();
+  const page=runner.page?(pages.includes(runner.page)?runner.page:null):
+    pages.find(p=>route.directPage(p.url())==='inbox')||
+    (pages.length===1&&route.directPage(pages[0].url())==='landing'?pages[0]:null);
   if(!page||controllers.get(nome)?.browser!==browser)return;
+  // A queued action must recheck ownership when it starts. Its own queue
+  // depth is not competing work.
+  const available=()=>{
+    const ctrl=controllers.get(nome),want=readJsonFile(desiredPath,{perfis:{}}).perfis?.[nome];
+    return !!ctrl&&ctrl.browser===browser&&ctrl.trabalhando&&!ctrl.configurando&&!ctrl.humanControl&&
+      !want?.humanHold&&want?.active===true&&want.virtus!=='off'&&!isRobeBusy(nome)&&!accountHost.workPending(nome)&&
+      !browser._sendLock?.active&&!page.isClosed?.()&&!browser.__ctVirtusProxy&&browser.__ctNetworkPurpose==='virtus';
+  };
   const session=directVirtusScheduler.attach({nome,browser,
-    isBusy:()=>{
-      const ctrl=controllers.get(nome),want=readJsonFile(desiredPath,{perfis:{}}).perfis?.[nome];
-      return !ctrl||ctrl.browser!==browser||!ctrl.trabalhando||ctrl.configurando||ctrl.humanControl||want?.humanHold||want?.active!==true||isRobeBusy(nome)||accountHost.workPending(nome)||browser._sendLock?.active||runner.getQueueDepth?.()>0||runner.getSweepBusy?.()?.busy===true;
-    },
-    probe:()=>runner.enqueueScheduleCheck(async()=>{
-      const read=await deltaVirtus.prepareProxyInbox(page,proxyHealthCheckFor(browser,nome));
-      if(read?.ok!==true||read.readiness?.ready!==true)return {ready:false,reason:read?.reason||read?.state};
-      const pending=await require('./virtusDirectScheduler').inboxPending(page);
-      return {ready:pending.known===true||read.readiness.empty===true,pending:pending.pending&&read.readiness.empty!==true};
-    }),
+    isBusy:()=>!available()||runner.getQueueDepth?.()>0||runner.getSweepBusy?.()?.busy===true,
+    probe:()=>runner.enqueueScheduleCheck(()=>available()?route.readDirect({
+      page,prepare:()=>deltaVirtus.prepareProxyInbox(page,proxyHealthCheckFor(browser,nome)),
+      pending:()=>require('./virtusDirectScheduler').inboxPending(page)
+    }):{ready:false,reason:'owner_busy'}),
+    routeLost:()=>!page.isClosed?.()&&route.directPage(page.url())==='landing',
+    navigate:current=>runner.enqueueScheduleCheck(()=>route.restoreDirect({
+      page,allowed:()=>current()&&available()&&!(runner.getQueueDepth?.()>1)&&!runner.hasReplyPending?.()
+    })),
     close:decision=>closeDirectVirtusForRest(nome,browser,decision)
   });
   const stop=runner.stop?.bind(runner);runner.stop=async()=>{session.stop();return stop?.();};

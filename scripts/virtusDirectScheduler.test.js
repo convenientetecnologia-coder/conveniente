@@ -19,8 +19,8 @@ test('an inbound during the cold settling period resets the streak and prevents 
  f.advance(25*60000);await f.handle.tick();f.advance(16000);await f.handle.tick();assert.equal(f.closes(),0);
  f.advance(20*60000);await f.handle.tick();f.advance(16000);await f.handle.tick();assert.equal(f.closes(),1);assert.equal(f.api.snapshot('account').emptyStreak,1);
 });
-test('35 percent optional navigation is performed once and cannot close a loading inbox afterwards',async()=>{
- const f=fixture({random:.1});await f.handle.tick();f.advance(16000);await f.handle.tick();assert.equal(f.navs(),1);assert.equal(f.closes(),0);await f.handle.tick();f.advance(16000);await f.handle.tick();assert.equal(f.closes(),1);assert.equal(f.navs(),1);
+test('healthy inbox does not leave Messenger before closing, even for a low random draw',async()=>{
+ const f=fixture({random:.1});await f.handle.tick();f.advance(16000);await f.handle.tick();assert.equal(f.navs(),0);assert.equal(f.closes(),1);await f.handle.tick();assert.equal(f.closes(),1);assert.equal(f.navs(),0);
 });
 test('a failed browser close rolls back empty streak and does not persist a false successful rest',async()=>{
  const f=fixture({closeFails:true});await f.handle.tick();f.advance(16000);await f.handle.tick();assert.equal(f.api.snapshot('account').emptyStreak,0);assert.equal(f.api.snapshot('account').nextOpenAt,0);assert(f.events.some(e=>e.event==='direct_virtus_close_unconfirmed'));

@@ -3748,7 +3748,7 @@ async function installCreatePageGraphqlRateGuard(page, nome, attId) {
 }
 
 // —————— NOVA FUNÇÃO: Abertura robusta da página de criação com retries ——————
-async function openCreateItemPageRobust(browser, nome, coords, baseAttId) {
+async function openCreateItemPageRobust(browser, nome, coords, baseAttId, evidence = {}) {
   return await connectLane.withHeavyNav({ kind: 'robe_create', nome }, async () => {
   let lastError = null;
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -3792,10 +3792,11 @@ async function openCreateItemPageRobust(browser, nome, coords, baseAttId) {
       }
       stepLog.appendJSONL(nome, 'robe', { attempt: baseAttId, step: 'goto_create', try: attempt });
       if (attempt === 1) {
-        await robeNavigationFlow.prePublish(p, {
+        evidence.route = await robeNavigationFlow.prePublish(p, {
           onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: baseAttId, ...row })
         });
       } else {
+        evidence.route = { retry: true, flow: evidence.route?.flow };
         // A real navigation retry goes straight to the composer, never replays browsing.
         await p.goto('https://www.facebook.com/marketplace/create/item', { waitUntil: 'domcontentloaded', timeout: 120000 });
       }
@@ -3872,7 +3873,8 @@ async function openCreateItemPageRobust(browser, nome, coords, baseAttId) {
         try { await sweepAboutBlankPages(browser, { nome }); } catch {}
         throw e;
       }
-      if (e && e.ROBE_LOGIN_REQUIRED === true) {
+      if (e?.code === 'navigation_restricted' || e?.ROBE_LOGIN_REQUIRED === true) {
+        clearBlankSuppress(browser, nome);
         throw e;
       }
       lastError = e;
@@ -4567,7 +4569,8 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     }
 
     postFlowStarted = true;
-    page = await openCreateItemPageRobust(browser, nome, coords, attId);
+    const routeEvidence = {};
+    page = await openCreateItemPageRobust(browser, nome, coords, attId, routeEvidence);
     // Native requests/cache: do not replace composer GraphQL responses with stubs.
     installCreatePageForensics(page, nome, attId);
     stepLogArr.push(`[${nome}] Aba de trabalho pronta para o Robe`);
@@ -4666,6 +4669,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
           break;
         }
         try {
+          routeEvidence.recovery = true;
           await connectLane.withHeavyNav({ kind: 'robe_recover_create_goto', nome }, async () => {
             await page.goto('https://www.facebook.com/marketplace/create/item', { waitUntil: 'domcontentloaded', timeout: 45000 });
           });
@@ -4685,6 +4689,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     // Keep the existing proxy turn while waiting; do not reload a healthy page.
     const createReady = await waitForCreateItemReady(page, { timeout: 120000 });
     stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'create_form_readiness', ok: createReady });
+    stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...robeNavigationFlow.formEvidence(routeEvidence.route, createReady, routeEvidence.recovery) });
     if (!createReady) throw new Error('create_form_not_ready');
     stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'create_ready_fastlane', ok: readyFast });
 
