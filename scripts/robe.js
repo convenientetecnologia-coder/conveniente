@@ -314,7 +314,20 @@ function markComposeStart(plan) {
 }
 
 async function waitBeforeComposeAction(plan, phase, { nome = '', attId = '', page = null } = {}) {
-  if(page)await require('./robeComposeReady').ensure(page,phase);
+  if (page) {
+    let observed;
+    try {
+      observed = await require('./robeComposeReady').ensure(page, phase);
+    } catch (error) {
+      observed = error.composeEvidence;
+      throw error;
+    } finally {
+      if (observed && nome && attId && (!observed.ready || !plan?.controlReported)) {
+        if (plan) plan.controlReported = true;
+        try { stepLog.appendJSONL(nome, 'robe', {attempt:attId,step:'compose_control_proof',phase,ready:observed.ready,reason:observed.reason,placement:observed.placement}); } catch {}
+      }
+    }
+  }
   if (!plan || !plan.enabled) return;
   const waitMs = Math.max(0, Number((plan.slots && plan.slots[phase]) || 0));
   if (waitMs <= 0) return;

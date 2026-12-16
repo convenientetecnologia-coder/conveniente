@@ -39,7 +39,7 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
    detach(nome);const p=policy(nome);p.opened();persist(nome);const s={browser,closed:false,busy:false,revision:0,settledAt:null,recoverAfter:0,recovered:false,verified:false};sessions.set(nome,s);
    browser.__ctVirtusDirectSession={incoming:(at,key,messageId)=>api.incoming(nome,at,key,messageId),snapshot:()=>snapshot(nome),stop:()=>detach(nome,browser)};
    browser.once('disconnected',()=>detach(nome,browser));
-   let failures=0,nextCheck=0;
+   let failures=0,nextCheck=0,routeFailures=0;
    const deferCheck=()=>{s.settledAt=null;nextCheck=clock()+Math.min(60000,15000*2**Math.min(2,failures++));};
    s.tick=async()=>{
     if(s.closed||s.busy||!browser.isConnected?.()||clock()<nextCheck)return;
@@ -56,17 +56,21 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
      if(read?.needsRoute===true&&navigate&&clock()>=s.recoverAfter){
       // A route recovery belongs to this session only. Never keep the old
       // idle observation across a document change, even if recovery fails.
-      s.settledAt=null;s.recoverAfter=clock()+120000;
+      s.settledAt=null;
+      // A redirect alone cannot reset the budget. Keep checking the inbox,
+      // but space repeat navigations until a fresh list has been verified.
+      const retryMs=Math.min(900000,120000*2**Math.min(3,routeFailures++));
+      s.recoverAfter=clock()+retryMs;
       const current=()=>!s.closed&&s.revision===revision&&sessions.get(nome)===s&&browser.isConnected?.()===true;
       const result=await navigate(current);
       if(!current())return;
       if(result?.ok!==true)deferCheck();
       else{s.recovered=true;s.verified=false;failures=0;}
-      onEvent({nome,event:'direct_virtus_route_return',ok:result?.ok===true});
+      onEvent({nome,event:'direct_virtus_route_return',ok:result?.ok===true,retryMs});
       return;
      }
      if(read?.ready!==true||typeof read.pending!=="boolean"){deferCheck();onEvent({nome,event:'direct_virtus_inbox_unconfirmed',reason:read?.reason||'not_ready'});return;}
-     failures=0;
+     failures=0;routeFailures=0;s.recoverAfter=0;
      if(!s.verified){s.verified=true;onEvent({nome,event:'direct_virtus_route_checked',routeRecovered:s.recovered,pending:read.pending});}
      if(read.pending){s.settledAt=null;nextCheck=clock()+15000;p.checked({ready:true,pending:true});persist(nome);return;}
      if(s.settledAt===null){s.settledAt=clock();return;}

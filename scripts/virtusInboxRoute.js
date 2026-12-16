@@ -62,6 +62,6 @@ async function readDirect({page,prepare,pending}){
  const after=drift();if(after)return after;
  if(read?.ok!==true||read.readiness?.ready!==true)return {ready:false,reason:read?.reason||read?.state||'not_ready'};
  const last=await pending();
- return drift()||{ready:last?.known===true,pending:last?.pending!==false,reason:last?.known===true?undefined:'grid_unconfirmed'};
+ return drift()||{ready:last?.known===true,pending:last?.pending!==false,reason:last?.known===true?undefined:read.state==='marketplace_absent'?'marketplace_absent':'grid_unconfirmed'};
 }
 module.exports={outsideInbox,restore,directPage,restoreDirect,readDirect};
