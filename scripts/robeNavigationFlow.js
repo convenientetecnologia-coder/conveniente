@@ -122,11 +122,25 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     await page.waitForFunction(() => document.readyState !== 'loading' && !!document.body, { timeout: budget.timeout(page, 120000) });
   }
   // Semantic paths and accessible names; no generated Facebook CSS classes.
-  async function action(page, descriptor, { optional = false } = {}) {
+  // Only return fixed labels. Never persist listing IDs, search terms or query strings.
+  function routeState(page) {
+    try {
+      const url = new URL(page.url());
+      if (url.origin !== origin) return 'other';
+      const pathname = url.pathname.replace(/\/$/, '');
+      if (pathname === CREATE_PATH) return 'item';
+      if (pathname === '/marketplace/create') return 'chooser';
+      if (pathname === '/marketplace') return 'marketplace';
+    } catch {}
+    return 'other';
+  }
+
+  async function action(page, descriptor, { optional = false, acceptOpenItem = false } = {}) {
     const started = clock(), timeout = budget.timeout(page, ROUTE_CONTROL_TIMEOUT_MS);
     while (clock() - started < timeout) {
       await guard(page);
       if (clock() - started >= timeout) break;
+      if (acceptOpenItem && routeState(page) === 'item') return 'already_open';
       const handle = await page.evaluateHandle(({ paths = [], labels = [], card = false, input = false }) => {
         const norm = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/^\+\s*/, '').replace(/\s+/g, ' ').trim();
         const selector = input ? 'input' : 'a,[role="link"],button,[role="button"]';
@@ -160,6 +174,7 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
       const remaining = timeout - (clock() - started);
       if (remaining > 0) await pause(page, Math.min(100, remaining), Math.min(100, remaining));
     }
+    if (acceptOpenItem && routeState(page) === 'item') return 'already_open';
     if (optional) return false;
     const error = failure('navigation_menu_or_card_absent');
     error.navigationTarget = descriptor.card ? 'listing_card' : (descriptor.paths?.[0] || descriptor.labels?.[0] || 'menu');
@@ -175,8 +190,9 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
   }
   async function createItem(page) {
     await action(page, { paths: ['/marketplace/create'], labels: ['Criar novo classificado', 'Criar classificado', 'Create new listing'] });
-    await action(page, { paths: [CREATE_PATH], labels: ['Item para venda', 'Item for sale'] });
+    const step = await action(page, { paths: [CREATE_PATH], labels: ['Item para venda', 'Item for sale'] }, { acceptOpenItem: true });
     await waitRoute(page, [CREATE_PATH]);
+    return step === 'already_open' ? step : 'chooser';
   }
   const fatal = error => /^(?:interaction_without_healthy_proxy_turn|navigation_page_closed|navigation_budget_exhausted)$/.test(error?.code || '') || /Target closed|Session closed|detached Frame|browser has disconnected/i.test(error?.message || '');
   async function prePublish(page, options = {}) {
@@ -214,11 +230,12 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
           await scrollFor(page, 6000, 10000);
         }
       }
-      await createItem(page);
+      const via = await createItem(page);
+      emit(options, 'item_route_reached', { flow, via });
       return { flow, fallback: false };
     } catch (error) {
       if (fatal(error)) throw error;
-      emit(options, 'navigation_warning', { flow, reason: 'pre_publish_fallback', target: error.navigationTarget || null, cause: String(error.code || error.name || 'navigation_failed').slice(0, 80) });
+      emit(options, 'navigation_warning', { flow, reason: 'pre_publish_fallback', atPage: routeState(page), target: error.navigationTarget || null, cause: String(error.code || error.name || 'navigation_failed').slice(0, 80) });
       await goto(page, CREATE_PATH);
       return { flow, fallback: true };
     }

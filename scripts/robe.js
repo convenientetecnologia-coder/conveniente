@@ -22,6 +22,7 @@ const anuncioFlow = require('./anuncioFlow.js');
 const flowAlertFlags = require('./flowAlertFlags.js');
 const {
   safeClosePage,
+  isPrimaryWorkPage,
   sweepAboutBlankPages,
   clearBlankSuppress,
   armBlankSuppress,
@@ -2530,6 +2531,7 @@ async function openAccountWorkPage(browser, nome) {
 }
 
 async function closeAccountWorkPage(browser, work) {
+  if (isPrimaryWorkPage(work)) return;
   const listed = browser ? await browser.pages().catch(() => []) : [];
   const doomed = [];
   const push = (p) => { if (p && !doomed.includes(p)) doomed.push(p); };
@@ -4568,7 +4570,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     page = await openCreateItemPageRobust(browser, nome, coords, attId);
     // Native requests/cache: do not replace composer GraphQL responses with stubs.
     installCreatePageForensics(page, nome, attId);
-    stepLogArr.push(`[${nome}] Nova aba criada para Robe`);
+    stepLogArr.push(`[${nome}] Aba de trabalho pronta para o Robe`);
 
     // PASSO 1 — Detector ultra-específico antes de qualquer attach/fastDetect/overlay:
     // GUARDA ULTRA-RÁPIDO: Detecta <span>Limite atingido</span> e ABORTA na hora

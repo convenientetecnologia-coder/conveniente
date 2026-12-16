@@ -257,8 +257,20 @@ async function soleCreatePage(browser, nome) {
   const pages=await browser.pages();
   const main=pages.find(page=>/facebook\.com\/messages|messenger\.com\//i.test(page.url()))||pages[0];
   const existing=pages.find(page=>page!==main&&!page.isClosed()&&!/facebook\.com\/messages|messenger\.com\//i.test(page.url()));
-  const page=existing||await newPageDaConta(browser,nome,{source:'shared_account_work'});
-  if(rail)rail.workPage=page;
+  // A dedicated handoff owns the whole Chrome. Never repurpose a shared
+  // Virtus page or a page whose initial document is not the empty launch tab.
+  const reuseRoot=!!rail&&browser.__ctNetworkPurpose==='account-work'&&pages.length===1&&
+    !main.isClosed()&&main.url()==='about:blank';
+  const page=reuseRoot?main:existing||await newPageDaConta(browser,nome,{source:'shared_account_work'});
+  if(rail){
+    rail.workPage=page;
+    if(reuseRoot)rail.primaryWorkPage=page;
+    try{
+      stepLog.appendJSONL(nome,'robe',{step:'work_tab_selected',purpose:rail.purpose,
+        mode:reuseRoot?'dedicated_primary':existing?'secondary_existing':'secondary_created',
+        tabIndex:reuseRoot?0:existing?pages.indexOf(page):pages.length,pagesBefore:pages.length});
+    }catch{}
+  }
   return page;
 }
 
@@ -292,6 +304,7 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
   let clickTraffic=null,destroyed=false,activePurpose=purpose,cycleBusy=false;
   const closeWorkPages=async()=>{
     for(const page of await browser.pages()){
+      if(page===sharedApi?.primaryWorkPage)continue; // host closes this Chrome after releasing the work scope
       if((originalPages.has(page)&&page!==sharedApi?.workPage)||/facebook\.com\/messages|messenger\.com\//i.test(page.url()))continue;
       await page.close({runBeforeUnload:false});
     }

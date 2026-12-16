@@ -156,3 +156,33 @@ test('a failed optional tail preserves the already confirmed publication and nev
   assert.equal(result.skipped, true);
   assert.equal(f.events.filter(row => row.step === 'navigation_warning').length, 1);
 });
+
+test('when creation already opened the item form, the second transition does not reload it', async () => {
+  const f = fixture(() => 0.3), clicks = [];
+  let current = 'https://www.facebook.com/marketplace';
+  f.page.url = () => current;
+  f.page.evaluateHandle = async (_, { paths: [target] }) => ({
+    asElement: () => target === '/marketplace/create' ? { click: async () => {
+      clicks.push(target); current += '/create/item/?ref=fixture';
+    } } : null, dispose: async () => {}
+  });
+  f.page.evaluate = async () => ({ ready: true, signature: 'stable' });
+  const result = await f.flow.prePublish(f.page, { onEvent: f.onEvent });
+  assert.equal(result.fallback, false);
+  assert.deepEqual(clicks, ['/marketplace/create']);
+  assert.deepEqual(f.navigations, ['/marketplace']);
+  assert.ok(f.events.some(e => e.step === 'item_route_reached' && e.via === 'already_open'));
+});
+
+test('a same-path foreign origin never counts as the requested form', async () => {
+  const f = fixture(() => 0.3);
+  f.page.url = () => 'https://example.org/marketplace/create/item?private=value';
+  f.page.evaluateHandle = async (_, {paths:[target]}) => ({
+    asElement: () => target === '/marketplace/create' ? {click: async()=>{}} : null, dispose: async()=>{}
+  });
+  f.page.evaluate = async () => ({ready:true,signature:'stable'});
+  const result = await f.flow.prePublish(f.page,{onEvent:f.onEvent});
+  assert.equal(result.fallback,true);
+  assert.equal(f.events.find(e=>e.step==='navigation_warning').atPage,'other');
+  assert.doesNotMatch(JSON.stringify(f.events),/example\.org|private/);
+});

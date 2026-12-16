@@ -727,6 +727,13 @@ async function listPagesBounded(browser, timeoutMs = 4000) {
   }
 }
 
+function isPrimaryWorkPage(page) {
+  if (typeof page?.browser !== 'function') return false;
+  const browser = page.browser();
+  return browser?.__ctNetworkPurpose === 'account-work' &&
+    browser.__ctRobeRail?.primaryWorkPage === page;
+}
+
 async function safeClosePage(page, { nome = "", reason = "" } = {}) {
   if (!page) return { ok: true, closed: true, skipped: true };
   try {
@@ -737,6 +744,8 @@ async function safeClosePage(page, { nome = "", reason = "" } = {}) {
 
   // 1) Neutraliza beforeunload SEM navegar para about:blank.
   // about:blank / chrome-error: evaluate no túnel morto só atrasa o close.
+  // Closing Chrome's only tab would terminate the work process mid-retry.
+  if (isPrimaryWorkPage(page)) return { ok: true, closed: false, skipped: true, owner: 'account-work' };
   let skipDom = false;
   try { skipDom = isJunkUrl(pageUrlOf(page)); } catch { skipDom = false; }
   if (!skipDom) {
@@ -1240,6 +1249,7 @@ module.exports = {
   clearBlankSuppress,
   armBlankSuppress,
   safeClosePage,
+  isPrimaryWorkPage,
   sweepAboutBlankPages,
   closeJunkCdpTargets,
   probeBrowserHealth,
