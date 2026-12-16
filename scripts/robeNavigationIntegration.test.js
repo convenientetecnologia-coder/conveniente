@@ -8,13 +8,18 @@ const source = fs.readFileSync(path.join(__dirname, 'robe.js'), 'utf8');
 
 for (const random of [0, .6, .99999]) {
   test('the actual shuffled composer retains title/photo evidence and repairs a condition reset (' + random + ')', async () => {
-    const a = source.indexOf('    const titulo = pickRandomItemTitulo();', source.indexOf('async function startRobe('));
+    const a = source.indexOf('    const photoSize = ', source.indexOf('async function startRobe('));
     const b = source.indexOf('    // LOCALIZAÇÃO', a);
+    assert.ok(a > 0 && b > a, 'compose block located');
     const calls = [], rows = [];
     let condition = null;
     const context = {
       fotoUploaded: false, fotoNome: 'fixture.png', fotoPath: 'fixture.png', page: {}, composePlan: null, nome: 'fixture', attId: 'test',
-      pickRandomItemTitulo: () => 'Título persistido',
+      postingSize: 'G', pick: { usedScope: random === 0 ? 'root' : 'p' },
+      pickRandomItemTitulo: size => {
+        assert.equal(size, random === 0 ? 'G' : 'p');
+        return 'Título persistido';
+      },
       robeNavigationFlow: require('./robeNavigationFlow').createNavigationFlow({ random: () => random }),
       findFileInputEverywhere: async () => ({ uploadFile: async () => calls.push('photos') }),
       waitBeforeComposeAction: async () => {}, sleep: async () => {}, jitter: () => 0,

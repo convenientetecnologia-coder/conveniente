@@ -13,6 +13,7 @@ const provisionAudit = require('./provisionAudit.js');
 const gatewayProxy = require('./gatewayProxy.js');
 const connectLane = require('./connectLane.js');
 const serverConfig = require('./serverConfig.js');
+const itemTitleCatalog = require('./itemTitleCatalog.js');
 const { readCtConfig, normalizeCtBaseUrl } = require('./ctConfig.js');
 const robePostPublishId = require('./robePostPublishId.js');
 const robePostPublishRenew = require('./robePostPublishRenew.js');
@@ -448,18 +449,11 @@ function readJsonSafe(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 
-function pickRandomItemTitulo() {
-  let pack = 'titulos';
-  try {
-    const cfg = serverConfig.readServerConfigEffective();
-    pack = String((cfg && cfg.robe && cfg.robe.itemTitlesPack) || 'titulos');
-  } catch {}
-  let primary = path.join(__dirname, '..', 'dados', 'titulos.json');
-  try {
-    if (typeof serverConfig.resolveItemTitlesPath === 'function') {
-      primary = serverConfig.resolveItemTitlesPath(pack);
-    }
-  } catch {}
+function pickRandomItemTitulo(size) {
+  const cfg = serverConfig.readServerConfigEffective();
+  const pack = cfg?.robe?.itemTitlesPack || serverConfig.ITEM_TITLES_PACK_DEFAULT;
+  const primary = serverConfig.resolveItemTitlesPath(pack);
+  if (path.basename(primary) === itemTitleCatalog.FILE) return itemTitleCatalog.pick(primary, size);
   const titulos = readJsonSafe(primary, []);
   const list = Array.isArray(titulos)
     ? titulos.map((s) => String(s || '').trim()).filter(Boolean)
@@ -4745,7 +4739,8 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       markComposeStart(composePlan);
     }
 
-    const titulo = pickRandomItemTitulo();
+    const photoSize = /^[pmg]$/i.test(pick.usedScope) ? pick.usedScope : postingSize;
+    const titulo = pickRandomItemTitulo(photoSize);
     const completedFields = new Set();
     let selectedCategory = null, selectedCondition = null;
     await robeNavigationFlow.fillFields({

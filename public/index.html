@@ -1522,7 +1522,8 @@
           <div class="form-row">
             <label>Robe — títulos de itens</label>
             <select id="srvItemTitlesPack">
-              <option value="titulos">Padrão (titulos.json)</option>
+              <option value="titulospadraobr">Padrão BR Novo (Validado) (titulospadraobr.json)</option>
+              <option value="titulos">Padrão anterior (titulos.json)</option>
               <option value="titulosBR">Brasil (titulosBR.json)</option>
               <option value="titulosCirilicos">Cirílico (titulosCirilicos.json)</option>
               <option value="titulosCirilicosLeve">Cirílico leve (titulosCirilicosLeve.json)</option>
@@ -1732,8 +1733,8 @@
           const countries = (p && Array.isArray(p.countries)) ? p.countries : ['br'];
           return countries.indexOf(cid) >= 0;
         });
-        const list = packs.length ? packs : [{ id: cid === 'us' ? 'titulosEUA' : 'titulos', label: cid === 'us' ? 'EUA' : 'Padrão', file: cid === 'us' ? 'titulosEUA.json' : 'titulos.json' }];
-        const want = String(selectedId || (cid === 'us' ? 'titulosEUA' : 'titulos'));
+        const list = packs.length ? packs : [{ id: cid === 'us' ? 'titulosEUA' : 'titulospadraobr', label: cid === 'us' ? 'EUA' : 'Padrão BR Novo (Validado)', file: cid === 'us' ? 'titulosEUA.json' : 'titulospadraobr.json' }];
+        const want = String(selectedId || (cid === 'us' ? 'titulosEUA' : 'titulospadraobr'));
         itemTitlesPackEl.innerHTML = '';
         for (const p of list) {
           const opt = document.createElement('option');
@@ -1744,7 +1745,7 @@
           itemTitlesPackEl.appendChild(opt);
         }
         const hasOpt = Array.from(itemTitlesPackEl.options || []).some((o) => String(o.value) === want);
-        itemTitlesPackEl.value = hasOpt ? want : String((list[0] && list[0].id) || 'titulos');
+        itemTitlesPackEl.value = hasOpt ? want : String((list[0] && list[0].id) || 'titulospadraobr');
       }
 
       function uniqueCities(arr) {
@@ -2022,7 +2023,7 @@
       if (countryIdEl) {
         countryIdEl.onchange = async () => {
           const id = currentCountryId();
-          renderItemTitlePacks(id, id === 'us' ? 'titulosEUA' : 'titulos');
+          renderItemTitlePacks(id, id === 'us' ? 'titulosEUA' : 'titulospadraobr');
           globalCitiesSelected = [];
           await loadCitiesCatalog(id);
         };
@@ -2374,7 +2375,7 @@
                 if (!Number.isFinite(raw)) return 50;
                 return Math.max(0, Math.min(100, Math.floor(raw)));
               })(),
-              itemTitlesPack: String((itemTitlesPackEl && itemTitlesPackEl.value) || 'titulos'),
+              itemTitlesPack: String((itemTitlesPackEl && itemTitlesPackEl.value) || 'titulospadraobr'),
               useItemDescriptionInAds: String((useItemDescriptionInAdsEl && useItemDescriptionInAdsEl.value) || '0') === '1',
               photoDeletePolicy: String(photoPolicyEl.value || 'after_all_working_posted'),
               publishWithProxy: String((publishWithProxyEl && publishWithProxyEl.value) || '0') === '1',

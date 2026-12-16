@@ -10,9 +10,10 @@ const LAST_GOOD_PATH = path.join(__dirname, "..", "dados", "server_runtime_confi
 const STAMP_PATH = path.join(__dirname, "..", "dados", "server_runtime_config.stamp.json");
 const CONFIG_VERSION = 1;
 
-const ITEM_TITLES_PACK_DEFAULT = "titulos";
+const ITEM_TITLES_PACK_DEFAULT = "titulospadraobr";
 const ITEM_TITLES_PACKS = Object.freeze({
-  titulos: { file: "titulos.json", label: "Padrão", countries: Object.freeze(["br"]) },
+  titulospadraobr: { file: "titulospadraobr.json", label: "Padrão BR Novo (Validado)", countries: Object.freeze(["br"]) },
+  titulos: { file: "titulos.json", label: "Padrão anterior", countries: Object.freeze(["br"]) },
   titulosBR: { file: "titulosBR.json", label: "Brasil", countries: Object.freeze(["br"]) },
   titulosCirilicos: { file: "titulosCirilicos.json", label: "Cirílico", countries: Object.freeze(["br"]) },
   titulosCirilicosLeve: { file: "titulosCirilicosLeve.json", label: "Cirílico leve", countries: Object.freeze(["br"]) },

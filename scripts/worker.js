@@ -235,6 +235,7 @@ const gptFallback = require('./gptFallback.js');
 const provisionAudit = require('./provisionAudit.js');
 const { readCtConfig, writeCtConfig, normalizeCtBaseUrl, isNgrokCtBaseUrl } = require('./ctConfig.js');
 const serverConfig = require('./serverConfig.js');
+const itemTitleCatalog = require('./itemTitleCatalog.js');
 const accountHost=require('./accountBrowserHost');
 const directVirtusScheduler=require('./virtusDirectScheduler').create({onEvent:event=>{try{provisionAudit.append({ts:Date.now(),...event})}catch{}}});
 function directScheduleEnabled(){return serverConfig.readServerConfigEffective().virtus?.proxyEnabled!==true&&readDesiredVirtusEngineRuntime()==='delta';}
@@ -18547,6 +18548,7 @@ const statusObj = {
   _debug: __statusJournalDebug()
 };
 
+if (statusObj.build) statusObj.build.itemTitles = itemTitleCatalog.status(statusObj.serverConfig);
 try {
   __statusJournal = statusObj;
   __statusJournalAt = Date.now();
