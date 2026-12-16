@@ -13,9 +13,17 @@ async function replaceQuery(page, input, query) {
   });
   if (!ready) throw Error('robe_location_input_not_ready');
   lease.assert(page);
-  // Replace the selection in one input event. Clearing first can cause a
-  // controlled combobox to restore its previous city before typing starts.
-  await page.keyboard.sendCharacter(query);
+  // Keep the old value selected until the first key replaces it. Clearing
+  // first lets a controlled combobox restore the previous city. Use the same
+  // per-character delay range as the title, checking focus and lease each time.
+  for (const character of String(query)) {
+    lease.assert(page);
+    if (!await input.evaluate(el => el.isConnected && el.ownerDocument.activeElement === el)) {
+      throw Error('robe_location_input_focus_lost');
+    }
+    if (require('./interactionBudget').timeout(page, 60000) <= 0) throw Error('robe_location_typing_deadline');
+    await input.type(character, {delay: 45 + Math.floor(Math.random() * 96)});
+  }
   await assertQuery(input, query);
 }
 

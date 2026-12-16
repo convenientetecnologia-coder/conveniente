@@ -12807,6 +12807,7 @@ async function runDirectVirtusNavigation(nome, browser, page, phase, action, tim
     try { provisionAudit.append({ ts: Date.now(), nome, event: 'direct_virtus_navigation_skipped', phase, reason: outcome.reason }); } catch {}
     return outcome;
   } finally {
+    clearTimeout(timer); clearInterval(priorityTimer);
     try {
       recordDirectRouteOutcome(nome, outcome);
       if (!_shuttingDown && phase !== 'exit' && owned()) {
@@ -12835,7 +12836,6 @@ async function runDirectVirtusNavigation(nome, browser, page, phase, action, tim
         }
       }
     } finally {
-      clearTimeout(timer); clearInterval(priorityTimer);
       signal?.removeEventListener('abort', cancelExternal);
       controller.abort(Error('virtus_navigation_finished'));
       directRouteActiveCount--;

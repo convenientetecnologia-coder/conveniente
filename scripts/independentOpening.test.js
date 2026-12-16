@@ -94,3 +94,17 @@ test('independent batch progress never blocks operator close or a newer batch',a
  await batch.reconcile({snapshot:d,observe:async()=>({state:'ready'}),update:async fn=>fn(replacement)});
  assert.equal(replacement._openAll.active,true);assert.equal(replacement._openAll.progress,undefined);
 });
+
+test('repeated Chrome launch failures wait per profile and expose only a bounded reason',()=>{
+  const first=policy.conflict(null,'Browser não iniciou após 3 tentativas. Veja logs acima e o arquivo chrome_launch.log do perfil.',1000);
+  assert.equal(first.reason,'chrome_launch_failed');
+  assert.equal(first.nextAt,31000);
+  const second=policy.conflict(first,'chrome_launch_failed:profile_busy',31000);
+  assert.equal(second.nextAt,91000);
+  assert.equal(policy.conflict(second,null,99000),null);
+  assert.equal(policy.launchReason(Error('The browser is already running for C:/sensitive')), 'profile_busy');
+  assert.equal(policy.launchReason(Error('spawn chrome.exe EACCES')),'access_denied');
+  assert.equal(policy.launchReason(Error('Timed out after 30000 ms while waiting for the WS endpoint')), 'timeout');
+  assert.equal(policy.launchReason(Error('Failed to launch the browser process! Code: 19\n private')), 'exit_19');
+  assert.equal(policy.launchReason(Error('unknown private text')), 'unclassified');
+});

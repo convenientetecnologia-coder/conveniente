@@ -20,8 +20,16 @@ test('location replacement sends the new query without appending to a restored c
     assert.notEqual(await input.evaluate(el => el.value), 'Paracuri PA');
 
     const query = 'Paracuri, Belém - PA';
+    await input.evaluate(el => {
+      window.locationTypedValues = [];
+      el.addEventListener('input', () => window.locationTypedValues.push(el.value));
+    });
     await replaceQuery(page, input, query);
     assert.equal(await input.evaluate(el => el.value), query);
+    const typedValues = await page.evaluate(() => window.locationTypedValues);
+    assert.equal(typedValues.length, Array.from(query).length);
+    assert.equal(typedValues[0], 'P');
+    assert.equal(typedValues.at(-1), query);
     await input.evaluate(el => { el.value = 'Belém' + el.value; });
     await assert.rejects(assertQuery(input, query), /robe_location_input_value_mismatch/);
   } finally { await browser.close(); }

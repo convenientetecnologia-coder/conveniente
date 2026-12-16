@@ -2674,6 +2674,7 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
     const chromeMotores = require('./chromeMotores.js');
     const executablePath = chromeMotores.resolveLaunchExeOrFatal();
 
+    const launchFailures = [];
     async function tryLaunch(args, tag) {
       try {
         if (process.env.BROWSER_DEBUG === '1') {
@@ -2694,6 +2695,7 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
         }
         return b;
       } catch (e) {
+        launchFailures.push(require('./independentOpening').launchReason(e));
         try {
           const em = String((e && e.message) || e || '').toLowerCase();
           const proxyRelated =
@@ -2737,6 +2739,7 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
 
     if (!browserTry) {
       try { if (directSwitch) await directSwitch.close(); } catch {}
+      try { provisionAudit.append({ts:Date.now(),event:'chrome_launch_failed',nome:accountNome,reasons:launchFailures}); } catch {}
       throw new Error('Browser não iniciou após 3 tentativas. Veja logs acima e o arquivo chrome_launch.log do perfil.');
     }
     browser = browserTry;

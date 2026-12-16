@@ -2639,7 +2639,7 @@ async function clickFlowExactRetry(page, nome, { maxSteps = 24, publishMaxRetrie
           return button.disabled === true || button.getAttribute('aria-disabled') === 'true' || button.getAttribute('aria-busy') === 'true' ||
             style.display === 'none' || style.visibility === 'hidden' || r.width < 2 || r.height < 2 ||
             !!button.querySelector('[role="progressbar"],[aria-busy="true"],svg[aria-label*="carregando"]');
-        }, { timeout: 12000 }, action.handle, beforeUrl);
+        }, { timeout: 20000 }, action.handle, beforeUrl);
         advanced = !!changed;
         await changed.dispose?.();
       } catch (error) {
