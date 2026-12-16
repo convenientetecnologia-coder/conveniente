@@ -12717,7 +12717,8 @@ const MAX_CONCURRENT_DIRECT_ROUTES=2;
 let directRouteMaintenanceBusy=false;
 let directRouteMaintenanceTimer;
 function scheduleDirectRouteMaintenance() {
-  if (_shuttingDown) return;
+  // This first call runs before the later lifecycle declarations. Only the
+  // delayed callback may read _shuttingDown; otherwise bootstrap hits its TDZ.
   const delayMs = 240000 + Math.floor(Math.random() * 240001);
   directRouteMaintenanceTimer = setTimeout(async () => {
     try {
@@ -12736,7 +12737,7 @@ function scheduleDirectRouteMaintenance() {
       try { provisionAudit.append({ ts: Date.now(), event: 'direct_virtus_maintenance_scan_failed', reason: String(error.message || error) }); } catch {}
     } finally {
       directRouteMaintenanceBusy = false;
-      scheduleDirectRouteMaintenance();
+      if (!_shuttingDown) scheduleDirectRouteMaintenance();
     }
   }, delayMs);
   directRouteMaintenanceTimer.unref?.();
