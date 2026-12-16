@@ -252,6 +252,24 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
             await guard(page);
             if (clock() - started >= timeout) break;
             requireUnrestricted(page);
+            if (acceptOpenItem && typeof element.evaluate === 'function') {
+              // Follow the verified item link as a document in this work tab.
+              // A SPA click can otherwise leave the seller footer underneath
+              // the modal. Never reload a form after editing has started.
+              const destination = await element.evaluate((node, expected) => {
+                if (!node.isConnected || node.closest('[inert],[hidden],[aria-hidden="true"],[aria-disabled="true"]') ||
+                    !node.matches('a[href]') || node.target === '_blank' || node.hasAttribute('download')) return null;
+                const url = new URL(node.href, location.href);
+                if (url.origin !== location.origin || url.username || url.password || url.pathname.replace(/\/+$/, '') !== expected) return null;
+                if (document.querySelector('input[type=password],input[autocomplete="one-time-code"],iframe[src*="captcha"]')) return null;
+                return url.href;
+              }, CREATE_PATH);
+              if (destination && new URL(destination).origin === new URL(page.url()).origin &&
+                  ['chooser','marketplace','marketplace_subpage'].includes(routeState(page))) {
+                await goto(page, destination);
+                return 'chooser_document';
+              }
+            }
             await element.click();
             return true;
           }
@@ -279,7 +297,7 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     const step = await action(page, { paths: [CREATE_PATH], labels: ['Item para venda', 'Item for sale'] }, { acceptOpenItem: true });
     if (step === 'embedded') return step;
     const at = await waitItemDestination(page);
-    return at === 'embedded' ? at : step === 'already_open' ? step : 'chooser';
+    return at === 'embedded' ? at : ['already_open','chooser_document'].includes(step) ? step : 'chooser';
   }
   const fatal = error => /^(?:navigation_restricted|interaction_without_healthy_proxy_turn|navigation_page_closed|navigation_budget_exhausted)$/.test(error?.code || '') || /Target closed|Session closed|detached Frame|browser has disconnected/i.test(error?.message || '');
   async function prePublish(page, options = {}) {

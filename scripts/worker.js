@@ -8045,7 +8045,7 @@ function buildStatusSnap() {
       hybridPolicy: 'direct-handoff-v1',
       openingPolicy: 'independent-v1',
       virtusSchedulePolicy: 'sao-paulo-inbound24-v1',
-      navigationPolicy: 'verified-inbox-form-v3',
+      navigationPolicy: 'verified-inbox-form-v4',
       pid: process.pid,
       cwd: process.cwd(),
       uptimeSec: Math.round((Date.now() - (BUILD_INFO.startedAt || Date.now())) / 1000)

@@ -58,3 +58,30 @@ test('functional form destinations in real Chrome including late dialogs, altern
   }
  }finally{await b.close();}
 });
+test('the actual item link opens its own document in the work tab, without leaving a seller page behind the composer', {timeout:55000},async()=>{
+ const b=await require('puppeteer').launch({headless:true,executablePath:require('./fileStore').findChromeStablePath(),args:['--disable-background-networking']});
+ try{
+  const page=(await b.pages())[0], requests=[],events=[];
+  await page.setRequestInterception(true);
+  page.on('request',req=>{
+   if(!req.isNavigationRequest()||!req.url().startsWith(baseUrl+'/'))return req.abort();
+   const path=new URL(req.url()).pathname;
+   requests.push(path);
+   let body='<style>body{font:16px Arial}</style>';
+   if(path==='/marketplace')body+='<a href="/marketplace/create">Criar novo classificado</a>';
+   else if(path==='/marketplace/create')body+='<main role="main">Painel antigo<button>Publicar</button></main><a href="/marketplace/create/item?ref=fixture" onclick="event.preventDefault();history.pushState({},\'\',this.href);document.body.insertAdjacentHTML(\'beforeend\',\'<div role=dialog>Editor sobreposto</div>\')">Item para venda</a>';
+   else if(path===item)body+='<main role="main"><input type="file" accept="image/*"><input aria-label="Título"><input aria-label="Preço"></main>';
+   else return req.abort();
+   return req.respond({status:200,contentType:'text/html; charset=UTF-8',body});
+  });
+  const flow=createNavigationFlow({baseUrl,random:()=>.25,sleep:ms=>new Promise(r=>setTimeout(r,Math.min(50,ms)))});
+  const result=await flow.prePublish(page,{onEvent:e=>events.push(e)});
+  assert.equal(result.fallback,false);
+  assert.deepEqual(requests,['/marketplace','/marketplace/create',item]);
+  assert.ok(events.some(x=>x.via==='chooser_document'));
+  assert.equal((await require('./robeComposeReady').ensure(page,'before_title')).placement,'first_main');
+  assert.equal(await page.$('[role="dialog"]'),null);
+  assert.equal((await b.pages()).length,1);
+  assert.doesNotMatch(JSON.stringify(events),/ref=fixture/);
+ }finally{await b.close()}
+});
