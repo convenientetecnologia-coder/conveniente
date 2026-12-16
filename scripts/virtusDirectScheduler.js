@@ -21,7 +21,13 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
   }
   return state;
  }
- function detach(nome,browser){const s=sessions.get(nome);if(s&&(!browser||s.browser===browser)){s.closed=true;clearTimer(s.timer);sessions.delete(nome);}}
+ function detach(nome,browser){const s=sessions.get(nome);if(s&&(!browser||s.browser===browser)){s.closed=true;clearTimer(s.timer);if(s.onDisconnect)s.browser.off?.('disconnected',s.onDisconnect);if(s.browser.__ctVirtusDirectSession===s.handle)delete s.browser.__ctVirtusDirectSession;sessions.delete(nome);}}
+ function register({nome,browser}){
+  const old=sessions.get(nome);if(old&&!old.closed&&old.browser===browser)return old;
+  detach(nome);const s={browser,closed:false,busy:false,revision:0,settledAt:null,recoverAfter:0,recovered:false,verified:false,timer:null};sessions.set(nome,s);
+  s.handle={incoming:(at,key,messageId)=>api.incoming(nome,at,key,messageId),snapshot:()=>snapshot(nome),stop:()=>detach(nome,browser)};
+  browser.__ctVirtusDirectSession=s.handle;s.onDisconnect=()=>detach(nome,browser);browser.once('disconnected',s.onDisconnect);return s;
+ }
  const api={snapshot,
   hotActive:nome=>policy(nome).hotActive(),
   deferWork(nome,until){policy(nome).deferWork(until);persist(nome);},
@@ -29,30 +35,29 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
   resumeSoon(nome){const at=policy(nome).resumeSoon();persist(nome);return at;},
   incoming(nome,at,key,messageId){
    const p=policy(nome),changed=p.incoming(at,key,messageId);
-   if(changed){const s=sessions.get(nome);if(s){s.revision++;s.settledAt=null;}}
+   if(changed){const s=sessions.get(nome);if(s){s.revision++;s.settledAt=null;s.browser.__ctVirtusNavigation?.cancel?.('virtus_navigation_inbound');}}
    const state=snapshot(nome);
    if(changed)onEvent({nome,event:'direct_virtus_incoming',hotUntil:state.hotUntil,inboundCount24h:state.inboundCount24h});
    return changed;
   },
-  detach,
+  detach,register,
   attach({nome,browser,probe,isBusy=()=>false,close,navigate,routeLost=()=>false}){
-   detach(nome);const p=policy(nome);p.opened();persist(nome);const s={browser,closed:false,busy:false,revision:0,settledAt:null,recoverAfter:0,recovered:false,verified:false};sessions.set(nome,s);
-   browser.__ctVirtusDirectSession={incoming:(at,key,messageId)=>api.incoming(nome,at,key,messageId),snapshot:()=>snapshot(nome),stop:()=>detach(nome,browser)};
-   browser.once('disconnected',()=>detach(nome,browser));
+   detach(nome);const p=policy(nome);p.opened();persist(nome);const s=register({nome,browser});
    let failures=0,nextCheck=0,routeFailures=0;
    const deferCheck=()=>{s.settledAt=null;nextCheck=clock()+Math.min(60000,15000*2**Math.min(2,failures++));};
    s.tick=async()=>{
     if(s.closed||s.busy||!browser.isConnected?.()||clock()<nextCheck)return;
+    if(browser.__ctVirtusNavigation?.active){s.settledAt=null;return;}
     if(p.snapshot().phase==='hot'&&p.hotActive()&&(!routeLost()||clock()<s.recoverAfter))return;
     s.busy=true;const revision=s.revision;
     try{
-     if(await isBusy()||s.closed||revision!==s.revision){s.settledAt=null;return;}
+     if(await isBusy()||browser.__ctVirtusNavigation?.active||s.closed||revision!==s.revision){s.settledAt=null;return;}
      if(s.settledAt!==null&&clock()-s.settledAt<15000)return;
      const read=await probe();
      // The FIFO resolves the reader one microtask before its own finally
      // updates depth/running. Let it finish, then recheck real competing work.
      await Promise.resolve();
-     if(await isBusy()||s.closed||revision!==s.revision){s.settledAt=null;return;}
+     if(await isBusy()||browser.__ctVirtusNavigation?.active||s.closed||revision!==s.revision){s.settledAt=null;return;}
      if(read?.needsRoute===true&&navigate&&clock()>=s.recoverAfter){
       // A route recovery belongs to this session only. Never keep the old
       // idle observation across a document change, even if recovery fails.

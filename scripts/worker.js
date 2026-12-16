@@ -1,4 +1,4 @@
-// scripts/worker.js
+﻿// scripts/worker.js
 require('./v8HeapGuard.js').assertEnterpriseHeap();
 const path = require('path');
 const fs = require('fs');
@@ -246,6 +246,18 @@ function directAccount(ctrl) {
 async function guardDirectWork(nome,ctrl,purpose) {
   if(!directAccount(ctrl))return {ok:true};
   const {browser,virtus,deltaForcedVirtus}=ctrl;
+  const navigation = browser.__ctVirtusNavigation;
+  if (navigation?.active) {
+    navigation.cancel('virtus_navigation_handoff');
+    let navigationTimer;
+    try {
+      await Promise.race([navigation.finished, new Promise(resolve => { navigationTimer = setTimeout(resolve, 4000); })]);
+    } finally { clearTimeout(navigationTimer); }
+    if (navigation.active) {
+      try { provisionAudit.append({ts:Date.now(),nome,event:'direct_navigation_handoff_unconfirmed',purpose}); } catch {}
+      return {ok:false,reason:'navigation_handoff_unconfirmed',retryAt:Date.now()+5000};
+    }
+  }
   const result=await require('./virtusHandoffGuard').prepare({
     purpose,runners:[virtus,deltaForcedVirtus],
     state:()=>directVirtusScheduler.snapshot(nome),
@@ -1141,7 +1153,17 @@ function startVirtusByEngine(browser, nome, autoMode, cfg = {}) {
       const startOwner={};
       const startCtrl=controllers.get(nome);
       if(startCtrl)startCtrl._deltaStartOwner=startOwner;
-      const started = deltaVirtus.startVirtusDeltaRuntime(browser, nome, baseCfg);
+      const started = (async () => {
+        if (directScheduleEnabled() && !browser.__ctVirtusProxy && browser.__ctNetworkPurpose === 'virtus') {
+          directVirtusScheduler.register({nome,browser});
+          const plan = directVirtusRoutePlan(nome, browser);
+          if (['entry_then_runtime', 'entry_runtime_exit'].includes(plan.mode) && !plan.entryDone) {
+            const entryResult = await runDirectVirtusEntryNavigation(nome, browser);
+            if (directRouteConsumed(entryResult)) plan.entryDone = true;
+          }
+        }
+        return deltaVirtus.startVirtusDeltaRuntime(browser, nome, baseCfg);
+      })();
       require('./virtusRuntimeStart').observe(started,{
         current:()=>controllers.get(nome),browser,
         owns:ctrl=>ctrl._deltaStartOwner===startOwner&&!!ctrl.virtus,
@@ -1155,6 +1177,7 @@ function startVirtusByEngine(browser, nome, autoMode, cfg = {}) {
           } catch {}
         },
         onFailure:(error)=>{
+          directVirtusScheduler.detach(nome,browser);
           try { provisionAudit.append({ts:Date.now(),event:'virtus_runtime_start_failed',nome,error:String(error?.message||error).slice(0,180),stack:String(error?.stack||'').split(/\r?\n/).slice(1,7).join('\n').slice(0,1400),recovery:'nurse_retry'}); } catch {}
         }
       })
@@ -12596,6 +12619,8 @@ async function installDirectVirtusSchedule(nome,browser,runner){
     pages.find(p=>route.directPage(p.url())==='inbox')||
     (pages.length===1&&route.directPage(pages[0].url())==='landing'?pages[0]:null);
   if(!page||controllers.get(nome)?.browser!==browser)return;
+  const plan = directVirtusRoutePlan(nome, browser);
+  browser.__ctVirtusRouteRunner = runner;
   // A queued action must recheck ownership when it starts. Its own queue
   // depth is not competing work.
   const available=()=>{
@@ -12606,17 +12631,236 @@ async function installDirectVirtusSchedule(nome,browser,runner){
   };
   const session=directVirtusScheduler.attach({nome,browser,
     isBusy:()=>!available()||runner.getQueueDepth?.()>0||runner.getSweepBusy?.()?.busy===true,
-    probe:()=>runner.enqueueScheduleCheck(()=>available()?route.readDirect({
-      page,prepare:()=>deltaVirtus.prepareProxyInbox(page,proxyHealthCheckFor(browser,nome)),
-      pending:()=>require('./virtusDirectScheduler').inboxPending(page)
-    }):{ready:false,reason:'owner_busy'}),
+    probe:()=>runner.enqueueScheduleCheck(async()=>{
+      if(!available())return {ready:false,reason:'owner_busy'};
+      const read=()=>route.readDirect({
+        page,prepare:()=>deltaVirtus.prepareProxyInbox(page,proxyHealthCheckFor(browser,nome)),
+        pending:()=>require('./virtusDirectScheduler').inboxPending(page)
+      });
+      const observed=await read();
+      if(plan.mode==='runtime_mid_resume'&&!plan.midDone&&observed.ready===true&&observed.pending===false&&
+          directRouteIdle(nome,browser,runner,{queued:true})){
+        const navigation=require('./robeNavigationFlow');
+        const midResult=await runDirectVirtusNavigation(nome,browser,page,'mid',options=>navigation.runStandaloneRoute(page,{...options,extended:true}),180000);
+        if(directRouteConsumed(midResult))plan.midDone=true;
+        if(!available())return {ready:false,reason:'owner_busy'};
+        // Re-read after returning; the observation before the route is stale.
+        return read();
+      }
+      return observed;
+    }),
     routeLost:()=>!page.isClosed?.()&&route.directPage(page.url())==='landing',
     navigate:current=>runner.enqueueScheduleCheck(()=>route.restoreDirect({
       page,allowed:()=>current()&&available()&&!(runner.getQueueDepth?.()>1)&&!runner.hasReplyPending?.()
     })),
     close:decision=>closeDirectVirtusForRest(nome,browser,decision)
   });
-  const stop=runner.stop?.bind(runner);runner.stop=async()=>{session.stop();return stop?.();};
+  const stop=runner.stop?.bind(runner);runner.stop=async()=>{
+    browser.__ctVirtusNavigation?.cancel?.('virtus_navigation_runtime_stopped');
+    if(browser.__ctVirtusRouteRunner===runner)delete browser.__ctVirtusRouteRunner;
+    session.stop();return stop?.();
+  };
+}
+
+const directRouteLastAt = new Map();
+function directVirtusRoutePlan(nome, browser) {
+  if (browser.__ctVirtusRoutePlan) return browser.__ctVirtusRoutePlan;
+  const ticket = Math.random() * 100;
+  const mode = ticket < 35 ? 'runtime_only' : ticket < 60 ? 'entry_then_runtime' : ticket < 80 ? 'runtime_then_exit' : ticket < 90 ? 'entry_runtime_exit' : 'runtime_mid_resume';
+  const plan = {mode,entryDone:false,exitDone:false,midDone:false,queued:false};
+  browser.__ctVirtusRoutePlan = plan;
+  try { provisionAudit.append({ts:Date.now(),nome,event:'direct_virtus_session_mode',mode}); } catch {}
+  return plan;
+}
+
+function directRouteIdle(nome, browser, runner, {queued=false}={}) {
+  const ctrl=controllers.get(nome),want=readJsonFile(desiredPath,{perfis:{}}).perfis?.[nome];
+  const sweep=runner.getSweepBusy?.();
+  // The callback itself owns one observation slot. Other work still blocks it.
+  const sweepBusy=queued&&Array.isArray(sweep?.reasons)
+    ? sweep.reasons.some(reason=>!['delta_queue_running','delta_queue'].includes(reason)) : sweep?.busy===true;
+  return !_shuttingDown && directScheduleEnabled() && controllers.get(nome)?.browser===browser &&
+    ctrl?.trabalhando===true && browser.isConnected?.() && !browser.__ctVirtusProxy && browser.__ctNetworkPurpose==='virtus' &&
+    !ctrl.humanControl && !ctrl.configurando && !want?.humanHold && want?.active===true && want.virtus!=='off' &&
+    !isRobeBusy(nome) && !isOxyFaxinaHold(nome) && !accountHost.workPending(nome) && !browser.__ctVirtusNavigation?.active &&
+    !browser._sendLock?.active && !ctrl.mainPage?.__virtusDeltaReplyInFlight && !admitDeltaReply.pending(nome) &&
+    !__deltaReplyIngressIdsByAccount.get(nome)?.size && !runner.hasReplyPending?.() &&
+    !runner.isSweepPaused?.() && !sweepBusy && (runner.getQueueDepth?.()||0)<=(queued?1:0);
+}
+
+async function queueDirectVirtusRoute(nome,browser,runner,phase) {
+  const plan=directVirtusRoutePlan(nome,browser);
+  if(plan.queued||!runner?.enqueueScheduleCheck||!directRouteIdle(nome,browser,runner))return;
+  if(phase==='maintenance'){
+    const manifest=await manifestStore.read(nome);
+    const last=Math.max(Number(manifest?.routeNavigationLastAt)||0,directRouteLastAt.get(nome)||0);
+    if(Date.now()-last<2*60*60*1000)return;
+  }
+  if(plan.queued||!directRouteIdle(nome,browser,runner))return;
+  plan.queued=true;
+  const expiresAt=Date.now()+30000;
+  try{
+    return await runner.enqueueScheduleCheck(async()=>{
+      if(Date.now()>=expiresAt||!directRouteIdle(nome,browser,runner,{queued:true}))return {ok:false,skipped:true,reason:'route_not_idle'};
+      if(phase==='maintenance'&&Date.now()-(directRouteLastAt.get(nome)||0)<2*60*60*1000)return {ok:false,skipped:true,reason:'route_cooldown'};
+      const page=runner.page||controllers.get(nome)?.mainPage;
+      if(!page||page.isClosed?.())return {ok:false,skipped:true,reason:'route_page_unavailable'};
+      const navigation=require('./robeNavigationFlow');
+      const result=await runDirectVirtusNavigation(nome,browser,page,phase,options=>navigation.runStandaloneRoute(page,{...options,extended:true}),180000);
+      return result;
+    });
+  }finally{plan.queued=false;}
+}
+
+let directRouteActiveCount=0;
+const MAX_CONCURRENT_DIRECT_ROUTES=2;
+let directRouteMaintenanceBusy=false;
+let directRouteMaintenanceTimer;
+function scheduleDirectRouteMaintenance() {
+  if (_shuttingDown) return;
+  const delayMs = 240000 + Math.floor(Math.random() * 240001);
+  directRouteMaintenanceTimer = setTimeout(async () => {
+    try {
+      if (_shuttingDown || directRouteMaintenanceBusy || !directScheduleEnabled()) return;
+      directRouteMaintenanceBusy = true;
+      for (const nome of directRouteLastAt.keys()) if (!controllers.has(nome)) directRouteLastAt.delete(nome);
+      for (const [nome, ctrl] of controllers) {
+        if (_shuttingDown || directRouteActiveCount >= MAX_CONCURRENT_DIRECT_ROUTES) break;
+        const browser = ctrl.browser, runner = browser?.__ctVirtusRouteRunner;
+        if (!browser || !runner || !directRouteIdle(nome, browser, runner)) continue;
+        queueDirectVirtusRoute(nome, browser, runner, 'maintenance').catch(error => {
+          try { provisionAudit.append({ ts: Date.now(), nome, event: 'direct_virtus_maintenance_route_failed', reason: String(error.message || error) }); } catch {}
+        });
+      }
+    } catch (error) {
+      try { provisionAudit.append({ ts: Date.now(), event: 'direct_virtus_maintenance_scan_failed', reason: String(error.message || error) }); } catch {}
+    } finally {
+      directRouteMaintenanceBusy = false;
+      scheduleDirectRouteMaintenance();
+    }
+  }, delayMs);
+  directRouteMaintenanceTimer.unref?.();
+}
+scheduleDirectRouteMaintenance();
+
+function directRouteConsumed(result) {
+  return result?.started === true && (Number(result.elapsedMs) >= 5000 || (result.ok === true && result.skipped !== true));
+}
+
+function recordDirectRouteOutcome(nome, result) {
+  if (!directRouteConsumed(result)) return;
+  const completedAt = Date.now();
+  directRouteLastAt.set(nome, completedAt);
+  try {
+    Promise.resolve(manifestStore.update(nome, m => ({ ...m, routeNavigationLastAt: Math.max(Number(m?.routeNavigationLastAt) || 0, completedAt) }))).catch(error => {
+      try { provisionAudit.append({ ts: Date.now(), nome, event: 'direct_virtus_navigation_save_failed', reason: String(error.message || error) }); } catch {}
+    });
+  } catch (error) {
+    try { provisionAudit.append({ ts: Date.now(), nome, event: 'direct_virtus_navigation_save_failed', reason: String(error.message || error) }); } catch {}
+  }
+}
+
+async function runDirectVirtusNavigation(nome, browser, page, phase, action, timeoutMs = 20000, signal = null) {
+  const ctrl = controllers.get(nome);
+  const ownsPage = () => controllers.get(nome) === ctrl && ctrl?.browser === browser && browser.isConnected?.() && !page.isClosed?.();
+  const owned = () => !_shuttingDown && ownsPage() && !ctrl.configurando && !ctrl.humanControl && !isRobeBusy(nome) && !accountHost.workPending(nome);
+  const pending = () => !!(browser._sendLock?.active || ctrl?.mainPage?.__virtusDeltaReplyInFlight ||
+    admitDeltaReply.pending(nome) || __deltaReplyIngressIdsByAccount.get(nome)?.size || browser.__ctVirtusRouteRunner?.hasReplyPending?.());
+  if (!owned() || pending() || browser.__ctVirtusNavigation?.active) return { ok: false, skipped: true, started: false, elapsedMs: 0, reason: 'navigation_owner_busy' };
+  if (directRouteActiveCount >= MAX_CONCURRENT_DIRECT_ROUTES) return { ok: false, skipped: true, started: false, elapsedMs: 0, reason: 'navigation_concurrency_limit' };
+  const controller = new AbortController();
+  const cancelExternal = () => controller.abort(signal.reason || Error('virtus_navigation_canceled'));
+  const stopLoading = () => {
+    if (ownsPage()) try { Promise.resolve(page._client?.()?.send('Page.stopLoading')).catch(() => {}); } catch {}
+  };
+  let finishNavigation, timer, priorityTimer, actionStartedAt = null, outcome;
+  const marker = { active: true, cancel: reason => controller.abort(Error(reason)), finished: new Promise(resolve => { finishNavigation = resolve; }) };
+  directRouteActiveCount++;
+  try {
+    browser.__ctVirtusNavigation = marker;
+    const canceled = new Promise((_, reject) => {
+      controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+    });
+    controller.signal.addEventListener('abort', () => {
+      if (controller.signal.reason?.message !== 'virtus_navigation_finished') stopLoading();
+    }, { once: true });
+    if (signal) {
+      signal.addEventListener('abort', cancelExternal, { once: true });
+      if (signal.aborted) cancelExternal();
+    }
+    timer = setTimeout(() => controller.abort(Error('virtus_navigation_timeout')), timeoutMs);
+    priorityTimer = setInterval(() => {
+      if (!owned() || pending()) controller.abort(Error(_shuttingDown ? 'virtus_navigation_shutdown' : 'virtus_navigation_priority'));
+    }, 100);
+    priorityTimer.unref?.();
+    const result = await Promise.race([canceled, Promise.resolve().then(() => {
+      if (controller.signal.aborted || !owned() || pending()) throw controller.signal.reason || Error('virtus_navigation_priority');
+      actionStartedAt = Date.now();
+      return action({ signal: controller.signal, timeoutMs, allowed: () => owned() && !pending() && !controller.signal.aborted,
+        onEvent: row => { try { provisionAudit.append({ ts: Date.now(), nome, event: 'direct_virtus_navigation', phase, ...row }); } catch {} } });
+    })]);
+    outcome = { ...result, started: actionStartedAt !== null, elapsedMs: actionStartedAt === null ? 0 : Date.now() - actionStartedAt };
+    return outcome;
+  } catch (error) {
+    outcome = { ok: false, skipped: true, started: actionStartedAt !== null, elapsedMs: actionStartedAt === null ? 0 : Date.now() - actionStartedAt, reason: String(error.message || error) };
+    try { provisionAudit.append({ ts: Date.now(), nome, event: 'direct_virtus_navigation_skipped', phase, reason: outcome.reason }); } catch {}
+    return outcome;
+  } finally {
+    try {
+      recordDirectRouteOutcome(nome, outcome);
+      if (!_shuttingDown && phase !== 'exit' && owned()) {
+        let returnTimer, abortReturn;
+        try {
+          const url = new URL(page.url());
+          if (/(^|\.)facebook\.com$/.test(url.hostname) && !/^\/(?:login|checkpoint|two_step_verification|auth_platform|recover|security)(?:\.php|\/|$)/i.test(url.pathname) && !/^\/messages(?:\/|$)/.test(url.pathname)) {
+            const urgent = controller.signal.aborted && /inbound|handoff|shutdown|priority|runtime_stopped/.test(String(controller.signal.reason?.message || ''));
+            const returnMs = urgent ? 3500 : 15000;
+            const interrupted = new Promise((_, reject) => {
+              abortReturn = () => reject(controller.signal.reason || Error('virtus_navigation_return_canceled'));
+              if (!controller.signal.aborted) controller.signal.addEventListener('abort', abortReturn, { once: true });
+            });
+            await Promise.race([
+              Promise.resolve().then(() => page.goto('https://www.facebook.com/messages/', { waitUntil: 'domcontentloaded', timeout: returnMs })),
+              interrupted,
+              new Promise((_, reject) => { returnTimer = setTimeout(() => { stopLoading(); reject(Error('virtus_navigation_return_timeout')); }, returnMs); })
+            ]);
+          }
+        } catch (error) {
+          stopLoading();
+          try { provisionAudit.append({ ts: Date.now(), nome, event: 'direct_virtus_navigation_return_failed', phase, reason: String(error.message || error) }); } catch {}
+        } finally {
+          clearTimeout(returnTimer);
+          if (abortReturn) controller.signal.removeEventListener('abort', abortReturn);
+        }
+      }
+    } finally {
+      clearTimeout(timer); clearInterval(priorityTimer);
+      signal?.removeEventListener('abort', cancelExternal);
+      controller.abort(Error('virtus_navigation_finished'));
+      directRouteActiveCount--;
+      marker.active = false;
+      try { if (browser.__ctVirtusNavigation === marker) delete browser.__ctVirtusNavigation; }
+      finally { finishNavigation(); }
+    }
+  }
+}
+
+async function runDirectVirtusEntryNavigation(nome, browser) {
+  const robeNavigationFlow = require('./robeNavigationFlow');
+  const deadline = Date.now() + 28000;
+  let pageTimer;
+  try {
+    const page = controllers.get(nome)?.mainPage || (await Promise.race([
+      browser.pages(), new Promise(resolve => { pageTimer = setTimeout(() => resolve([]), 28000); })
+    ]))[0];
+    clearTimeout(pageTimer);
+    if (!page || Date.now() >= deadline) return {ok:false,skipped:true,started:false,elapsedMs:0,reason:'entry_page_unavailable'};
+    return await runDirectVirtusNavigation(nome, browser, page, 'entry', options =>
+      robeNavigationFlow.runStandaloneRoute(page, { ...options, extended: true }),Math.max(1,deadline-Date.now()));
+  } catch (error) {
+    try { provisionAudit.append({ ts: Date.now(), nome, event: 'direct_virtus_entry_navigation_failed', reason: String(error.message || error) }); } catch {}
+    return {ok:false,skipped:true,started:false,elapsedMs:0,reason:'entry_page_unavailable'};
+  } finally { clearTimeout(pageTimer); }
 }
 
 const directTaskWakes=new Map();
@@ -12684,10 +12928,40 @@ function installHybridAccountLifecycle(nome,ctrl){
 }
 
 async function closeDirectVirtusForRest(nome,browser,decision){
+  const robeNavigationFlow = require('./robeNavigationFlow');
   const ctrl=controllers.get(nome);
   if(!ctrl||ctrl.browser!==browser||ctrl.configurando||ctrl.humanControl||isRobeBusy(nome)||accountHost.workPending(nome))throw Error('direct_virtus_busy_before_rest');
   const before=directVirtusScheduler.snapshot(nome);
   if(directVirtusScheduler.hotActive(nome))throw Error('direct_virtus_inbound_before_close');
+  const routePlan=directVirtusRoutePlan(nome,browser);
+  if(['runtime_then_exit','entry_runtime_exit'].includes(routePlan.mode)&&!routePlan.exitDone){
+  let exitNavigationTimer;
+  const exitNavigation = new AbortController(), exitDeadline = Date.now() + 30000;
+  try {
+    const exitResult = await Promise.race([
+      (async () => {
+        const page = ctrl.mainPage || (await browser.pages())[0];
+        const runner = await ctrl.virtus;
+        if (!page || !runner?.enqueueScheduleCheck || exitNavigation.signal.aborted) return { ok: false, skipped: true };
+        return runner.enqueueScheduleCheck(() => {
+          if (exitNavigation.signal.aborted || Date.now() >= exitDeadline) return { ok: false, skipped: true };
+          return runDirectVirtusNavigation(nome, browser, page, 'exit', options =>
+            robeNavigationFlow.runStandaloneRoute(page, { ...options, extended: true }), Math.min(30000, Math.max(1, exitDeadline - Date.now())), exitNavigation.signal);
+        });
+      })(),
+      new Promise(resolve => { exitNavigationTimer = setTimeout(() => {
+          exitNavigation.abort(Error('virtus_exit_navigation_timeout'));
+          resolve({ ok: false, skipped: true, reason: 'virtus_exit_navigation_timeout' });
+        }, Math.max(1, exitDeadline - Date.now())); })
+    ]);
+    if(directRouteConsumed(exitResult))routePlan.exitDone=true;
+  } catch (error) {
+    try { provisionAudit.append({ ts: Date.now(), nome, event: 'direct_virtus_exit_navigation_failed', reason: String(error.message || error) }); } catch {}
+  } finally {
+    clearTimeout(exitNavigationTimer);
+    exitNavigation.abort(Error('virtus_exit_navigation_finished'));
+  }
+  }
   await accountHost.retire(nome,browser,{
     before:async()=>{
       const hold=await guardDirectWork(nome,ctrl,'rest');
@@ -13328,6 +13602,34 @@ async function executarColetaAnuncio({ coletaId, conta, url }) {
 }
 
 const handlers = {
+  async ['run-standalone-route']({ nome, timeoutMs = 120000 }) {
+    const n = String(nome || '').trim();
+    if (!/^[a-z0-9_-]+$/i.test(n)) return { ok: false, error: 'invalid_account' };
+    if (isProfileHumanHeld(n) || isAccountProvisioningPending(n) || isRobeBusy(n) || accountHost.workPending(n)) return { ok: false, error: 'account_busy' };
+    if (!controllers.get(n)?.browser?.isConnected?.()) {
+      const opened = await activateOnce(n, 'manual_route', 'ui');
+      if (!opened?.ok) return opened || { ok: false, error: 'route_browser_unavailable' };
+    }
+    const ctrl = controllers.get(n), browser = ctrl?.browser;
+    if (!browser?.isConnected?.() || ctrl.humanControl || ctrl.configurando || browser.__ctVirtusNavigation?.active) return { ok: false, error: 'account_busy' };
+    // A navigation command never calls start_work or arms a Robe job.
+    const runner = await (ctrl.virtus || ctrl.deltaForcedVirtus);
+    if ((runner && !runner.enqueueScheduleCheck) || runner?.hasReplyPending?.()) return { ok: false, error: 'route_runtime_busy' };
+    const page = runner?.page || ctrl.mainPage || (await browser.pages())[0];
+    if (!page) return { ok: false, error: 'route_page_unavailable' };
+    const duration = Math.max(1000, Math.min(180000, Number(timeoutMs) || 120000));
+    const execute = async () => {
+      if (controllers.get(n) !== ctrl || ctrl.browser !== browser || !browser.isConnected?.()) return { ok: false, error: 'route_owner_changed' };
+      const robeNavigationFlow = require('./robeNavigationFlow');
+      return runDirectVirtusNavigation(n, browser, page, 'standalone', options =>
+        robeNavigationFlow.runStandaloneRoute(page, options), duration);
+    };
+    if (runner) return runner.enqueueScheduleCheck(execute);
+    return lockProfileAction(n, () => browser.__ctVirtusProxy?.withRuntimeStartup
+      ? browser.__ctVirtusProxy.withRuntimeStartup(async () => {
+        try { return await execute(); } finally { browser.__ctVirtusProxy.finishBoot(); }
+      }) : execute());
+  },
   async proxy_ready({ticket}) {
     try{return {ok:true,ready:await require('./carrierV2/indexClient').ready(ticket)}}catch(error){return {ok:false,ready:false,error:String(error.message||error)}}
   },
@@ -15757,6 +16059,7 @@ const handlers = {
   async ['delta-final-collect-task'](request) {
     const n=String(request.account_login||request.nome||''),tk=String(request.thread_key||'');
     if(!n||!/^\d{12,20}$/.test(tk)||typeof request.request_id!=='string'||!Number.isFinite(request.expires_at)||Date.now()>=request.expires_at)return {ok:false,error:'final_collect_invalid_or_expired'};
+    controllers.get(n)?.browser?.__ctVirtusNavigation?.cancel?.('virtus_navigation_final_collect');
     if(isProfileHumanHeld(n))return {ok:false,error:'final_collect_browser_unavailable'};
     const audit=(event,extra={})=>{try{provisionAudit.append({ts:Date.now(),event,nome:n,requestId:request.request_id,...extra})}catch{}};
     audit('final_collect_requested',{stage:'resolving_runtime'});
@@ -15784,6 +16087,7 @@ const handlers = {
 
   // Recebe resposta do Maestro :8088 via IPC e executa pelas MÃOS (virtusDelta) com fila serial.
   async ['delta-reply-task']({ nome, thread_key, texto_resposta, client_message_id, thread_key_candidates }) {
+    controllers.get(String(nome||''))?.browser?.__ctVirtusNavigation?.cancel?.('virtus_navigation_reply_command');
     if(require('./deltaFinalCollectState').blocked(String(nome||''),String(thread_key||''),require('./deltaFinalCollectState').issuedAt(client_message_id)))return {ok:false,status:'canceled_final_collect',error:'final_collect_deadline'};
     const boot = await __deltaAwaitHostBootReady();
     if (!boot.ready) return { ok: false, error: 'host_boot_not_ready' };
@@ -31673,6 +31977,8 @@ const WORKER_SHUTDOWN_FAILSAFE_MS = Math.max(
 async function gracefulShutdown(reason) {
   if (_shuttingDown) return;
   _shuttingDown = true;
+  clearTimeout(directRouteMaintenanceTimer);
+  for(const ctrl of controllers.values())ctrl.browser?.__ctVirtusNavigation?.cancel?.('virtus_navigation_shutdown');
   const shutdownFailsafe = setTimeout(() => {
     try { logger.error('[WORKER] gracefulShutdown failsafe', { reason, timeoutMs: WORKER_SHUTDOWN_FAILSAFE_MS }); } catch {}
     process.exit(0);

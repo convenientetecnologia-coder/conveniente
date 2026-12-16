@@ -2602,6 +2602,7 @@ async function clickFlowExactRetry(page, nome, { maxSteps = 24, publishMaxRetrie
   const sequence = [];
   let publishClicked = false;
   let publishTries = 0;
+  const maxPublishTries = Math.max(1, Math.floor(Number(publishMaxRetries) || 1));
   for (let step = 1; step <= maxSteps; step++) {
     try { await dismissListingError(page); } catch {}
     try { await dismissOpenListbox(page); } catch {}
@@ -2613,16 +2614,45 @@ async function clickFlowExactRetry(page, nome, { maxSteps = 24, publishMaxRetrie
       stepLog.appendJSONL(nome, 'robe', {step:'composer_stage_ready', action:action.kind, sequence:sequence.slice(), traffic:rail?.trafficSnapshot?.() || null});
     }
     if (action && action.kind === 'publicar') {
+      if (publishTries >= maxPublishTries) break;
       if (typeof onBeforePublish === 'function') {
-        await onBeforePublish();
+        const prior = await onBeforePublish();
+        if (publishClicked && prior?.confirmed) break;
+        if (publishClicked && prior?.pending) { await sleep(500); continue; }
       }
       await sleep(600);
-      if (typeof onPublishClick === 'function') await onPublishClick();
+      if (typeof onPublishClick === 'function') {
+        const latest = await onPublishClick();
+        if (publishClicked && latest?.confirmed) break;
+        if (publishClicked && latest?.pending) { await sleep(500); continue; }
+      }
+      const beforeUrl = page.url();
       await clickOnce(page, action.handle);
+      publishTries++;
       sequence.push('publicar');
       publishClicked = true;
-      break;
+      let advanced = false;
+      try {
+        const changed = await page.waitForFunction((button, before) => {
+          if (location.href !== before || !button.isConnected) return true;
+          const r = button.getBoundingClientRect(), style = getComputedStyle(button);
+          return button.disabled === true || button.getAttribute('aria-disabled') === 'true' || button.getAttribute('aria-busy') === 'true' ||
+            style.display === 'none' || style.visibility === 'hidden' || r.width < 2 || r.height < 2 ||
+            !!button.querySelector('[role="progressbar"],[aria-busy="true"],svg[aria-label*="carregando"]');
+        }, { timeout: 12000 }, action.handle, beforeUrl);
+        advanced = !!changed;
+        await changed.dispose?.();
+      } catch (error) {
+        if (!/timeout/i.test(String(error.name || '') + ' ' + String(error.message || ''))) {
+          if (page.url() !== beforeUrl || page.isClosed?.()) advanced = true;
+          else throw error;
+        }
+      } finally { try { await action.handle.dispose(); } catch {} }
+      stepLog.appendJSONL(nome, 'robe', { step: 'publish_click_attempt', publishTries, maxPublishTries, advanced });
+      if (advanced || publishTries >= maxPublishTries) break;
+      continue;
     }
+    if (publishClicked) break;
     if (action && action.kind === 'avancar') {
       await clickOnce(page, action.handle);
       sequence.push('avancar');
@@ -3816,12 +3846,12 @@ async function openCreateItemPageRobust(browser, nome, coords, baseAttId, eviden
         if (/gateway_proxy_required:/i.test(em)) throw e;
       }
       stepLog.appendJSONL(nome, 'robe', { attempt: baseAttId, step: 'goto_create', try: attempt });
-      if (attempt === 1) {
+      if (attempt <= 2 && evidence.preNavigation !== false) {
         evidence.route = await robeNavigationFlow.prePublish(p, {
           onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: baseAttId, ...row })
         });
       } else {
-        evidence.route = { retry: true, flow: evidence.route?.flow };
+        evidence.route = evidence.preNavigation === false ? { direct: true, flow: 7, fallback: false } : { retry: true, flow: evidence.route?.flow };
         // A real navigation retry goes straight to the composer, never replays browsing.
         await p.goto('https://www.facebook.com/marketplace/create/item', { waitUntil: 'domcontentloaded', timeout: 120000 });
       }
@@ -4066,40 +4096,56 @@ async function waitPublishedEvidence(page, titulo, {maxMs=15000}={}) {
   return false;
 }
 
-async function verifyOnSellerByTitle(page, titulo, {timeout=20000, listingId=null, returnDetails=false}={}) {
+async function verifyOnSellerByTitle(page, titulo, { timeout = 20000, listingId = null, returnDetails = false } = {}) {
+  const unavailable = reason => returnDetails ? { found: false, reason } : false;
   try {
-    await connectLane.withHeavyNav({ kind: 'robe_verify_selling_goto' }, async () => {
-      await page.goto('https://www.facebook.com/marketplace/you/selling', { waitUntil: 'domcontentloaded', timeout: 45000 });
-    });
-    await sleep(800);
-    if (listingId) {
-      const until = Date.now() + Math.max(1000, Number(timeout) || 20000);
-      while (Date.now() < until) {
-        const state = await require('./robePublishEvidence').readSellerListingState(page, listingId).catch(() => null);
-        if (state && state.found) return returnDetails ? state : state.active === true;
-        await sleep(500);
+    if (!/^\/marketplace\/you\/selling(?:\/|$)/.test(new URL(page.url()).pathname)) return unavailable('not_natural_selling_page');
+    const baseline = page.__ctRobePublishManifest;
+    if (!listingId && baseline?.available !== true) return unavailable('seller_manifest_unavailable');
+    const until = Date.now() + Math.max(1, Math.min(20000, Number(timeout) || 20000));
+    while (Date.now() < until) {
+      const exact = listingId || await page.evaluate((title, knownIds) => {
+        const normalize = s => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+        const known = new Set(knownIds); let visited = 0, found = null;
+        function visit(node, depth) {
+          if (!node || typeof node !== 'object' || depth > 35 || ++visited > 80000 || found) return;
+          if (node.is_viewer_seller === true && /^\d{5,}$/.test(String(node.id || '')) && !known.has(String(node.id)) &&
+              normalize(node.marketplace_listing_title || node.title || node.name) === normalize(title)) found = String(node.id);
+          if (!found) for (const value of Object.values(node)) visit(value, depth + 1);
+        }
+        for (const script of document.scripts) {
+          try { visit(JSON.parse(script.textContent), 0); } catch {}
+          if (found) break;
+        }
+        return found;
+      }, titulo, baseline?.listingIds || []).catch(() => null);
+      if (exact) {
+        const state = await require('./robePublishEvidence').readSellerListingState(page, exact, { titleMatch: !listingId });
+        if (state?.found) return returnDetails ? state : state.active === true;
       }
-      return returnDetails ? { found: false, listingId } : false;
+      if (Date.now() < until) await sleep(Math.min(500, until - Date.now()));
     }
-    // Busca pelo título
-    const found = await page.evaluate((t, id) => {
-      if (id) return Array.from(document.querySelectorAll('a[href]')).some(el => {
-        try { return new URL(el.href, location.href).pathname.match(/\/marketplace\/item\/(\d+)/)?.[1] === String(id); } catch { return false; }
-      });
-      const norm = s => (s||'').toLowerCase();
-      const want = norm(t).slice(0, 30);
-      const cards = Array.from(document.querySelectorAll('a, div')).slice(0, 800);
-      return cards.some(el => norm(el.innerText || el.textContent || '').includes(want));
-    }, titulo, listingId);
-    return !!found;
-  } catch { return false; }
+    return unavailable('seller_title_unconfirmed');
+  } catch { return unavailable('seller_read_failed'); }
+}
+
+async function resolveCurrentPublication(page, titulo, graphql, transport) {
+  if (transport?.hasErrors || graphql?.preexisting) return null;
+  const known = page.__ctRobePublishManifest?.listingIds || [];
+  const transportIds = transport?.creationConfirmed ? (transport.listingIds || []) : [];
+  const ids = [...transportIds, ...(graphql?.ok ? graphql.listingIds || [] : [])].filter(id => /^\d{5,}$/.test(String(id)) && !known.includes(String(id)));
+  if (ids.length) return { listingId: String(ids[0]), confirmation: transportIds.includes(ids[0]) ? 'graphql_transport' : 'graphql' };
+  if (!graphql?.creationAcknowledged && !transport?.creationAcknowledged) return null;
+  const state = await verifyOnSellerByTitle(page, titulo, { timeout: 1000, returnDetails: true });
+  return state?.found && state.ownListing && state.listingId ? { listingId: state.listingId, confirmation: 'creation_ack_and_fresh_current_seller' } : null;
 }
 
 // Constantes de thresholds para publicação (PUBLISH_*)
 // Ajustáveis via .env
 const PUBLISH_OVERLAY_WATCH_MS   = parseInt(process.env.PUBLISH_OVERLAY_WATCH_MS   || '20000', 10); // 20s
 const PUBLISH_SUCCESS_ROUTE_MS   = parseInt(process.env.PUBLISH_SUCCESS_ROUTE_MS   || '15000', 10); // 15s
-const PUBLISH_TOTAL_TIMEOUT_MS   = parseInt(process.env.PUBLISH_TOTAL_TIMEOUT_MS   || '25000', 10); // 25s
+// This bounds response-body reading only, not the entire form/upload lifecycle.
+const PUBLISH_RESPONSE_READ_TIMEOUT_MS = Math.max(1000, Math.min(120000, Number(process.env.PUBLISH_RESPONSE_READ_TIMEOUT_MS || 25000) || 25000));
 const PUBLISH_DWELL_MS = 8000; // 8 segundos inegociáveis para quarentena anti-falso-positivo
 
 // Helpers novos para rota estável e watcher GraphQL
@@ -4124,27 +4170,68 @@ async function waitForSellerRouteStable(page, { timeoutMs = PUBLISH_SUCCESS_ROUT
 }
 
 function setupGraphqlPublishWatcher(page) {
-  let resolve, settled = false;
-  const promise = new Promise(r => resolve = r);
-  const onResp = async (res) => {
+  let resolve, settled = false, armed = false, latest = null, closed = false;
+  const pending = new Set(), reading = new Set(), cooled = new Set(), failed = new Set(), cooldowns = new Map(), bodyReads = new Map();
+  const matches = req => {
     try {
-      const url = res.url();
-      if (!/(api\/graphql|ajax\/bulk)/i.test(url)) return;
-      let txt = '';
-      try { txt = await res.text(); } catch {}
-      if (/create.*marketplace.*listing/i.test(txt) || /commerce.*listing.*create/i.test(txt)) {
-        if (!settled) {
-          settled = true;
-          try { page.off('response', onResp); } catch {}
-          resolve(true);
-        }
-      }
-    } catch {}
+      const url = new URL(req.url());
+      return (url.hostname === 'facebook.com' || url.hostname.endsWith('.facebook.com')) &&
+        /(api\/graphql|ajax\/bulk)/i.test(url.pathname) && req.method() === 'POST' &&
+        require('./mobilePublishProxy').isPublishMarked({ postData: req.postData() || '', headers: req.headers() });
+    } catch { return false; }
   };
-  page.on('response', onResp);
+  const release = req => { if (cooled.has(req) && !reading.has(req)) { pending.delete(req); cooled.delete(req); failed.delete(req); } };
+  const onRequest = req => { if (!closed && armed && matches(req)) pending.add(req); };
+  const onFinished = req => {
+    if (closed || !pending.has(req) || cooldowns.has(req)) return;
+    cooldowns.set(req, setTimeout(() => { cooldowns.delete(req); cooled.add(req); release(req); }, 250));
+  };
+  const onFailed = req => { if (pending.has(req)) { failed.add(req); onFinished(req); } };
+  const promise = new Promise(r => resolve = r);
+  const onResp = async res => {
+    let req, bodyTimer;
+    try {
+      req = res.request();
+      if (closed || !armed || !pending.has(req) || !matches(req) || res.status() < 200 || res.status() >= 300) return;
+      reading.add(req);
+      const canceledRead = new Promise((_, reject) => { bodyReads.set(req, { cancel: () => reject(Error('graphql_watcher_closed')) }); });
+      const body = await Promise.race([res.text(), new Promise((_, reject) => {
+        bodyTimer = setTimeout(() => reject(Error('graphql_body_read_timeout')), PUBLISH_RESPONSE_READ_TIMEOUT_MS);
+        bodyReads.get(req).timer = bodyTimer;
+      }), canceledRead]);
+      const summary = require('./robePublishEvidence').summarizeResponse(body);
+      if (closed || failed.has(req) || !summary.creationAcknowledged || settled) return;
+      const known = page.__ctRobePublishManifest?.listingIds || [];
+      const listingIds = (summary.creationListingIds || []).filter(id => !known.includes(id));
+      settled = true;
+      latest = { ok: listingIds.length > 0, listingIds, creationAcknowledged: true,
+        preexisting: summary.creationListingIds?.length > 0 && listingIds.length === 0 };
+      resolve(latest);
+    } catch (error) {
+      if (!closed && !settled && pending.has(req) && reading.has(req)) {
+        settled = true;
+        latest = { ok: false, listingIds: [], creationAcknowledged: false, indeterminate: true, reason: error?.message === 'graphql_body_read_timeout' ? error.message : 'graphql_body_read_failed' };
+        resolve(latest);
+      }
+    } finally { clearTimeout(bodyTimer); if (req) { bodyReads.delete(req); reading.delete(req); release(req); } }
+  };
+  page.on('request', onRequest); page.on('response', onResp);
+  page.on('requestfinished', onFinished); page.on('requestfailed', onFailed);
   return {
-    promise,
-    cleanup: () => { try { page.off('response', onResp); } catch {} }
+    promise, arm: () => { armed = true; }, peek: () => latest, pending: () => pending.size > 0,
+    async wait(timeoutMs = 2500) {
+      let timer;
+      try { return await Promise.race([promise, new Promise(done => { timer = setTimeout(() => done(null), timeoutMs); })]); }
+      finally { clearTimeout(timer); }
+    },
+    cleanup: () => {
+      closed = true;
+      try { page.off('response', onResp); page.off('request', onRequest); page.off('requestfinished', onFinished); page.off('requestfailed', onFailed); } catch {}
+      for (const timer of cooldowns.values()) clearTimeout(timer);
+      for (const read of bodyReads.values()) { clearTimeout(read.timer); read.cancel(); }
+      bodyReads.clear();
+      cooldowns.clear(); pending.clear(); reading.clear(); cooled.clear(); failed.clear();
+    }
   };
 }
 
@@ -4165,7 +4252,10 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
   }
 
   // 2) Watcher de GraphQL só como sinal — nunca valida sucesso antes do dwell
+  try { require('./robePublishEvidence').setManifestBaseline(page, await manifestStore.read(nome)); }
+  catch { require('./robePublishEvidence').setManifestBaseline(page, null); }
   const gql = setupGraphqlPublishWatcher(page);
+  try {
   const rail = page.browser && page.browser().__ctRobeRail;
   let publishByteBaseline = null;
   stepLog.appendJSONL(nome, 'robe', { step: 'exact_btn_flow_start' });
@@ -4175,20 +4265,26 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
     flowRes = await clickFlowExactRetry(page, nome, {
       maxSteps: 24,
       publishMaxRetries: 3,
-      onBeforePublish: rail ? async () => {
+      onBeforePublish: async () => {
+        if (gql.peek()) return { confirmed: true };
+        if (gql.pending()) return { pending: true };
+        if (!rail) return;
         proved = await rail.armAndProve(page);
         if (!proved || proved.ok !== true) {
           const err = new Error('proxy_mobile_unavailable:' + String(proved?.error || proved?.reason || 'unknown'));
           err.PROXY_PUBLISH = true;
           throw err;
         }
-      } : null,
+      },
       onPublishClick: async () => {
+        gql.arm();
         if (rail && typeof rail.bytesToProxy === 'function') publishByteBaseline = rail.bytesToProxy();
         if (rail && typeof rail.markPublishClick === 'function') await rail.markPublishClick();
+        return { confirmed: !!gql.peek(), pending: gql.pending() };
       }
     });
   } catch (e) {
+    gql.cleanup();
     if (rail && rail.backToDirect) {
       try { await rail.backToDirect(); } catch {}
     }
@@ -4197,6 +4293,8 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
   if (rail && flowRes && flowRes.publishClicked === true && proved && proved.ok === true) {
     const left = await waitPublishLeftProxy(rail, publishByteBaseline);
     const transport = typeof rail.waitPublishTransport === 'function' ? await rail.waitPublishTransport() : { ok: true };
+    const graphql = await gql.wait(2500);
+    const publicationProof = await resolveCurrentPublication(page, titulo, graphql, transport);
     stepLog.appendJSONL(nome, 'robe', {
       step: 'publish_left_proxy',
       ok: !!left.ok,
@@ -4205,8 +4303,8 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
       asn: proved.asn || null,
       ip: proved.ip || null
     });
-    // A resposta de criação é a confirmação; volume mínimo de bytes não é sucesso.
-    if (transport.ok === true && transport.listingIds?.length) {
+    // Use observed creation or the naturally displayed result; no seller goto.
+    if (publicationProof) {
       const retained=typeof rail.withStage==='function';
       if(!retained)try { await rail.destroy({ killFirst: true }); } catch {}
       gql.cleanup && gql.cleanup();
@@ -4215,9 +4313,11 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
         reason: 'sent_to_proxy',
         publishClicked: true,
         proxySent: true,
+        nativePublicationEvidence: true,
+        confirmation: publicationProof.confirmation,
         robeClosed: !retained,
         bytes: left.bytes || 0,
-        listingId: transport.listingIds && transport.listingIds[0] || null,
+        listingId: publicationProof.listingId,
         asn: proved.asn || null,
         ip: proved.ip || null
       };
@@ -4342,14 +4442,17 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
     evidenceOk = await waitPublishedEvidence(page, titulo, { maxMs: 2500 }).catch(() => false);
   }
 
-  if (routeOk || evidenceOk) {
+  const graphql = await gql.wait(2500);
+  const publicationProof = await resolveCurrentPublication(page, titulo, graphql, null);
+  const graphqlConfirmed = !!publicationProof;
+  if (publicationProof) {
     stepLog.appendJSONL('system', 'robe', {
       step: 'publish_success_after_dwell',
-      trigger: routeOk ? 'route' : 'evidence_post_dwell',
+      trigger: graphqlConfirmed ? 'graphql' : routeOk ? 'route' : 'evidence_post_dwell',
       ms: (Date.now() - t0)
     });
     gql.cleanup();
-    return { ok: true, publishClicked: true, reason: routeOk ? 'published_route' : 'published_evidence_after_dwell' };
+    return { ok: true, publishClicked: true, reason: 'published_graphql', listingId: publicationProof.listingId, nativePublicationEvidence: true, confirmation: publicationProof.confirmation };
   }
 
   // 8) Nem rota, nem evidência pós-dwell — último check de overlay (curto) e falha/indefinido
@@ -4386,7 +4489,8 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
   } catch {}
 
   gql.cleanup();
-  return { ok: false, reason: 'indeterminate', publishClicked: !!(flowRes && flowRes.publishClicked) };
+  return { ok: false, reason: 'indeterminate', stopAttempt: true, publishClicked: !!(flowRes && flowRes.publishClicked) };
+  } finally { gql.cleanup(); }
 }
 
 /**
@@ -4436,6 +4540,11 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
   const stepLogArr = [];
 
   const attId = stepLog.attemptId();
+  const navigationTicket = Math.random() * 100;
+  const navigationMode = navigationTicket < 45 ? 'pre_only' : navigationTicket < 65 ? 'direct_only' : navigationTicket < 85 ? 'post_only' : 'pre_and_post';
+  const preNavigation = navigationMode === 'pre_only' || navigationMode === 'pre_and_post';
+  const postNavigation = navigationMode === 'post_only' || navigationMode === 'pre_and_post';
+  stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'robe_navigation_mode', mode: navigationMode });
   stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'start', robePauseMs });
   // #region agent log
   try { provisionAudit.append({ ts: Date.now(), event: 'dbg_robe_start_entry', nome: String(nome || ''), attId: String(attId || ''), robePauseMs: Number(robePauseMs || 0) }); } catch {}
@@ -4599,7 +4708,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     }
 
     postFlowStarted = true;
-    const routeEvidence = {};
+    const routeEvidence = { preNavigation };
     page = await openCreateItemPageRobust(browser, nome, coords, attId, routeEvidence);
     // Native requests/cache: do not replace composer GraphQL responses with stubs.
     installCreatePageForensics(page, nome, attId);
@@ -5054,12 +5163,12 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       pubRes = await publishAndWatch(page, titulo, nome, { watchOverlayMs: 12000 });
       if (pubRes?.stopAttempt) {
         stepLog.appendJSONL(nome, 'robe', {attempt:attId,step:'publish_not_clicked',reason:pubRes.reason});
-        throw new Error('publish_click_unconfirmed');
+        throw new Error(pubRes.publishClicked === true ? 'publish_not_confirmed' : 'publish_click_unconfirmed');
       }
-      if (robeRailHandle && pubRes?.ok && (pubRes.publishClicked !== true || pubRes.proxySent !== true || !pubRes.listingId)) {
+      if (robeRailHandle && pubRes?.ok && (pubRes.publishClicked !== true || pubRes.proxySent !== true || (!pubRes.listingId && pubRes.nativePublicationEvidence !== true))) {
         throw new Error('publish_transport_unconfirmed');
       }
-      if(pubRes?.proxySent&&!pubRes.robeClosed&&pubRes.listingId){await manifestStore.update(nome,m=>({...m,lastRobeSubmission:{listingId:pubRes.listingId,confirmedAt:Date.now(),via:'phone_proxy',approvalState:'not_checked'}}));}
+      if(pubRes?.proxySent&&!pubRes.robeClosed&&(pubRes.listingId||pubRes.nativePublicationEvidence)){await manifestStore.update(nome,m=>({...m,lastRobeSubmission:{listingId:pubRes.listingId||null,confirmedAt:Date.now(),confirmation:pubRes.confirmation||'graphql_transport',via:'phone_proxy',approvalState:'not_checked'}}));}
       if (pubRes && pubRes.robeClosed === true) {
         // Transporte confirmado não depende de aprovação comercial do anúncio.
         try { await flowAlertFlags.clearProxyPublishError(nome); } catch {}
@@ -5092,16 +5201,6 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         await applyLimitPostingAndAbort({ page, nome, attId, where: 'publish_race', overlaySnapshot: pubRes.overlay });
       }
 
-      // Reforço: se a razão foi apenas textual, confirme na listagem
-      if (pubRes && pubRes.ok && pubRes.reason === 'published_evidence') {
-        try {
-          const confirm = await verifyOnSellerByTitle(page, titulo, { timeout: 8000 });
-          if (!confirm) throw new Error('post_evidence_confirm_failed');
-        } catch {
-          throw new Error('publish_not_confirmed_after_evidence');
-        }
-      }
-
       // Publicado: mantém a aba aberta para pós-publish (upsell + ID doc 1x/dia).
       if (!(pubRes && pubRes.publishClicked === true)) {
         stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'publish_not_clicked', reason: pubRes && pubRes.reason || 'none' });
@@ -5114,9 +5213,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         break;
       }
       const ev1 = await waitPublishedEvidence(page, titulo, { maxMs: 8000 });
-      if (ev1) { published = true; break; }
-      const ev2 = await verifyOnSellerByTitle(page, titulo, { timeout: 15000 });
-      if (ev2) { published = true; break; }
+      if (ev1) stepLog.appendJSONL(nome, 'robe', {attempt:attId,step:'publish_unconfirmed_text_hint',confirmed:false});
       const late2Probe = await fastDetectPostingLimit(page, { timeoutMs: 1200 });
       if (late2Probe && late2Probe.found) {
         await applyLimitPostingAndAbort({ page, nome, attId, where: 'late_fallback_fast_probe', overlaySnapshot: late2Probe });
@@ -5229,11 +5326,14 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     }
 
     // Finish the optional work-tab tail before checkVirtus makes Aba 1 offline.
-    if (!preserveCreatePageForHuman && published && page && page !== postPublishSource && postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
-      await robeNavigationFlow.postPublish(page, {
-        confirmed: true,
-        onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row })
-      });
+    if (postNavigation && !preserveCreatePageForHuman && published && page && page !== postPublishSource && postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
+      try {
+        await robeNavigationFlow.runStandaloneRoute(page, {
+          onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row })
+        });
+      } catch (error) {
+        stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'navigation_warning', reason: 'post_publish_route_incomplete', cause: String(error.code || error.name || 'navigation_failed') });
+      }
     }
     if(published&&robeRailHandle?.withStage&&accountBrowser?.__ctVirtusProxy){
       try{const visit=await robeRailHandle.checkVirtus(accountBrowser.__ctVirtusProxy);stepLog.appendJSONL(nome,'robe',{step:'post_publish_virtus',...visit});}
