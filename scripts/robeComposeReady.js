@@ -50,4 +50,38 @@ async function ensure(page,phase){
  }
  return last;
 }
-module.exports={ensure,inspect};
+// Only a newly opened, blank item editor above a different main is eligible.
+// Never discard a draft, leave a security dialog or replay a submission.
+function isBlankOverlay(){
+ const visible=el=>{
+  const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+  return r.width>2&&r.height>2&&s.visibility!=='hidden'&&s.display!=='none'&&s.opacity!=='0';
+ };
+ const dialogs=[...document.querySelectorAll('[role="dialog"],dialog[open],[aria-modal="true"]')].filter(visible);
+ if(dialogs.length!==1||document.querySelector('input[type="password"],input[autocomplete="one-time-code"],iframe[src*="captcha"]'))return false;
+ const dlg=dialogs[0];
+ if(![...document.querySelectorAll('main,[role="main"]')].some(m=>!dlg.contains(m)&&!m.contains(dlg)))return false;
+ if(!dlg.querySelector('input[type="file"][accept*="image"]'))return false;
+ if([...dlg.querySelectorAll('input[type=file]')].some(f=>f.files?.length)||dlg.querySelector('img[src^="blob:"],video,[aria-invalid="true"],[role="alert"]'))return false;
+ const title=dlg.querySelector('input[aria-label="Título"],input[placeholder="Título"],input[aria-label="Title"],input[placeholder="Title"]');
+ if(!title||!visible(title)||title.disabled||title.readOnly)return false;
+ const fields=[...dlg.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=file]),textarea,[contenteditable=true]')];
+ return !fields.some(e=>String(e.value??e.innerText??'').trim()&&!/^(localiza[cç][aã]o|location)$/i.test(e.getAttribute('aria-label')||''));
+}
+
+async function normalizeBlankOverlay(page,route,open){
+ if(!route||route.fallback!==false||!(route.flow>=1&&route.flow<=6)||page.__ctMarketplaceComposerRateLimited?.ts)return false;
+ const isEditor=()=>/^https:\/\/(?:web|www)\.facebook\.com\/marketplace\/create(?:\/item)?\/?(?:[?#]|$)/.test(page.url());
+ if(!isEditor()||!await page.evaluate(isBlankOverlay))return false;
+ const original=page.url();
+ return open(async()=>{
+  require('./interactionLease').assert(page);
+  if(page.url()!==original||page.__ctMarketplaceComposerRateLimited?.ts||!await page.evaluate(isBlankOverlay))return false;
+  const timeout=require('./interactionBudget').timeout(page,45000);
+  if(timeout<1000)throw Error('navigation_budget_exhausted');
+  await page.goto('https://www.facebook.com/marketplace/create/item',{waitUntil:'domcontentloaded',timeout});
+  require('./interactionLease').assert(page);
+  return true;
+ });
+}
+module.exports={ensure,inspect,isBlankOverlay,normalizeBlankOverlay};

@@ -2412,8 +2412,20 @@ async function findFooterAction(page, timeout = 700) {
         }
         return false;
       };
+      // During in-place navigation the seller page can remain mounted.
+      // Never resolve the wizard footer against a button in that background.
+      const dialogs = Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]')).filter(node => {
+        const r = node.getBoundingClientRect(), s = getComputedStyle(node);
+        return !hiddenByAncestor(node) && r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0';
+      });
+      const dialog = dialogs.at(-1);
+      if (dialog) {
+        const name = norm([dialog.getAttribute('aria-label'), ...Array.from(dialog.querySelectorAll('h1,h2,[role="heading"]'), el => el.innerText)].join(' '));
+        const editor = dialog.querySelector('input[aria-label="Título"],input[aria-label="Title"],input[type="file"][accept*="image"]');
+        if (!editor && !/classificado|item para venda|item for sale|create listing|post to more places|anunciar em mais locais|publicar em mais locais|anunciar em grupos|listing preview/.test(name)) return null;
+      }
       const hits = [];
-      const nodes = Array.from(document.querySelectorAll('button, [role="button"]'));
+      const nodes = Array.from((dialog || document).querySelectorAll('button, [role="button"]'));
       for (const el of nodes) {
         if (!canonOf(labelOf(el))) continue;
         if (el.getAttribute('aria-disabled') === 'true' || el.disabled === true) continue;
@@ -4164,8 +4176,6 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
       maxSteps: 24,
       publishMaxRetries: 3,
       onBeforePublish: rail ? async () => {
-        // Chegou ao Publicar habilitado: a composição já terminou.
-        await flowAlertFlags.clearRobePostError(nome);
         proved = await rail.armAndProve(page);
         if (!proved || proved.ok !== true) {
           const err = new Error('proxy_mobile_unavailable:' + String(proved?.error || proved?.reason || 'unknown'));
@@ -4238,6 +4248,13 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
     stepLog.appendJSONL(nome, 'robe', { step: 'publish_click_failed', reason: 'no_buttons_clicked' });
     gql.cleanup && gql.cleanup();
     return { ok: false, reason: 'publish_click_failed', publishClicked: false };
+  }
+
+  // The seller dashboard can still be visible underneath the dialog.
+  // A sequence of advances alone never proves a submission. Do not replay.
+  if (flowRes.publishClicked !== true) {
+    gql.cleanup && gql.cleanup();
+    return {ok:false, reason:'publish_click_unconfirmed', publishClicked:false, stopAttempt:true};
   }
 
   // Logging array para rounds de dwell (forense)
@@ -4700,7 +4717,20 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     }
     // A timeout is not permission to interact with an unfinished composer.
     // Keep the existing proxy turn while waiting; do not reload a healthy page.
-    const createReady = await waitForCreateItemReady(page, { timeout: 120000 });
+    let createReady = await waitForCreateItemReady(page, { timeout: 120000 });
+    if (createReady && !routeEvidence.recovery && await require('./robeComposeReady').normalizeBlankOverlay(
+      page, routeEvidence.route, task => connectLane.withHeavyNav({kind:'robe_recover_create_goto',nome},task)
+    )) {
+      routeEvidence.recovery = true;
+      stepLog.appendJSONL(nome, 'robe', {attempt:attId,step:'compose_overlay_recovery',reason:'empty_dialog_over_background'});
+      if (!await waitBody()) throw Error('create_body_not_available');
+      await require('./accountSecurityGate').assertAllowed(page,nome);
+      await require('./workAuthentication').assertAuthenticated(page,nome);
+      const market = await detectMarketplaceDisabled(page);
+      if (market?.disabled === true) throw makeRobeMarketplaceDisabledError(market);
+      await attachLimitOverlaySentinel(page);
+      createReady = await waitForCreateItemReady(page,{timeout:120000});
+    }
     stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'create_form_readiness', ok: createReady });
     stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...robeNavigationFlow.formEvidence(routeEvidence.route, createReady, routeEvidence.recovery) });
     if (!createReady) throw new Error('create_form_not_ready');
@@ -5022,6 +5052,13 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     for (let i = 0; i < 2 && !published; i++) {
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'publish_try_race', try: i+1 });
       pubRes = await publishAndWatch(page, titulo, nome, { watchOverlayMs: 12000 });
+      if (pubRes?.stopAttempt) {
+        stepLog.appendJSONL(nome, 'robe', {attempt:attId,step:'publish_not_clicked',reason:pubRes.reason});
+        throw new Error('publish_click_unconfirmed');
+      }
+      if (robeRailHandle && pubRes?.ok && (pubRes.publishClicked !== true || pubRes.proxySent !== true || !pubRes.listingId)) {
+        throw new Error('publish_transport_unconfirmed');
+      }
       if(pubRes?.proxySent&&!pubRes.robeClosed&&pubRes.listingId){await manifestStore.update(nome,m=>({...m,lastRobeSubmission:{listingId:pubRes.listingId,confirmedAt:Date.now(),via:'phone_proxy',approvalState:'not_checked'}}));}
       if (pubRes && pubRes.robeClosed === true) {
         // Transporte confirmado não depende de aprovação comercial do anúncio.
