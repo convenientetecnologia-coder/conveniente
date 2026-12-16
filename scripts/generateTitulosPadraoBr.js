@@ -1,250 +1,212 @@
 'use strict';
 
-// Executar com node scripts/generateTitulosPadraoBr.js. A mesma semente reproduz o lote.
+// A seleção de referência é parte do sorteio reproduzível. Somente o lote completo é publicado.
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const OUTPUT = path.join(__dirname, '..', 'dados', 'titulospadraobr.json');
-const QUOTAS = Object.freeze({ frete: 92000, mudanca: 90000, carreto: 18000 });
-const PLURALS = new Set(['Mudanças com Utilitário Particular', 'Carretos de Sofá e Cama']);
-const BLOCKED = /,|\b(?:furgao|regiao|geladeira|entrega de loja|preco justo|valor acessivel|promocao|barato|24h|imbativel|garantido)\b/;
-const normalize = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim();
-
-function classify(title) {
-  if (typeof title !== 'string' || !title || title.length > 80 ||
-      title !== title.trim() || /\s{2}|[\u0000-\u001f]/.test(title)) return null;
-  const key = normalize(title);
-  if (BLOCKED.test(key)) return null;
-  const hits = key.match(/\b(?:fretes?|mudancas?|carretos?)\b/g);
-  if (!hits || hits.length !== 1 || (hits[0].endsWith('s') && !PLURALS.has(title))) return null;
-  const family = hits[0].replace(/s$/, '');
-  if (family === 'frete' && !/\b(?:compras|loja|marketplace)\b/.test(key)) return null;
-  return family;
-}
-
-function randomSource(seed) {
-  let x = seed >>> 0;
-  return () => {
-    x = (x + 0x6D2B79F5) >>> 0;
-    let y = Math.imul(x ^ (x >>> 15), 1 | x);
-    y ^= y + Math.imul(y ^ (y >>> 7), 61 | y);
-    return ((y ^ (y >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-const vehicles = [
-  'Utilitário Particular', 'Caminhonete Particular', 'Caminhonete Aberta',
-  'Caminhão Baú Pequeno', 'Caminhão Pequeno', 'Utilitário Espaçoso', 'Caminhão Baú'
-];
-const loads = [
-  'Casa e Apartamento', 'Apartamento e Móveis', 'Residencial Completa', 'Cômodos e Móveis',
-  'Casa Completa', 'Apartamento Completo', 'Guarda-Roupa e Sofá', 'Cama e Armário',
-  'Sofá e Móveis', 'Móveis e Eletrodomésticos', 'Móveis Residenciais', 'Cama e Colchão'
-];
-const smallLoads = [
-  'Móveis e Eletrodomésticos', 'Guarda-Roupa e Armário', 'Sofá e Poltrona',
-  'Guarda-Roupa e Cama', 'Cama e Colchão', 'Móveis e Caixas', 'Móveis', 'Sofá e Cama'
-];
-const examples = {
-  frete: [
-    'Frete Rápido para Compras', 'Frete de Compras de Loja', 'Frete para Retirada de Compras',
-    'Frete de Compras de Móveis', 'Frete para Retirada em Loja', 'Frete e Entrega de Compras',
-    'Frete de Compras e Volumes', 'Frete de Compras do Dia', 'Frete Rápido de Loja e Compras',
-    'Retirada e Frete de Compras', 'Entrega e Frete de Loja', 'Compras de Loja com Frete',
-    'Compras do Marketplace com Frete', 'Retirada de Compras com Frete'
-  ],
-  mudanca: ['Mudanças com Utilitário Particular'],
-  carreto: [
-    'Carretos de Sofá e Cama', 'Carreto de Móveis e Eletrodomésticos',
-    'Carreto de Guarda-Roupa e Armário', 'Carreto de Sofá e Poltrona', 'Carreto de Guarda-Roupa e Cama',
-    'Carreto de Cama e Colchão com Utilitário', 'Carreto de Móveis e Caixas',
-    'Carreto com Caminhão Pequeno', 'Carreto com Caminhonete Aberta', 'Carreto com Utilitário Espaçoso',
-    'Carreto Rápido com Utilitário', 'Carreto Residencial com Caminhonete',
-    'Transporte e Carreto de Móveis', 'Utilitário Espaçoso para Carreto'
-  ]
+const { matrizes } = require('./titulosPadraoBr.matrizes.json');
+const ratios = { frete:46, mudanca:45, carreto:9 };
+const maxLength = 70;
+const limit = 100000;
+const additions = {
+  items: ['Geladeira','Fogão','Máquina de Lavar','Guarda Roupa','Mesa','Cadeiras',
+    'Televisão','Freezer','Estante','Rack','Cômoda','Berço','Escritório','Equipamentos',
+    'Mercadorias','Bagagem','Malas','Bicicleta','Moto','Materiais','Ferramentas'],
+  vehicles: ['Fiorino','Kombi','Van','Van Utilitária','Caminhão Baú','Caminhão Aberto',
+    'Pick Up','Carretinha','Utilitário Fechado'],
+  places: ['Loja de Móveis','Loja de Eletrodomésticos','Depósito','Home Center',
+    'Transportadora','Comércio','Empresa','Escritório','Condomínio','Apartamento','Casa']
 };
+const cargo = [...new Set(['Guarda Roupa','Sofá','Cama','Armário','Colchão','Poltrona','Móveis','Eletrodomésticos',
+  'Caixas',...additions.items,'Micro Ondas'])];
+const vehicles = ['Caminhonete Particular','Caminhonete Aberta','Caminhão Baú Pequeno',
+  'Caminhão Pequeno','Utilitário Particular','Utilitário Espaçoso',...additions.vehicles];
+const places = ['Loja',...additions.places];
 
-// Grupos por ambiente. Cada par é de itens complementares, sem inverter o mesmo par
-// para fabricar uma segunda opção. Não usar números de série, cidades ou preços.
-const furniture = [
-  'Móveis de Sala', 'Móveis de Quarto', 'Móveis de Cozinha', 'Móveis de Escritório',
-  'Móveis de Madeira', 'Móveis de Varanda', 'Móveis de Jardim', 'Móveis Infantis',
-  'Móveis de Sala de Jantar', 'Móveis de Home Office', 'Móveis de Área Externa'
-];
-function addPairs(first, second) {
-  for (const a of first.split('|')) {
-    furniture.push(a);
-    for (const b of second.split('|')) furniture.push(a + ' e ' + b);
-  }
+const carriers = [...vehicles,'Utilitário','Caminhonete'];
+const shipping = ['Frete','Frete Rápido','Frete Express'];
+const plain = text => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'');
+const titleCase = text => text.toLowerCase().split(' ').map(s=>s[0].toUpperCase()+s.slice(1)).join(' ');
+const block = /\b(?:fretes|mudancas|carretos|furgao|regiao|entrega de loja|preco justo|valor acessivel|promocao|barato|imbativel|garantido|seguranca|profissional|qualidade|orcamento|gratis|imediato|urgente)\b/;
+const negative = new Set([
+  'Frete para Compras e Encomendas','Frete de Compras e Caixas','Coleta e Frete de Compras',
+  'Transporte e Mudança de Móveis','Frete de Móveis e Caixas','Frete de Caixas e Volumes',
+  'Frete de Geladeira e Fogão','Frete Express de Geladeira com Furgão Particular',
+  'Frete de Encomendas e Caixas','Frete para Retirada de Móveis','Frete Rápido para Entrega',
+  'Caminhão Baú para Mudança Residencial','Coleta e Carreto de Volumes','Frete para Entrega de Loja'
+].map(plain));
+const sources = new Map(Object.entries(matrizes).map(([id,t])=>[t.toLowerCase(),id]));
+const families = Object.keys(ratios);
+
+function acceptable(text) {
+  if (text.length>maxLength || !/^\p{L}+(?: \p{L}+)*$/u.test(text)) return false;
+  const key = plain(text);
+  const words = key.split(' ');
+  return words.length === new Set(words).size && !block.test(key) && !negative.has(key)
+    && (key.match(/\b(?:frete|mudanca|carreto)\b/g)||[]).length===1;
 }
-addPairs('Sofá|Sofá de Canto|Sofá Retrátil|Sofá de Dois Lugares|Sofá de Três Lugares|Sofá-Cama|Poltrona',
-  'Mesa de Centro|Rack|Estante|Aparador|Pufe|Painel de TV|Mesa Lateral|Banco');
-addPairs('Mesa|Mesa de Jantar|Mesa Redonda|Mesa de Madeira|Mesa Retangular|Mesa de Vidro|Mesa Dobrável',
-  'Cadeiras|Bancos|Cristaleira|Aparador|Buffet|Banquetas');
-addPairs('Cama|Cama de Casal|Cama de Solteiro|Cama Infantil|Cama Box|Beliche|Bicama',
-  'Colchão|Armário|Guarda-Roupa|Cômoda|Mesa de Cabeceira|Sapateira|Estante');
-addPairs('Guarda-Roupa|Armário de Quarto|Cômoda|Penteadeira|Berço',
-  'Mesa de Cabeceira|Gaveteiro|Prateleiras|Poltrona|Espelho');
-addPairs('Escrivaninha|Mesa de Trabalho|Mesa de Escritório|Bancada|Mesa de Estudo',
-  'Cadeira|Cadeira de Escritório|Gaveteiro|Armário|Estante|Nicho|Prateleiras');
-addPairs('Armário de Cozinha|Balcão|Paneleiro|Fruteira', 'Mesa|Banquetas|Cadeiras|Prateleiras|Bancada');
-addPairs('Mesa de Jardim|Mesa de Varanda|Banco de Jardim|Banco de Madeira',
-  'Poltronas|Cadeiras|Espreguiçadeiras|Bancos Dobráveis');
-const items = [...new Set([...furniture, 'Sofá e Poltrona', 'Sofá e Cama', 'Cama e Colchão',
-  'Guarda-Roupa e Sofá', 'Guarda-Roupa e Cama', 'Guarda-Roupa e Armário', 'Mesa e Quatro Cadeiras',
-  'Colchão de Casal', 'Colchão de Solteiro', 'Estante e Rack', 'Cômoda e Sapateira', 'Rack e Painel de TV'])];
 
-const destinations = [
-  'Casa', 'Apartamento', 'Sobrado', 'Casa Nova', 'Apartamento Novo', 'Residência',
-  'Casa de Campo', 'Casa de Praia', 'Chácara', 'Condomínio', 'Kitnet', 'Estúdio', 'Casa Térrea',
-  'Loft', 'Casa de Vila', 'Apartamento Mobiliado', 'Flat', 'Sítio'
-];
-// Artigos explícitos evitam erros de concordância em "da/do" e "para a/o".
-const homes = [
-  'a Casa', 'o Apartamento', 'o Sobrado', 'a Casa Térrea', 'a Casa de Vila', 'a Chácara',
-  'a Casa de Praia', 'a Casa de Campo', 'o Condomínio', 'a Kitnet', 'o Loft', 'o Estúdio',
-  'o Flat', 'o Depósito', 'o Guarda-Móveis', 'o Sítio'
-];
-const stops = homes.map(home => home.slice(2));
-const routes = homes.flatMap(from => homes.filter(to => to !== from &&
-  !(from.includes('Casa') && to.includes('Casa'))).map(to => 'D' + from + ' para ' + to));
-const handlings = ['Retirada em ', 'Coleta em ', 'Entrega em '].flatMap(prefix => stops.map(place => prefix + place));
-const shipping = [...examples.frete,
-  'Frete de Compras', 'Frete para Compras de Loja', 'Frete de Compras do Marketplace',
-  'Frete de Itens de Loja', 'Frete para Compras Residenciais', 'Frete para Compras no Comércio',
-  'Frete para Compras no Marketplace', 'Frete para Encomendas de Loja', 'Frete de Loja para Casa',
-  'Frete de Compras e Encomendas', 'Frete para Coleta de Compras', 'Frete para Compras de Móveis',
-  'Frete e Retirada de Compras', 'Frete de Loja', 'Frete para Compras em Loja',
-  'Coleta e Frete de Compras', 'Retirada e Frete de Itens de Loja', 'Entrega e Frete de Compras',
-  'Coleta e Frete de Compras do Marketplace', 'Retirada e Frete de Compras em Loja',
-  'Retirada e Frete de Encomendas de Loja', 'Coleta e Frete de Itens de Loja',
-  'Itens de Loja com Frete', 'Encomendas de Loja com Frete', 'Compras Residenciais com Frete',
-  'Compras no Comércio com Frete', 'Compras e Volumes com Frete', 'Compras de Móveis com Frete',
-  'Compras em Loja com Frete', 'Compras e Encomendas com Frete', 'Coleta de Compras com Frete'
-];
-
-const moving = [];
-for (const v of ['', ...vehicles]) {
-  const suffix = v ? ' com ' + v : '';
-  for (const load of loads) {
-    const complete = /Complet/.test(load);
-    if (v && complete && !v.startsWith('Caminhão')) continue;
-    const phrase = (load === 'Residencial Completa' ? ' ' : ' de ') + load;
-    for (const prefix of ['Mudança', 'Transporte e Mudança', 'Coleta e Mudança']) {
-      moving.push({ text: prefix + phrase + suffix, load });
+function loads() {
+  const result = cargo.map(x=>[x]);
+  for (let i=0;i<cargo.length;i++) {
+    for (let j=i+1;j<cargo.length;j++) {
+      const pair=[cargo[i],cargo[j]];
+      // Escritório identifica uma mudança completa ou um local. Malas e bagagem se sobrepõem.
+      if (pair.includes('Escritório') || (pair.includes('Malas') && pair.includes('Bagagem'))) continue;
+      result.push(pair);
     }
-    if (!complete && !load.includes('Residenciais')) {
-      moving.push({ text: 'Mudança Residencial' + phrase + suffix, load });
-    }
-    if (v) moving.push({ text: v + ' para Mudança' + phrase, load });
-  }
-}
-const cartage = [];
-for (const load of smallLoads) {
-  for (const v of ['', ...vehicles]) {
-    const suffix = v ? ' com ' + v : '';
-    cartage.push('Carreto de ' + load + suffix, 'Transporte e Carreto de ' + load + suffix);
-  }
-}
-for (const v of vehicles) cartage.push('Carreto com ' + v, 'Carreto Residencial com ' + v);
-
-function build(seed = 20261215) {
-  const random = randomSource(seed);
-  const pick = list => list[Math.floor(random() * list.length)];
-  const result = [];
-  const seen = new Set();
-  function add(title, family) {
-    if (title.length > 80 || /\b(Coleta|Retirada|Entrega|Móveis|Casa|Apartamento|Mesa|Banco)\b.*\b\1\b/i.test(title)) return;
-    if (classify(title) !== family) throw Error('Título fora da regra: ' + title);
-    const key = normalize(title);
-    if (!seen.has(key)) {
-      seen.add(key);
-      result.push(title);
-    }
-  }
-  function fill(family, count, candidate) {
-    const target = result.length + count;
-    for (let n = 0; result.length < target; n++) {
-      if (n >= count * 50) throw Error('Combinações insuficientes: ' + family);
-      add(candidate(), family);
-    }
-  }
-  function block(family, bases, quotaEnd, makeEnd, makeOther) {
-    const target = result.length + QUOTAS[family];
-    for (const text of [...examples[family], ...bases]) add(text, family);
-    fill(family, quotaEnd, makeEnd);
-    fill(family, target - result.length, makeOther);
-    if (result.length !== target) throw Error('Cota incorreta: ' + family);
-  }
-  const ending = shipping.filter(s => s.endsWith('com Frete'));
-  const opening = shipping.filter(s => !s.endsWith('com Frete'));
-  function purchase() {
-    const item = pick(items);
-    return random() < 0.12 ? item : item + ' para ' + pick(destinations);
-  }
-  block('frete', shipping, 21800,
-    () => purchase() + ' – ' + pick(ending),
-    () => {
-      const base = pick(opening);
-      return base + ' – ' + (base.endsWith('para Casa') ? pick(items) : purchase());
-    });
-  function moveDetail(item) {
-    const kind = random();
-    if (kind < 0.2) return item;
-    if (kind < 0.5) return item + ' para ' + pick(destinations);
-    if (kind < 0.75) return item + ' com ' + pick(['Retirada', 'Entrega']) + ' em ' + pick(stops);
-    return item + ' ' + pick(routes).replace(/^D/, 'd');
-  }
-  function byVehicle(family) {
-    const item = pick(items);
-    return moveDetail(item) +
-      ' – ' + pick(vehicles) + ' para ' + family;
-  }
-  block('mudanca', [...moving.map(m => m.text), ...vehicles.flatMap(v =>
-    ['Mudança com ' + v, v + ' para Mudança', v + ' para Mudança Residencial'])], 15200,
-    () => byVehicle('Mudança'),
-    () => {
-      if (random() < 0.24) {
-        const v = pick(vehicles);
-        const service = random() < 0.6 ? 'Mudança com ' + v : v + ' para Mudança Residencial';
-        return service + ' – ' + moveDetail(pick(items));
-      }
-      const { text, load } = pick(moving);
-      const broad = /Casa|Apartamento|Residencial|Cômodos/.test(load);
-      if (broad) return text + ' – ' + pick(items);
-      return text + ' – ' + pick(random() < 0.55 ? handlings : routes);
-    });
-  block('carreto', [...cartage, ...vehicles.map(v => v + ' para Carreto')], 3100,
-    () => byVehicle('Carreto'), () => pick(cartage) + ' – ' + pick(random() < 0.5 ? handlings : routes));
-  // Fisher-Yates sobre o lote selecionado, nunca sobre o produto cartesiano.
-  for (let i = result.length - 1; i > 0; i--) {
-    const j = Math.floor(random() * (i + 1));
-    [result[i], result[j]] = [result[j], result[i]];
   }
   return result;
 }
 
-function writeCatalog() {
-  const titles = build();
-  const tmp = OUTPUT + '.' + process.pid + '.tmp';
-  const hash = createHash('sha256');
-  const fd = fs.openSync(tmp, 'wx');
-  try {
-    try {
-      let buffer = '[\n';
-      for (let i = 0; i < titles.length; i++) {
-        buffer += JSON.stringify(titles[i]) + (i === titles.length - 1 ? '\n]\n' : ',\n');
-        if (buffer.length >= 65536 || i === titles.length - 1) {
-          fs.writeFileSync(fd, buffer, 'utf8');
-          hash.update(buffer);
-          buffer = '';
+function enumerate() {
+  const pool=new Map();
+  // A única diferença entre as versões é a ordem dos dois itens.
+  function insert(group,source,action,items,ending='',reverse=false) {
+    if (!items.length || items.length>2 || !matrizes[source]) throw Error('Estrutura inválida');
+    const text = action+items.join(' e ')+ending;
+    if (!acceptable(text)) return;
+    const key = plain(text);
+    if (pool.has(key)) return;
+    const exact = sources.get(text.toLowerCase());
+    pool.set(key,{text,group,source:exact||source,exact:!!exact,reverse,
+      items,action,ending});
+  }
+  function make(items,reverse) {
+    const put=(g,s,p,e='')=>insert(g,s,p,items,e,reverse);
+    const office=items.includes('Escritório');
+    if (!office) {
+      for (const f of shipping) {
+        put('frete','B3.01',f+' para ');
+        put('frete','B4.06',f+' de ');
+        put('frete','B3.03',f+' para Retirada de ');
+        put('frete','B3.04',f+' para Entrega de ');
+        for (const place of places) {
+          put('frete','B3.07',f+' para Retirada de ',' em '+place);
         }
       }
-      fs.fsyncSync(fd);
-    } finally { fs.closeSync(fd); }
-    fs.renameSync(tmp, OUTPUT);
-  } finally { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); }
-  return { file: OUTPUT, count: titles.length, mix: QUOTAS, sha256: hash.digest('hex') };
+      put('frete','B4.02','Retirada e Frete de ');
+      put('frete','B4.03','Entrega e Frete de ');
+      put('frete','B4.08','Frete e Entrega de ');
+    }
+    put('mudanca','B4.09','Mudança de ');
+    put('mudanca','B4.16','Coleta e Mudança de ');
+    for (const vehicle of vehicles) {
+      put('mudanca','B4.11','Mudança de ',' com '+vehicle);
+      if (!office) put('mudanca','B3.18','Mudança Residencial de ',' com '+vehicle);
+    }
+    if (!office) {
+      put('carreto','B3.19','Carreto de ');
+      put('carreto','B4.22','Transporte e Carreto de ');
+      for (const vehicle of carriers) put('carreto','B3.25','Carreto de ',' com '+vehicle);
+    }
+  }
+  for (const items of loads()) {
+    make(items,false);
+    if (items.length===2) make(items.slice().reverse(),true);
+  }
+  // Compras é a própria carga. Não prefixar nomes de produtos com "Compras de".
+  for (const f of shipping) {
+    for (const place of places.filter(p=>/^(?:Loja|Home Center|Comércio|Depósito)/.test(p))) insert('frete','B3.07',f+' para ',['Compras'],' em '+place);
+    for (const [src,prep,end] of [['B3.02',' para ',''],['B3.01',' para ',' do Marketplace'],
+      ['B3.03',' para Retirada de ',''],['B3.04',' para Entrega de ',''],['B3.08',' de ',' do Dia']]) {
+      insert('frete',src,f+prep,['Compras'],end);
+    }
+  }
+  insert('frete','B4.02','Retirada e Frete de ',['Compras']);
+  insert('frete','B4.08','Frete e Entrega de ',['Compras']);
+  insert('frete','B3.06','Frete Rápido de ',['Compras','Encomendas']);
+  insert('frete','B3.09','Frete de ',['Compras','Volumes']);
+  for (const items of [['Casa'],['Apartamento'],['Casa','Apartamento'],['Cômodos','Móveis'],
+    ['Casa','Móveis'],['Apartamento','Móveis']]) {
+    insert('mudanca','B4.09','Mudança de ',items);
+    for (const v of vehicles.filter(v=>v.startsWith('Caminhão')))
+      insert('mudanca','B4.11','Mudança de ',items,' com '+v);
+  }
+  return pool;
 }
-module.exports = { build, classify, writeCatalog, QUOTAS, OUTPUT };
-if (require.main === module) console.log(writeCatalog());
+
+function randomize(seed) {
+  let state=seed>>>0;
+  return a=>{
+    for (let i=a.length-1;i>0;i--) {
+      state=(state+0x6D2B79F5)>>>0;
+      let x=Math.imul(state^(state>>>15),1|state);
+      x^=x+Math.imul(x^(x>>>7),61|x);
+      const j=Math.floor(((x^(x>>>14))>>>0)*(i+1)/4294967296);
+      [a[i],a[j]]=[a[j],a[i]];
+    }
+    return a;
+  };
+}
+
+function select(pool,allowReverse,previous,seed) {
+  const mix=randomize(seed);
+  const retained=new Set(previous.map(r=>r.text));
+  const valid=[...pool.values()].filter(r=>allowReverse||!r.reverse);
+  const eligible=Object.fromEntries(families.map(g=>[g,valid.filter(r=>r.group===g)]));
+  const available=Object.fromEntries(families.map(g=>[g,eligible[g].length]));
+  const units=Math.min(limit/100,...families.map(g=>Math.floor(available[g]/ratios[g])));
+  const counts=Object.fromEntries(families.map(g=>[g,ratios[g]*units]));
+  const result=previous.slice();
+  for (const g of families) {
+    const existing=previous.filter(r=>r.group===g);
+    const fresh=eligible[g].filter(r=>!retained.has(r.text));
+    const chosen=fresh.filter(r=>r.exact);
+    const count=counts[g]-existing.length;
+    if (count<chosen.length) throw Error('Cota abaixo da reserva de originais');
+    // Esgotar as alternativas com o par em ordem única antes de aceitar inversões.
+    for (const reverse of [false,true]) {
+      if (chosen.length===count) break;
+      const buckets=new Map();
+      for (const row of mix(fresh.filter(r=>!r.exact&&r.reverse===reverse))) {
+        const k=row.action+'|'+row.ending;
+        if (!buckets.has(k)) buckets.set(k,[]);
+        buckets.get(k).push(row);
+      }
+      while (chosen.length<count && buckets.size) {
+        for (const [k,bag] of buckets) {
+          chosen.push(bag.pop());
+          if (!bag.length) buckets.delete(k);
+          if (chosen.length===count) break;
+        }
+      }
+    }
+    if (chosen.length!==count) throw Error('Cota não preenchida');
+    const small=Math.round(counts[g]*.20)-existing.filter(r=>r.title===r.title.toLowerCase()).length;
+    if (small<0 || small>chosen.length) throw Error('Cota de minúsculas inválida');
+    mix(chosen).forEach((r,i)=>result.push({...r,title:i<small?r.text.toLowerCase():titleCase(r.text)}));
+  }
+  if (result.length!==100*units || new Set(result.map(r=>plain(r.title))).size!==result.length ||
+      result.filter(r=>r.title===r.title.toLowerCase()).length*5!==result.length)
+    throw Error('Falha de volume, unicidade ou caixa');
+  return {allowReverse,available,counts,rows:mix(result)};
+}
+
+function buildBoth(seed=20261216) {
+  const pool=enumerate();
+  const single=select(pool,false,[],seed);
+  const full=select(pool,true,single.rows,seed+1);
+  return [single, full];
+}
+
+const OUTPUT=path.join(__dirname,'..','dados','titulospadraobr.json');
+function build() { return buildBoth()[1].rows.map(r=>r.title); }
+function writeCatalog() {
+  const titles=build();
+  const raw='[\n'+titles.map(t=>JSON.stringify(t)).join(',\n')+'\n]\n';
+  const sha256=createHash('sha256').update(raw).digest('hex');
+  const { COUNT, DIGEST }=require('./itemTitleCatalog');
+  if (titles.length!==COUNT || sha256!==DIGEST) throw Error('catalog_integrity_failed');
+  const tmp=OUTPUT+'.'+process.pid+'.tmp';
+  const fd=fs.openSync(tmp,'wx');
+  try {
+    try {fs.writeFileSync(fd,raw,'utf8');fs.fsyncSync(fd);}
+    finally {fs.closeSync(fd);}
+    fs.renameSync(tmp,OUTPUT);
+  } finally { if(fs.existsSync(tmp)) fs.unlinkSync(tmp); }
+  return {file:OUTPUT,count:titles.length,sha256};
+}
+
+module.exports={build,buildBoth,writeCatalog,OUTPUT,acceptable,enumerate,maxLength,additions,cargo,vehicles};
+if (require.main===module) console.log(writeCatalog());

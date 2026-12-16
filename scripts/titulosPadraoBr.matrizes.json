@@ -1,0 +1,74 @@
+{
+  "fontes": [
+    {
+      "arquivo": "Relatorio_teste_200_classificados_15-12.pdf",
+      "sha256": "0ae302865974d6419071b050e362c12eb1418114d7c1be6339e8ccf66667ebfb"
+    },
+    {
+      "arquivo": "Relatorio_bateria2_titulos_15-12.pdf",
+      "sha256": "d6a0017347465992952ecd62fb9d4951abd2fcf36523142d0e07cba44772a535"
+    },
+    {
+      "arquivo": "Relatorio_bateria3_titulos_15-12.pdf",
+      "sha256": "e05f399fe94a8fc98f81255b4fad348377706ebaf035a20cb6e8d03d9613fb9d"
+    },
+    {
+      "arquivo": "Relatorio_bateria4_titulos_15-12.pdf",
+      "sha256": "b5ad77cfb949153b4ab96f960efff2109b9774aa442a029c84dcb950424239ac"
+    }
+  ],
+  "pagina": 7,
+  "matrizes": {
+    "B3.01": "Frete para Compras do Marketplace",
+    "B3.02": "Frete Rápido para Compras",
+    "B3.03": "Frete para Retirada de Compras",
+    "B3.04": "Frete para Entrega de Compras",
+    "B3.05": "Frete de Compras de Loja",
+    "B3.06": "Frete Rápido de Compras e Encomendas",
+    "B3.07": "Frete para Retirada em Loja",
+    "B3.08": "Frete de Compras do Dia",
+    "B3.09": "Frete de Compras e Volumes",
+    "B3.10": "Frete Express para Compras",
+    "B3.11": "Mudança com Utilitário Particular",
+    "B3.12": "Mudança de Guarda-Roupa e Sofá",
+    "B3.13": "Mudança com Caminhão Baú Pequeno",
+    "B3.14": "Mudança de Cama e Armário",
+    "B3.15": "Mudança com Caminhonete Particular",
+    "B3.16": "Mudança de Sofá e Móveis",
+    "B3.17": "Mudança de Móveis e Eletrodomésticos",
+    "B3.18": "Mudança Residencial de Móveis com Caminhão Pequeno",
+    "B3.19": "Carreto de Sofá e Poltrona",
+    "B3.20": "Carreto com Caminhonete Aberta",
+    "B3.21": "Carreto de Móveis e Caixas",
+    "B3.22": "Carreto Rápido com Utilitário",
+    "B3.23": "Carreto de Guarda-Roupa e Cama",
+    "B3.24": "Carreto com Utilitário Espaçoso",
+    "B3.25": "Carreto de Cama e Colchão com Utilitário",
+    "B4.01": "Frete Rápido de Loja e Compras",
+    "B4.02": "Retirada e Frete de Compras",
+    "B4.03": "Entrega e Frete de Loja",
+    "B4.04": "Compras de Loja com Frete",
+    "B4.05": "Compras do Marketplace com Frete",
+    "B4.06": "Frete de Compras de Móveis",
+    "B4.07": "Retirada de Compras com Frete",
+    "B4.08": "Frete e Entrega de Compras",
+    "B4.09": "Mudança de Casa e Apartamento",
+    "B4.10": "Mudança de Apartamento e Móveis",
+    "B4.11": "Mudança de Casa com Caminhão Pequeno",
+    "B4.12": "Mudança com Caminhonete Aberta",
+    "B4.13": "Mudança de Cômodos e Móveis",
+    "B4.14": "Mudança Residencial Completa",
+    "B4.15": "Transporte e Mudança Residencial",
+    "B4.16": "Coleta e Mudança de Móveis",
+    "B4.17": "Caminhonete Particular para Mudança",
+    "B4.18": "Carreto de Móveis e Eletrodomésticos",
+    "B4.19": "Carreto com Caminhão Pequeno",
+    "B4.20": "Carreto de Guarda-Roupa e Armário",
+    "B4.21": "Carreto Residencial com Caminhonete",
+    "B4.22": "Transporte e Carreto de Móveis",
+    "B4.23": "Utilitário Espaçoso para Carreto",
+    "B4.24": "Caminhonete Aberta para Carretos",
+    "B4.P1": "Mudanças com Utilitário Particular",
+    "B4.P2": "Carretos de Sofá e Cama"
+  }
+}

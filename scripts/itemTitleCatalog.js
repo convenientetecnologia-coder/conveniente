@@ -1,98 +1,78 @@
 'use strict';
-
 const fs = require('node:fs');
+const { createHash, randomInt } = require('node:crypto');
 const path = require('node:path');
-const crypto = require('node:crypto');
 
 const PACK = 'titulospadraobr';
 const FILE = PACK + '.json';
-const COUNT = 200000;
-// Conteúdo auditado da versão publicada. Não escolher títulos de uma cópia parcial.
-const DIGEST = 'ef0dfe2a6ad9c33b9a290240f3b45ae9e2459b53aae6fbade614d824f8811cd1';
+const OUTPUT = path.join(__dirname, '..', 'dados', FILE);
+const COUNT = 52400;
+const DIGEST = '027caf5c668b0125ecf7fc49cdb6a6f42a4ef161c4e9ac9d2dca3b12480fefff';
+const digest = data => createHash('sha256').update(data).digest('hex');
 let cache;
 
-// O gerador grava uma string JSON por linha em UTF-8 com LF. Guardar somente os
-// deslocamentos de bytes (~782 KiB por worker). A leitura usa o mesmo descritor
-// do fstat, inclusive quando um deploy substitui o arquivo durante a seleção.
-function indexFor(fd, filename) {
-  const { ino, size, mtimeMs, ctimeMs } = fs.fstatSync(fd);
-  const key = [filename, ino, size, mtimeMs, ctimeMs].join('|');
+function fits(title, size) {
+  if (size === 'P') return !/\bMudanças?\b|Caminhão/iu.test(title);
+  if (size === 'G') return !/\bFrete\b|Utilitário|Caminhonete|Fiorino|Kombi|\bVan\b|Pick Up|Carretinha/iu.test(title);
+  return true;
+}
+
+function catalog(filename) {
+  const stat = fs.statSync(filename);
+  const key = [filename, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join('|');
   if (cache?.key === key) {
     if (cache.error) throw Error(cache.error);
     return cache;
   }
-  if (size < COUNT * 4 || size > COUNT * 400) throw Error('catalog_size_invalid');
-  const offsets = new Uint32Array(COUNT + 1);
-  const chunk = Buffer.allocUnsafe(65536);
-  const hash = crypto.createHash('sha256');
-  let base = 0, lines = 0;
-  while (base < size) {
-    const bytes = fs.readSync(fd, chunk, 0, Math.min(chunk.length, size - base), base);
-    if (!bytes) throw Error('catalog_read_incomplete');
-    const part = chunk.subarray(0, bytes);
-    hash.update(part);
-    for (let pos = part.indexOf(10); pos !== -1; pos = part.indexOf(10, pos + 1)) {
-      if (lines <= COUNT) offsets[lines] = base + pos + 1;
-      lines++;
-    }
-    base += bytes;
-  }
-  const sha256 = hash.digest('hex');
-  if (lines !== COUNT + 2 || sha256 !== DIGEST) {
+  if (stat.size < COUNT * 4 || stat.size > COUNT * 400) throw Error('catalog_size_invalid');
+  const raw = fs.readFileSync(filename);
+  const sha256 = digest(raw);
+  if (DIGEST !== sha256) {
     cache = { key, error: 'catalog_integrity_failed' };
     throw Error(cache.error);
   }
-  cache = { key, offsets, sha256, count: lines - 2 };
+  const records = JSON.parse(raw.toString('utf8'));
+  if (records.length !== COUNT) throw Error('catalog_count_invalid');
+  const pools = {};
+  for (const size of ['P', 'M', 'G']) {
+    const eligible = [];
+    for (let i = 0; i < records.length; i++) {
+      if (fits(records[i], size)) eligible.push(i);
+    }
+    if (!eligible.length) throw Error('catalog_no_eligible_title');
+    pools[size] = { bag: Uint32Array.from(eligible), remaining: 0 };
+  }
+  cache = { key, sha256, count: records.length, records, pools, previous: null };
   return cache;
 }
 
-function withFile(filename, action) {
-  const fd = fs.openSync(filename, 'r');
-  try { return action(fd, indexFor(fd, filename)); }
-  finally { fs.closeSync(fd); }
-}
-
-function readTitle(fd, index, row) {
-  const { offsets, count } = index;
-  const start = offsets[row];
-  const length = offsets[row + 1] - start - (row === count - 1 ? 1 : 2);
-  const bytes = Buffer.allocUnsafe(length);
-  if (fs.readSync(fd, bytes, 0, length, start) !== length) throw Error('catalog_record_incomplete');
-  return JSON.parse(bytes.toString('utf8'));
-}
-
-function fits(title, size) {
-  if (size === 'P') return !/\bMudanças?\b|Caminhão/.test(title);
-  if (size === 'G') return !/\bFrete\b|Utilitário|Caminhonete/.test(title);
-  return true;
-}
-
-function pick(filename, size, random = Math.random) {
-  const scope = String(size || '').toUpperCase();
-  return withFile(filename, (fd, index) => {
-    let row = Math.floor(random() * index.count);
-    // Amostragem uniforme entre os elegíveis. Em caso de RNG repetido, a
-    // varredura é limitada a uma volta e nunca troca o porte nem o arquivo.
-    for (let i = 0; i < 24 + index.count; i++) {
-      const title = readTitle(fd, index, row);
-      if (fits(title, scope)) return title;
-      row = i < 23 ? Math.floor(random() * index.count) : (row + 1) % index.count;
-    }
-    throw Error('catalog_no_eligible_title');
-  });
+// Um ciclo por porte e processo. Sem repetição dentro desse ciclo. Não há
+// sincronização entre servidores. Não gravar nada no catálogo original.
+function pick(filename, size) {
+  const index = catalog(filename);
+  const pool = index.pools[String(size || '').toUpperCase()] || index.pools.M;
+  const bag = pool.bag;
+  if (!pool.remaining) pool.remaining = bag.length;
+  const last = pool.remaining - 1;
+  let i = randomInt(pool.remaining);
+  if (last > 0 && bag[i] === index.previous) i = (i + 1 + randomInt(last)) % pool.remaining;
+  const selected = bag[i];
+  bag[i] = bag[last];
+  bag[last] = selected;
+  pool.remaining--;
+  index.previous = selected;
+  return index.records[selected];
 }
 
 function status(config) {
   const pack = config?.robe?.itemTitlesPack;
   if (pack !== PACK) return { pack: pack || null };
   try {
-    const filename = path.join(__dirname, '..', 'dados', FILE);
-    return withFile(filename, (fd, index) => ({
-      pack, file: FILE, ok: true, count: index.count, sha256: index.sha256
-    }));
+    const { count, sha256 } = catalog(OUTPUT);
+    return { pack, file: FILE, ok: true, count, sha256 };
   } catch (e) {
     return { pack, file: FILE, ok: false, error: e.code || e.message };
   }
 }
 
-module.exports = { PACK, FILE, pick, status };
+module.exports = { PACK, FILE, COUNT, DIGEST, pick, status };
