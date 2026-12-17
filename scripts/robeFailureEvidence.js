@@ -19,6 +19,14 @@ function probe() {
     readyState: document.readyState,
     text: String(document.body?.innerText || '').slice(-4000),
     fileInputs: document.querySelectorAll('input[type="file"]').length,
+    fields: [...document.querySelectorAll('input:not([type="password"]),textarea,[role="combobox"]')].filter(painted)
+      .filter(el => !/one-time-code|password/i.test(el.getAttribute('autocomplete') || ''))
+      .slice(0, 30).map(el => ({
+        label: String(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.closest('label')?.innerText || el.innerText || '').slice(0, 180),
+        tag: el.tagName, role: el.getAttribute('role'), required: el.required === true || el.getAttribute('aria-required') === 'true',
+        invalid: el.getAttribute('aria-invalid'), valueLength: String(el.value ?? el.textContent ?? '').trim().length,
+        disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true'
+      })),
     locationInputs,
     options: [...document.querySelectorAll('[role="option"]')].filter(painted).slice(0, 12).map(label),
     menuOptions: [...document.querySelectorAll('[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitem"]')]

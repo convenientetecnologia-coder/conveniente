@@ -67,10 +67,11 @@ function inspect(field, mode = 'state') {
 }
 
 async function ensureField(page, field, { timeoutMs = 60000, allowNext = false, maxNextSteps = 2,
-  onEvent = () => {}, clock = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  prepareCategory = null, onEvent = () => {}, clock = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   if (!['Descrição', 'Localização'].includes(field)) throw Error('robe_optional_field_invalid');
   if (allowNext && field !== 'Localização') throw Error('robe_description_cannot_advance');
-  const started = clock(), allowed = budget.timeout(page, timeoutMs, started), until = started + allowed;
+  const started = clock(), allowed = budget.timeout(page, timeoutMs, started);
+  let until = started + allowed, categoryPrepared = false;
   let expandClicks = 0, nextClicks = 0, signature = null, stableSince = started, clickedAt = 0, last;
   const advanced = new Set();
   const emit = (step, extra = {}) => { try { onEvent({ step, field, elapsedMs: clock() - started, budgetMs: allowed, ...extra }); } catch {} };
@@ -105,6 +106,18 @@ async function ensureField(page, field, { timeoutMs = 60000, allowNext = false, 
           }
         }
       } finally { await handle.dispose(); }
+    } else if (field === 'Descrição' && !last.fieldCount && !last.busy && last.expanderCount === 0 &&
+      !categoryPrepared && typeof prepareCategory === 'function') {
+      categoryPrepared = true;
+      const dependencyStarted = clock(), applied = await prepareCategory();
+      if (applied !== false) {
+        // Category has its own bounded readiness wait. Preserve the field's
+        // remaining allowance afterwards without extending the real lease.
+        const dependencyMs = clock() - dependencyStarted;
+        until += dependencyMs;
+        emit('optional_field_dependency', { dependency: 'category', dependencyMs });
+      }
+      continue;
     } else if (!last.fieldCount && !last.busy && last.expanderCount === 1 && last.expanded !== 'open' && expandClicks === 0) {
       if (await click('expander')) { expandClicks++; clickedAt = clock(); stableSince = clock(); emit('optional_field_expand', { expandClicks, nextClicks }); }
     } else if (allowNext && !last.fieldCount && !last.busy && last.nextCount === 1 && last.expanderCount <= 1 &&

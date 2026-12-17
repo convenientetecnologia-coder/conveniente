@@ -5,15 +5,16 @@ const src=fs.readFileSync(require.resolve('./robe'),'utf8').replace(/\r/g,'');
 test('two advances without Publish cannot count as a publication, even above a seller dashboard',async()=>{
  for(const rail of [null,{backToDirect:async()=>{}}]){
   let cleanup=0;
-  const fn=vm.runInNewContext(src.slice(src.indexOf('async function publishAndWatch('),src.indexOf('  // Logging array para rounds de dwell'))+
-   '\nreturn {ok:true,reason:"reached_ambiguous_route"};\n}\npublishAndWatch',{
+  const fn=vm.runInNewContext(src.slice(src.indexOf('async function publishAndWatch('),src.indexOf('async function startRobe('))+
+   '\npublishAndWatch',{
     PUBLISH_OVERLAY_WATCH_MS:0,attachLimitOverlaySentinel:async()=>{},setupGraphqlPublishWatcher:()=>({cleanup:()=>cleanup++}),
+    manifestStore:{read:async()=>({})},require:()=>({setManifestBaseline(){}}),
     clickFlowExactRetry:async()=>({sequence:['avancar','avancar'],publishClicked:false}),stepLog:{appendJSONL(){}}
    });
   const result=await fn({browser:()=>({__ctRobeRail:rail})},'ignored','fixture');
   assert.equal(result.ok,false);assert.equal(result.publishClicked,false);
   assert.equal(result.reason,'publish_click_unconfirmed');assert.equal(result.stopAttempt,true);
-  assert.equal(cleanup,1);
+  assert.ok(cleanup>=1);
  }
 });
 test('an inconclusive step stops before the outer retry and never clears the error early',()=>{

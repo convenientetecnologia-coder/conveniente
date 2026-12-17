@@ -314,7 +314,7 @@ function markComposeStart(plan) {
   plan.startedAt = Date.now();
 }
 
-async function waitBeforeComposeAction(plan, phase, { nome = '', attId = '', page = null } = {}) {
+async function waitBeforeComposeAction(plan, phase, { nome = '', attId = '', page = null, prepareCategory = null } = {}) {
   if (page) {
     let observed;
     try {
@@ -323,6 +323,7 @@ async function waitBeforeComposeAction(plan, phase, { nome = '', attId = '', pag
         await require('./robeFormDetails').ensureField(page, field, {
           timeoutMs: field === 'Descrição' ? 60000 : 90000,
           allowNext: field === 'Localização',
+          prepareCategory: field === 'Descrição' ? prepareCategory : null,
           onEvent: row => stepLog.appendJSONL(nome || 'system', 'robe', { attempt: attId || undefined, ...row })
         });
       }
@@ -2685,6 +2686,14 @@ async function clickFlowExactRetry(page, nome, { maxSteps = 24, publishMaxRetrie
     }
     await sleep(200);
   }
+  if (!publishClicked) {
+    try {
+      const evidence = await require('./robeFailureEvidence').read(page);
+      stepLog.appendJSONL(nome, 'robe', { step: 'composer_unsubmitted_evidence', sequence, evidence });
+    } catch (error) {
+      stepLog.appendJSONL(nome, 'robe', { step: 'composer_unsubmitted_capture_unavailable', error: String(error.message || error).slice(0, 180) });
+    }
+  }
   return { sequence, publishClicked };
 }
 
@@ -4219,6 +4228,30 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
       }
     });
   } catch (e) {
+    // A stale button can fail readiness after the server already created the
+    // listing. Reconcile only a fresh creation acknowledgement from this turn;
+    // a seller route, HTTP 200 or matching title alone is never sufficient.
+    if (publishByteBaseline !== null) {
+      try {
+        const graphql = gql.peek() || (gql.pending() ? await gql.wait(2500) : null);
+        const publicationProof = await resolveCurrentPublication(page, titulo, graphql, null);
+        if (publicationProof) {
+          let transport = null;
+          try { if (rail?.waitPublishTransport) transport = await rail.waitPublishTransport(); }
+          catch (ledgerError) { stepLog.appendJSONL(nome, 'robe', { step: 'publication_reconciliation_ledger_warning', error: String(ledgerError.message || ledgerError).slice(0, 180) }); }
+          stepLog.appendJSONL(nome, 'robe', { step: 'publish_reconciled_after_ui_change', listingId: publicationProof.listingId,
+            confirmation: publicationProof.confirmation, uiError: String(e.message || e).slice(0, 180), transportConfirmed: transport?.creationConfirmed === true });
+          const retained = typeof rail?.withStage === 'function';
+          if (rail && !retained) try { await rail.destroy({ killFirst: true }); } catch {}
+          return { ok: true, reason: 'creation_confirmed_after_ui_change', publishClicked: true,
+            proxySent: !!(rail && proved?.ok === true), nativePublicationEvidence: true,
+            confirmation: publicationProof.confirmation, listingId: publicationProof.listingId,
+            robeClosed: !!(rail && !retained), bytes: 0, asn: proved?.asn || null, ip: proved?.ip || null };
+        }
+      } catch (reconcileError) {
+        stepLog.appendJSONL(nome, 'robe', { step: 'publication_reconciliation_unavailable', error: String(reconcileError.message || reconcileError).slice(0, 180) });
+      }
+    }
     gql.cleanup();
     if (rail && rail.backToDirect) {
       try { await rail.backToDirect(); } catch {}
@@ -4837,7 +4870,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     const titulo = pickRandomItemTitulo(photoSize);
     const completedFields = new Set();
     let selectedCategory = null, selectedCondition = null, selectedDescription = null;
-    await robeNavigationFlow.fillFields({
+    const composeActions = {
       photos: async () => {
         // Upload - procurar no documento, shadow DOM e frames; se necessário, acionar seletor de fotos.
         // Se a tela degradar nesse ponto (após fastlane), recarrega create/item 1x para retentativa real.
@@ -4974,6 +5007,10 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         completedFields.add('price');
       },
       category: async () => {
+        if (completedFields.has('category')) {
+          stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'compose_field_already_completed', field: 'category', reason: 'description_dependency' });
+          return;
+        }
         // CATEGORIA
         await waitBeforeComposeAction(composePlan, 'before_category', { nome, attId, page });
         const cat = selectedCategory = await selecionarCategoriaMoveis(page);
@@ -4998,7 +5035,14 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         completedFields.add('condition');
       },
       description: async () => {
-        await waitBeforeComposeAction(composePlan, 'before_description', { nome, attId, page });
+        await waitBeforeComposeAction(composePlan, 'before_description', { nome, attId, page,
+          prepareCategory: async () => {
+            if (completedFields.has('category')) return false;
+            stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'compose_field_dependency', field: 'description', prerequisite: 'category' });
+            await composeActions.category();
+            return true;
+          }
+        });
         const descRes = await preencherDescricaoItem(page);
         if (!descRes || descRes.ok !== true) {
           throw new Error(`descricao_item_falhou:${String((descRes && descRes.reason) || 'unknown')}`);
@@ -5012,7 +5056,8 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         });
         completedFields.add('description');
       }
-    }, { onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row }) });
+    };
+    await robeNavigationFlow.fillFields(composeActions, { onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row }) });
     // A category render can reset condition. Repair only observed lost values,
     // after the shuffled fields and before Location/Next/Publish.
     if (!await _assertCategoriaApplied(page, selectedCategory.value)) {
@@ -5326,7 +5371,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       return { ok: false, skipped: true, reason: outcome, published: false, postPublishId: postPublishIdResult, log: stepLogArr };
     }
     logger.error('Erro em fluxo Robe', { nome }, e);
-    if (page && /^(?:robe_(?:location|category|condition)_|photo_upload_unconfirmed:|create_form_not_ready|publish_not_confirmed|compose_control_not_ready:)/.test(String(e?.message || ''))) {
+    if (page && /^(?:robe_(?:location|category|condition|optional_field)_|photo_upload_unconfirmed:|create_form_not_ready|publish_(?:not_confirmed|click_unconfirmed)|compose_control_not_ready:)/.test(String(e?.message || ''))) {
       try {
         const evidence = await require('./robeFailureEvidence').read(page);
         stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'robe_failure_evidence', error: String(e.message).slice(0, 180), evidence });
