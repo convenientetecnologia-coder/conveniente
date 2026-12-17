@@ -11,7 +11,7 @@ function isTransient(error) {
   if(/^(?:proxy_index_unavailable|proxy_index_queue_full|proxy_job_not_found|proxy_worker_unavailable|proxy_job_canceled|proxy_index_job_canceled)$/.test(value))return true;
  if(/^(?:pin_input_changed_before_typing|pin_input_focus_or_value_changed|pin_input_not_found|messenger_pin_probe_failed|login_surface_probe_failed)$/.test(value))return true;
  if(value==='account_security:security_step_unconfirmed'||value==='fetch failed')return true;
- if(/^(maintenance|carrier_maintenance|operation_control_in_flight|carrier_ack_timeout)$/.test(value))return true;
+ if(/^(maintenance|maintenance_provision|carrier_maintenance|operation_control_in_flight|carrier_ack_timeout)$/.test(value))return true;
  if(/^(?:carrier_hello_timeout|cp2_waiting_ct_configuration)$/.test(value))return true;
  if(value.startsWith('pc_login_navigation_failed:'))return true;
  if(/^(?:login_form_not_found|login_result_missing|login_submit_failed|session_not_saved)$/.test(value))return true;

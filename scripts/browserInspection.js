@@ -14,6 +14,10 @@ async function inspect({browser,assertHealthy=require('./interactionLease').asse
    return {path:location.pathname,readyState:document.readyState,online:navigator.onLine,title:document.title,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},text:String(document.body?.innerText||'').slice(0,10000),
     buttons:[...document.querySelectorAll('button,[role="button"]')].filter(visible).slice(0,40).map(e=>({label:(e.getAttribute('aria-label')||e.innerText||'').slice(0,160),disabled:e.disabled===true||e.getAttribute('aria-disabled')==='true'})),
     inputs:[...document.querySelectorAll('input')].filter(visible).slice(0,12).map(e=>({type:e.type,placeholder:e.placeholder,disabled:e.disabled})),
+    frames:[...document.querySelectorAll('iframe')].filter(visible).slice(0,12).map(e=>{
+      let url;try{url=new URL(e.src,location.href)}catch{return {unknown:true}}
+      const rect=e.getBoundingClientRect();return {origin:url.origin,path:url.pathname,width:Math.round(rect.width),height:Math.round(rect.height)};
+    }),
     styles:[...document.styleSheets].slice(0,20).map(s=>({disabled:s.disabled,owner:s.ownerNode?.tagName,inline:!s.href}))};
   });
   assertHealthy(page);

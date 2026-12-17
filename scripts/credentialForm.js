@@ -22,6 +22,14 @@ function inspect() {
 async function submit(page, { login, password, openFresh, onProgress = async () => {}, timeoutMs = 180000, settleMs = 180000 } = {}) {
   const guard = () => require('./interactionLease').assert(page);
   const readiness = require('./interactionReadiness');
+  const challenge = async () => {
+    guard();
+    const evidence = await page.evaluate(require('./loginChallengeEvidence').inspect);
+    if(!evidence)return null;
+    return {ok:false,error:'recaptcha_enterprise',terminal:'captcha_checkpoint',challengeEvidence:evidence};
+  };
+  const existingChallenge = await challenge();
+  if(existingChallenge)return existingChallenge;
   let stageStarted = Date.now();
   let stageTimeoutMs=require('./interactionBudget').timeout(page,timeoutMs);
   const report = async value => { try { await onProgress(value); } catch {} };
@@ -129,6 +137,8 @@ async function submit(page, { login, password, openFresh, onProgress = async () 
       guard();
       let ready = false;
       try {
+        const observedChallenge = await challenge();
+        if(observedChallenge)return {...observedChallenge,submitted:true,entry};
         ready = await page.evaluate((priorRejection, rejectionLine) => {
           if (!document.body || document.readyState === 'loading') return 'loading';
           const text = document.body.innerText.trim();
