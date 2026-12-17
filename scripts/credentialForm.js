@@ -24,7 +24,7 @@ async function submit(page, { login, password, openFresh, onProgress = async () 
   const readiness = require('./interactionReadiness');
   const challenge = async () => {
     guard();
-    const evidence = await page.evaluate(require('./loginChallengeEvidence').inspect);
+    const evidence = await require('./loginChallengeEvidence').read(page);
     if(!evidence)return null;
     return {ok:false,error:'recaptcha_enterprise',terminal:'captcha_checkpoint',challengeEvidence:evidence};
   };

@@ -1,5 +1,20 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),{inspect}=require('./loginChallengeEvidence');
+test('a visible nested challenge inside the Facebook referer frame is recognized but a hidden owner is rejected',async()=>{
+ const browser=await require('puppeteer').launch({headless:true,args:['--no-sandbox']});
+ try{
+  const page=await browser.newPage();await page.setRequestInterception(true);
+  page.on('request',r=>r.respond({status:200,contentType:'text/html',body:r.url().includes('referer_frame.php')?'<iframe width="302" height="76" src="https://www.google.com/recaptcha/enterprise/anchor?k=secret"></iframe>':'<body></body>'}));
+  for(const hidden of [false,true]){
+   await page.goto('https://web.facebook.com/two_step_verification/authentication/');
+   await page.setContent(`<iframe style="${hidden?'display:none;':''}width:320px;height:500px" src="https://web.facebook.com/common/referer_frame.php"></iframe>`);
+   await new Promise(r=>setTimeout(r,100));
+   assert.equal(await page.evaluate(inspect),null);
+   const result=await require('./loginChallengeEvidence').read(page);assert.equal(!!result,!hidden);
+   if(result){assert.equal(result.nested,true);assert.equal(JSON.stringify(result).includes('secret'),false);}
+  }
+ }finally{await browser.close()}
+});
 test('only a visible known CAPTCHA frame on the real authentication surface is accepted',async()=>{
  const browser=await require('puppeteer').launch({headless:true,args:['--no-sandbox']});
  try{

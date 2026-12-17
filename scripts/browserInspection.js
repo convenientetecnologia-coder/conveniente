@@ -20,6 +20,9 @@ async function inspect({browser,assertHealthy=require('./interactionLease').asse
     }),
     styles:[...document.styleSheets].slice(0,20).map(s=>({disabled:s.disabled,owner:s.ownerNode?.tagName,inline:!s.href}))};
   });
+  observed.frameTree=(page.frames?.()||[]).slice(0,20).map(frame=>{
+   try{const u=new URL(frame.url());return {origin:u.origin,path:u.pathname,main:frame===page.mainFrame?.()};}catch{return {unknown:true}}
+  });
   assertHealthy(page);
   const image=await page.screenshot({type:'jpeg',quality:35,fullPage:false});
   assertHealthy(page);
