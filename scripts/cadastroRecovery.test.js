@@ -115,3 +115,11 @@ test('a waiting admission interrupted by a worker restart resumes once; a curren
  d.perfis.a.provisioningPending=false;assert.equal(eligible(d.perfis.a,m,{bootAt:150}),false);
  assert.equal(eligible({active:false},{...m,accountFlags:{captchaCheckpoint:true}},{bootAt:150}),false);
 });
+require('node:test')('startup recovery leaves terminal authentication decisions pending manual review even with older technical flags',()=>{
+ const assert=require('node:assert/strict'),{eligible}=require('./cadastroRecovery');
+ for(const error of ['auth_app_no_secret','other_device_no_switch','login_confirmation_limit_reached']){
+  const want={provisioningResult:{state:'blocked',reason:'login_required',error,at:100}};
+  const man={stockAccountId:1,login:'fixture',password:'fixture',accountFlags:{loginRequired:true},loginFlow:{at:200,error:'login_post_submit_timeout'}};
+  assert.equal(eligible(want,man),false);
+ }
+});

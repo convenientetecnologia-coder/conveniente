@@ -7,6 +7,7 @@ function admissionRescue(want,manifest,bootAt){
 }
 function eligible(want,manifest,{bootAt=0}={}){
  if(!want||want.provisioningPending||want.humanHold||manifest?.accountFlags?.passwordChangeRequired)return false;
+ if (want.provisioningResult?.state === 'blocked' && ['auth_app_no_secret','other_device_no_switch','login_confirmation_limit_reached'].includes(want.provisioningResult.error)) return false;
  const flow=manifest?.loginFlow||{};
  const rescue=admissionRescue(want,manifest,bootAt);
  const freshTechnical=require('./stockProvisionRetry').isTransient(flow.error)&&Number(flow.at)>Number(want.credentialRecoveryFlowAt||0)&&Number(flow.at)>Number(want.provisioningResult?.at||0);

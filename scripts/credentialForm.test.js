@@ -1,4 +1,36 @@
 'use strict';const test=require('node:test'),assert=require('node:assert/strict'),{submit}=require('./credentialForm');
+test('post-submit distinguishes a new rejection from stale feedback and loading with a Unicode ellipsis', {timeout:30000}, async () => {
+  const browser = await require('puppeteer').launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',args:['--no-sandbox']});
+  try {
+    const page = await browser.newPage();
+    for (const kind of ['loading','new_error','old_error','form']) {
+      await page.setContent('<form><input name="pass" type="password"><button type="submit">Entrar</button></form><p role="alert"></p>');
+      await page.evaluate(kind => {
+        const message = 'Informações de login incorretas.';
+        if (kind === 'old_error') document.querySelector('[role="alert"]').textContent = message;
+        window.clicks = 0;
+        document.querySelector('form').onsubmit = event => {
+          event.preventDefault();
+          window.clicks++;
+          if (kind === 'new_error') document.querySelector('[role="alert"]').textContent = message;
+          if (kind === 'loading') document.body.textContent = 'Carregando…';
+        };
+      }, kind);
+      const result = await submit(page,{password:'fixture',settleMs:750});
+      assert.equal(await page.evaluate(() => window.clicks),1);
+      assert.equal(result.ok,false);
+      if (kind === 'new_error') {
+        assert.equal(result.terminal,'credentials_rejected');
+      } else {
+        assert.equal(result.error,'login_post_submit_timeout');
+        const wait = result.postSubmitWait;
+        assert.equal(wait.allowedMs,750);
+        assert.ok(wait.elapsedMs >= wait.allowedMs);
+        assert.equal(wait.lastObservation,kind === 'loading' ? 'loading' : 'password_form');
+      }
+    }
+  } finally { await browser.close(); }
+});
 test('changed login or stolen focus never submits unintended credentials',{timeout:30000},async()=>{
  const browser=await require('puppeteer').launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',args:['--no-sandbox']});
  try{

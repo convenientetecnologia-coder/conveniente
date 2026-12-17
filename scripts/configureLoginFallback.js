@@ -18,6 +18,7 @@ async function runOnce({page,nome,login,password,begin,resume,refund,onProgress=
  const result=await attempt(page,nome,{login,password,onProgress:async event=>{if(event.submitted)submitted=true;await onProgress(event)}});
  if(result?.submitted)submitted=true;
  assertHealthy();
+ if(result?.terminal||result?.error==='auth_app_no_secret'||result?.error==='other_device_no_switch')return result;
  if(result?.ok!==true&&resume){const continued=await resume();assertHealthy();if(continued?.ok===true){await page.goto('https://www.facebook.com/messages/',{waitUntil:'domcontentloaded',timeout:120000});assertHealthy();return continued;}if(continued?.terminal)return continued;}
  if(result?.ok!==true)return result||{ok:false,error:'login_result_missing'};
  // Credential login ends outside Messenger; final verification needs the real target.

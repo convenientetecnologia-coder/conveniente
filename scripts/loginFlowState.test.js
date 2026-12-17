@@ -1,4 +1,15 @@
 'use strict';const test=require('node:test'),assert=require('node:assert/strict'),flow=require('./loginFlowState');
+test('a security result, attempt limit and unconfirmed submission keep different meanings',()=>{
+ const state=require('./accountProvisioningState');
+ assert.equal(state.restriction('other_device_no_switch'),'device_confirmation');
+ assert.equal(flow.summarize({loginFlow:flow.evolve(null,{error:'other_device_no_switch'})}).key,'other_device');
+ const whatsapp={loginFlow:flow.evolve(null,{error:'still_login_required:whatsapp_confirm'})};
+ assert.equal(flow.summarize(whatsapp).key,'whatsapp_confirmation');
+ assert.equal(flow.summarize({...whatsapp,whatsappConfirm:true}),null);
+ const form={loginFlow:flow.evolve(null,{error:'still_login_required:login_form'})};
+ assert.equal(flow.summarize(form).key,'incomplete');
+ assert.equal(flow.summarize({...form,loginRemediateFailed:true,loginRemediateFailedReason:'login_attempt_budget'}).key,'attempt_limit');
+});
 test('a confirmed device restriction replaces technical login labels, including stale hacked-review reasons',()=>{
  const loginFlow=flow.evolve({stage:'technical_wait',error:'timeout'},{error:'account_security:device_unlock_required'},100);
  const out=flow.summarize({loginFlow,loginReason:'hacked_review'});assert.equal(out.key,'device_confirmation');assert.equal(out.label,'Conta: desbloqueio em outro dispositivo');

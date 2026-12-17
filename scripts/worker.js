@@ -14527,6 +14527,15 @@ const handlers = {
             await setCaptchaCheckpointFlag(nome, {reason:driven.error,source:'configure_login_fallback',confirmedPostPassword:true});
             throw Error('captcha_checkpoint');
           }
+          if (driven?.error === 'login_post_submit_timeout' && driven.submitted === true) {
+            const used = await readLoginAttemptCount(nome);
+            provisionAudit.append({ts:Date.now(),event:'login_confirmation_wait_expired',nome,used,max:LOGIN_ATTEMPT_MAX,...driven.postSubmitWait});
+            if (used >= LOGIN_ATTEMPT_MAX) {
+              await stopLoginAfterBudget(nome, 'configure');
+              return {ok:false,error:'login_confirmation_limit_reached'};
+            }
+          }
+          if (['other_device_no_switch','auth_app_no_secret'].includes(driven?.error)) return {ok:false,error:driven.error};
           if(driven?.ok!==true&&require('./stockProvisionRetry').isTransient(driven?.error))throw Error(driven.error);
           if(['password_rejected','credentials_rejected'].includes(driven?.error))return {ok:false,error:driven.error};
           if (driven && driven.terminal) {
@@ -14620,7 +14629,8 @@ const handlers = {
                 robeMeta[nome].lastConfigureFbGptResolveAt = now;
               }
             } catch {}
-            const failReason = `still_login_required:${String(after.reason || 'login')}`;
+            const failReason = driven?.error === 'login_attempt_budget' && ['login_form','login_wall'].includes(afterReason)
+              ? 'login_attempt_budget' : `still_login_required:${String(after.reason || 'login')}`;
             if (isStockProvision) {
               try { await setLoginRequiredFlag(nome, { reason: String(after.reason || 'aymh_continue'), source: 'configure' }); } catch {}
               enteredHuman = true;

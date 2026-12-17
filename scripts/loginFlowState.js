@@ -5,7 +5,10 @@ const labels = {
   two_factor: 'Login: autenticação em duas etapas',
   queued: 'Login: na fila', waiting_proxy: 'Login: aguardando proxy', cookies: 'Login: cookies',
   continue: 'Login: continuar', continue_loading: 'Login: carregando após continuar', password: 'Login: senha', credentials: 'Login: e-mail e senha',
-  verifying: 'Login: verificando', welcome_loading: 'Login: concluindo boas-vindas', technical_wait: 'Login: falha técnica',
+  verifying: 'Login: aguardando confirmação de entrada', welcome_loading: 'Login: concluindo boas-vindas', technical_wait: 'Login: falha técnica',
+  confirmation_limit: 'Login: sem confirmação após o último envio', attempt_limit: 'Login: limite de tentativas atingido',
+  whatsapp_confirmation: 'Confirmar WhatsApp', other_device: 'Login: aprovar em outro dispositivo',
+  authenticator_unavailable: 'Login: autenticador indisponível para esta conta',
   password_rejected: 'Login: senha rejeitada', credentials_rejected: 'Login: dados rejeitados',
   missing_credentials: 'Login: dados ausentes', incomplete: 'Login: tentativa não concluída',
   security_review: 'Conta: verificação de segurança não identificada', device_confirmation: 'Conta: desbloqueio em outro dispositivo'
@@ -43,6 +46,13 @@ function summarize(profile) {
 
   if (flow.stage === 'verified' && !p.loginRequired && !p.loginRemediateFailed) return null;
   let key = flow.stage;
+  if (key === 'incomplete') {
+    if (flow.error === 'login_confirmation_limit_reached') key = 'confirmation_limit';
+    else if (flow.error === 'other_device_no_switch') key = 'other_device';
+    else if (flow.error === 'auth_app_no_secret') key = 'authenticator_unavailable';
+    else if (['whatsapp_confirm','still_login_required:whatsapp_confirm'].includes(flow.error)) key = 'whatsapp_confirmation';
+    else if (flow.error === 'login_attempt_budget' || (p.loginRemediateFailed && p.loginRemediateFailedReason === 'login_attempt_budget' && ['still_login_required:login_form','still_login_required:login_wall'].includes(flow.error))) key = 'attempt_limit';
+  }
   if(key==='incomplete'&&retry.isTransient(flow.error))key='technical_wait';
   if (flow.error === 'configure_blocked_url_checkpoint') key = 'security_review';
   if (!labels[key]) {

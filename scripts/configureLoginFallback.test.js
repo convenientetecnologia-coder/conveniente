@@ -1,6 +1,65 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('fs'),vm=require('vm'),path=require('path');
 const fallback=require('./configureLoginFallback');
+test('the last actual confirmation timeout ends cadastro on the same turn and preserves its cause',async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'worker.js'),'utf8');
+  const start=source.indexOf("          if (driven?.error === 'login_post_submit_timeout'");
+  const end=source.indexOf("          if(['password_rejected'",start);
+  assert.ok(start>0&&end>start);
+  const snippet=source.slice(start,end);
+  const state=require('./accountProvisioningState'),flow=require('./loginFlowState');
+  for(const used of [1,2,3]){
+    const evidence={requestedMs:180000,allowedMs:180000,elapsedMs:180034,lastObservation:'password_form'};
+    const events=[],stops=[];
+    const run=vm.runInNewContext('(async()=>{'+snippet+'})',{
+      driven:{ok:false,submitted:true,error:'login_post_submit_timeout',postSubmitWait:evidence},nome:'fixture',Date,LOGIN_ATTEMPT_MAX:3,
+      readLoginAttemptCount:async()=>used,stopLoginAfterBudget:async()=>stops.push(used),
+      provisionAudit:{append:e=>events.push(e)},require
+    });
+    let result;
+    try{result=await run()}catch(e){result={ok:false,error:e.message}}
+    const desired={perfis:{fixture:{provisioningPending:true}}};
+    await state.settle([{...result,profileName:'fixture'}],{update:async fn=>fn(desired),now:()=>9000});
+    const profile=desired.perfis.fixture;
+    assert.equal(events[0].elapsedMs,180034);
+    assert.equal(stops.length,used===3?1:0);
+    assert.equal(profile.provisioningPending,used<3);
+    if(used===3){
+      assert.equal(profile.provisioningResult.error,'login_confirmation_limit_reached');
+      assert.equal(state.nextCadastro(desired.perfis,Infinity),null);
+      assert.equal(flow.summarize({loginFlow:flow.evolve(null,result)}).key,'confirmation_limit');
+    }else assert.equal(profile.provisioningWaitReason,'login_post_submit_timeout');
+  }
+});
+test('an explicit terminal result ends the turn even when a resume handler exists',async()=>{
+  let inspections=0,submissions=0;
+  const result=await fallback.run({page:{},maxAttempts:3,begin:async()=>true,
+    resume:async()=>{inspections++;return null},
+    attempt:async()=>{submissions++;return {ok:false,submitted:true,error:'credentials_rejected',terminal:'credentials_rejected'}}});
+  assert.equal(result.error,'credentials_rejected');
+  assert.equal(submissions,1);
+  assert.equal(inspections,1);
+});
+test('a missing authenticator or required device approval ends automatic cadastro at its first recorded outcome',async()=>{
+  const state=require('./accountProvisioningState'),flow=require('./loginFlowState');
+  const source=fs.readFileSync(path.join(__dirname,'worker.js'),'utf8');
+  const start=source.indexOf("          if (['other_device_no_switch','auth_app_no_secret']");
+  const end=source.indexOf("          if(driven?.ok",start);
+  assert.ok(start>0&&end>start);
+  for (const error of ['auth_app_no_secret','other_device_no_switch']) {
+    let inspections=0,submissions=0;
+    const driven=await fallback.run({page:{},maxAttempts:3,begin:async()=>true,resume:async()=>{inspections++;return null},
+      attempt:async()=>{submissions++;return {ok:false,error,submitted:true}}});
+    assert.equal(inspections,1);assert.equal(submissions,1);
+    const result=vm.runInNewContext('(()=>{'+source.slice(start,end)+'})()',{driven});
+    const desired={perfis:{fixture:{provisioningPending:true}}};
+    await state.settle([{...result,profileName:'fixture'}],{update:async fn=>fn(desired)});
+    assert.equal(desired.perfis.fixture.provisioningResult.error,error);
+    assert.equal(desired.perfis.fixture.provisioningPending,false);
+    assert.equal(state.nextCadastro(desired.perfis),null);
+    assert.equal(flow.summarize({loginFlow:flow.evolve(null,result)}).key,error==='auth_app_no_secret'?'authenticator_unavailable':'other_device');
+  }
+});
 
 test('up to three explicit rejections; technical uncertainty never causes repeated credential submissions',async()=>{
  for(const error of ['password_rejected','credentials_rejected','login_result_unconfirmed']){

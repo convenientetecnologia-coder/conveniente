@@ -112,42 +112,61 @@ async function submit(page, { login, password, openFresh, onProgress = async () 
       if(!input)continue;guard();
       if(!await page.evaluate((node,value)=>node.isConnected&&node.value===String(value),input,expected))return {ok:false,error:'login_input_fill_unconfirmed',entry};
     }
+    const rejectionLine = '^\\s*informacoes de login incorretas[.!]?\\s*$';
+    const priorRejection = await page.evaluate(pattern => new RegExp(pattern,'im').test(
+      (document.body?.innerText || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    ), rejectionLine);
     guard();
     await button.click();
-    const deadline = Date.now() + require('./interactionBudget').timeout(page, settleMs);
+    const allowedMs = require('./interactionBudget').timeout(page, settleMs);
+    const started = performance.now();
+    const deadline = started + allowedMs;
     await report({ entry, stage: 'verifying', submitted: true });
     let readySince = 0;
     let settled = false;
-    while (Date.now() < deadline) {
+    let lastObservation = 'not_observed';
+    while (performance.now() < deadline) {
       guard();
       let ready = false;
       try {
-        ready = await page.evaluate(() => {
-          if (!document.body || document.readyState === 'loading') return false;
+        ready = await page.evaluate((priorRejection, rejectionLine) => {
+          if (!document.body || document.readyState === 'loading') return 'loading';
           const text = document.body.innerText.trim();
           const dialog = [...document.querySelectorAll('[role="dialog"],[aria-modal="true"]')].find(el =>
             el.getClientRects().length && /Pedido inv\u00e1lido/i.test(el.innerText) &&
             /We could not validate your request, please try starting the flow from beginning/i.test(el.innerText));
           if (dialog) return 'confirmed_checkpoint';
 
-          if (/senha incorreta|incorrect password|incorrect login|informações de login incorretas|ocorreu um erro|an error occurred/i.test(text)) return true;
+          const folded = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
           const visible = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
-          if ([...document.querySelectorAll('input[type="password"],input[name="pass"]')].some(visible)) return false;
-          return !!text && !/^(carregando|loading)[. …]*$/i.test(text);
-        });
+          const passwordVisible = [...document.querySelectorAll('input[type="password"],input[name="pass"]')].some(visible);
+          if (!priorRejection && passwordVisible && new RegExp(rejectionLine,'im').test(folded)) return 'credentials_rejected';
+          if (/senha incorreta|incorrect password|incorrect login|ocorreu um erro|an error occurred/i.test(folded)) return true;
+          if (passwordVisible) return 'password_form';
+          if (!text) return 'empty_page';
+          return /^(carregando|loading)[.\s\u2026]*$/i.test(text) ? 'loading' : true;
+        }, priorRejection, rejectionLine);
       } catch (error) {
         if (!/context.*destroyed|cannot find context|inspected target navigated/i.test(String(error.message))) throw error;
+        ready = 'navigation_in_progress';
       }
       if (ready === 'confirmed_checkpoint') {
         return {ok:false, submitted:true, entry, terminal:'captcha_checkpoint', error:'captcha_after_cookie_continue_password'};
       }
-      if (ready) {
+      if (ready === 'credentials_rejected') {
+        return {ok:false, submitted:true, entry, terminal:'credentials_rejected', error:'credentials_rejected'};
+      }
+      lastObservation = ready === true ? 'transition_observed' : ready;
+      if (ready === true) {
         if (!readySince) readySince = Date.now();
         if (Date.now() - readySince >= 250) { settled = true; break; }
       } else readySince = 0;
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-    if (!settled) return { ok: false, submitted: true, entry, error: 'login_post_submit_timeout' };
+    if (!settled) return {
+      ok: false, submitted: true, entry, error: 'login_post_submit_timeout',
+      postSubmitWait: { requestedMs: settleMs, allowedMs, elapsedMs: Math.round(performance.now() - started), lastObservation }
+    };
     guard(); return { ok: true, submitted: true, entry };
   } catch (error) { return { ok: false, error: String(error.message || error), entry }; }
   finally { for (const handle of handles) await handle.dispose().catch(() => {}); }
