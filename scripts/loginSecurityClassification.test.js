@@ -19,7 +19,7 @@ test('the native CAPTCHA writer rejects route-only hints and cannot overwrite a 
 });
 test('explicit human inspection can read a direct browser without navigation or exposing credentials',async()=>{
  let reads=0;const page={url:()=> 'https://www.facebook.com/checkpoint/1/',frames:()=>[],evaluate:async fn=>{reads++;return fn===gate.inspect?{state:'code',phone:true,reason:'account_code_phone'}:fn===evidence.inspect?null:false}};
- const browser={isConnected:()=>true,__ctNetworkPurpose:'human',pages:async()=>[page]};
+ const browser={isConnected:()=>true,__ctNetworkPurpose:'virtus',pages:async()=>[page]};
  const r=await require('./browserInspection').inspect({browser,summaryOnly:true,allowDirectHuman:true,assertHealthy:()=>{}});
  assert.equal(r.ok,true);assert.equal(r.observed.security.state,'code');assert.ok(reads>0);
  assert.equal(r.observed.text,undefined);assert.equal(r.screenshotBase64,undefined);

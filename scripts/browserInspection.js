@@ -36,7 +36,7 @@ async function inspect({browser,summaryOnly=false,allowDirectHuman=false,assertH
  };
  if(cadastro){cadastro.assertHealthy();return capture();}
  if(!session){
-  if(summaryOnly&&allowDirectHuman&&browser.__ctNetworkPurpose==='human')return capture();
+  if(summaryOnly&&allowDirectHuman)return capture();
   return {ok:false,error:'inspection_requires_proxy_session'};
  }
  const state=session.snapshot();
