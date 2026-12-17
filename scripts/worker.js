@@ -2560,16 +2560,31 @@ function manualHumanHeld(nome) {
   return require('./manualHumanControl').requested(want);
 }
 async function resetHumanReviewProblems(nome) {
+  const needsCadastro=require('./manualHumanControl').needsCadastro(await manifestStore.read(nome));
   await clearAccountFlags(nome, ['loginRequired','banned','loginRemediateFailed','messengerPin','marketplaceDisabled','marketplacePhoneConfirm','captchaCheckpoint','twoFactor','idVirtus','identity']);
   await manifestStore.update(nome, man=>require('./manualHumanControl').resetProblems(man));
   invalidateAccountFlagsCache(nome);
   await fileStore.withDesiredFileLockUpdate(d=>{
     d.perfis=d.perfis||{};
-    d.perfis[nome]=require('./manualHumanControl').resume(d.perfis[nome]||{});
+    d.perfis[nome]=require('./manualHumanControl').resume(d.perfis[nome]||{},{cadastro:needsCadastro});
     return d;
   });
   const ctrl=controllers.get(nome);
   if(ctrl?._proxyHumanPrevious)Object.assign(ctrl._proxyHumanPrevious,{active:true,virtus:'on'});
+  return {needsCadastro};
+}
+async function queueCadastroAfterHumanReview(nome) {
+  const ctrl=controllers.get(nome);
+  if(ctrl){
+    ctrl.humanControl=false;ctrl.trabalhando=false;
+    if(ctrl.browser?.__ctVirtusProxy)await ctrl.browser.__ctVirtusProxy.leaveHuman();
+    await syncDeltaHumanHoldBrowserGuard(nome,false,{reason:'human_review_cadastro_retry'});
+    await stopVirtus(nome);
+    await syncHumanOverlay(nome,{hide:true});
+  }
+  await snapshotStatusAndWrite({force:true});
+  provisionAudit.append({ts:Date.now(),event:'human_review_cadastro_queued',nome});
+  return {ok:true,state:'registration_queued',queued:'cadastro'};
 }
 function scheduleTerminalBrowserClose(nome,flags){
  const reason=require('./terminalAccountPolicy').reason(flags);if(!reason||terminalClosePending.has(nome)||manualHumanHeld(nome))return;
@@ -16831,7 +16846,7 @@ const handlers = {
     const proxy=controllers.get(nome)?.browser?.__ctVirtusProxy;
     if(proxy){
       if(controllers.get(nome)?._proxyHumanResuming)return {ok:false,error:'human_resume_in_progress'};
-      return priorityProfileAction(nome,'human',async()=>{await resetHumanReviewProblems(nome);return require('./proxyHumanControl').resume({ctrl:controllers.get(nome),
+      return priorityProfileAction(nome,'human',async()=>{const review=await resetHumanReviewProblems(nome);if(review.needsCadastro)return queueCadastroAfterHumanReview(nome);return require('./proxyHumanControl').resume({ctrl:controllers.get(nome),
         read:()=>readJsonFile(desiredPath,{perfis:{}}).perfis?.[nome],
         update:fn=>fileStore.withDesiredFileLockUpdate(d=>{d.perfis=d.perfis||{};d.perfis[nome]=fn(d.perfis[nome]||{});return d}),
         guard:on=>syncDeltaHumanHoldBrowserGuard(nome,on,{reason:'proxy_manual_resume'}),
@@ -16841,7 +16856,8 @@ const handlers = {
     }
     return lockProfileAction(nome, async () => {
       logger.info('[HANDLER] human-resume chamada', { nome });
-      await resetHumanReviewProblems(nome);
+      const review=await resetHumanReviewProblems(nome);
+      if(review.needsCadastro)return queueCadastroAfterHumanReview(nome);
 
       const ctrl = controllers.get(nome);
       const resumeClearFlags = ['loginRequired','banned','loginRemediateFailed','messengerPin','marketplaceDisabled','marketplacePhoneConfirm','captchaCheckpoint','twoFactor','idVirtus'];

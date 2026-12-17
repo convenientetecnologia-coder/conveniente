@@ -14,8 +14,11 @@ function release(want, token) {
   if (token && want?.manualHuman?.token !== token) return want;
   return {...want, manualHuman:null, humanHold:false};
 }
-function resume(want) {
-  const next = {...release(want), active:true, virtus:'off', provisioningPending:false,
+function needsCadastro(manifest) {
+  return Number(manifest?.stockAccountId)>0 && !manifest?.configuredAt;
+}
+function resume(want, {cadastro=false}={}) {
+  const next = {...release(want), active:!cadastro, virtus:'off', provisioningPending:cadastro,
     provisioningAttempts:0, provisioningDeferrals:0, provisioningNextAt:0};
   if (next.provisioningResult) next.provisioningPreviousResult = next.provisioningResult;
   delete next.provisioningResult;
@@ -31,4 +34,4 @@ function resetProblems(manifest, at = Date.now()) {
   delete man.accountSecurity;
   return man;
 }
-module.exports = {requested,request,release,resume,resetProblems};
+module.exports = {requested,request,release,resume,resetProblems,needsCadastro};

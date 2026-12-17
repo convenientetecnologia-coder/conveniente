@@ -19,6 +19,16 @@ test('close preserves account problems; resume clears old verdict without manufa
  assert.equal(reset.manualHumanReview.previousFlags.captchaCheckpoint,true);
  assert.equal(policy.release(policy.request({},'new'),'old').manualHuman.token,'new');
 });
+test('an imported account that never completed cadastro returns to its existing 5G cadastro queue on resume',()=>{
+ assert.equal(policy.needsCadastro({stockAccountId:5299,configuredAt:null}),true);
+ assert.equal(policy.needsCadastro({stockAccountId:4831,configuredAt:123}),false);
+ assert.equal(policy.needsCadastro({}),false);
+ const want=policy.request({provisioningResult:{state:'blocked',reason:'captcha_checkpoint'}},'manual');
+ const next=policy.resume(want,{cadastro:true});
+ assert.equal(next.provisioningPending,true);assert.equal(next.active,false);assert.equal(next.virtus,'off');
+ assert.equal(next.provisioningResult,undefined);assert.equal(policy.requested(next),false);
+ assert.equal(next.provisioningPreviousResult.reason,'captcha_checkpoint');
+});
 function terminalFixture(){
  const start=source.indexOf('const terminalClosePending=new Set();'),end=source.indexOf('\nasync function ensureTerminalHumanHoldOnce',start);
  const tasks=[],events=[],state={perfis:{a:{}}},ctrl={browser:{__ctVirtusProxy:{close:async()=>events.push('disconnect')}}};
