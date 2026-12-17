@@ -32092,7 +32092,7 @@ async function handleWorkerCommand(msg) {
     return;
   }
   try {
-    const resp = await fn(msg.payload || {});
+    const resp = await fn.call(handlers, msg.payload || {});
     sendReply(msg.msgId, resp);
   } catch (e) {
     logger.error('[WORKER][MESSAGE] handler error', { type: msg.type, error: e && e.message || e }, e);
