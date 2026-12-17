@@ -2519,10 +2519,17 @@ async function dismissOpenListbox(page) {
 async function dismissListingError(page) {
   const closed = await page.evaluate(() => {
     const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
-    const body = norm(document.body && document.body.innerText || '');
-    if (!body.includes('ocorreu um erro')) return false;
-    const buttons = Array.from(document.querySelectorAll('button, [role="button"]'));
-    const btn = buttons.find((el) => norm(el.getAttribute('aria-label') || el.innerText || '') === 'fechar');
+    // An old seller-card error behind the editor is not a current modal error.
+    const dialogs = [...document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]')].filter(el => {
+      const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+      return !el.closest('[hidden],[aria-hidden="true"],[inert]') && rect.width > 2 && rect.height > 2 && style.display !== 'none' && style.visibility !== 'hidden';
+    });
+    const dialog = dialogs.at(-1);
+    if (!dialog || !norm(dialog.innerText).includes('ocorreu um erro') ||
+        dialog.querySelector('input[aria-label="Título"],input[aria-label="Title"],input[type="file"]')) return false;
+    const buttons = Array.from(dialog.querySelectorAll('button, [role="button"]'));
+    const btn = buttons.find((el) => norm(el.getAttribute('aria-label') || el.innerText || '') === 'fechar' &&
+      !el.disabled && el.getAttribute('aria-disabled') !== 'true');
     if (!btn) return false;
     btn.click();
     return true;
@@ -2557,10 +2564,25 @@ async function clickExactCenter(page, handle) {
   }
 }
 
-async function clickOnce(page, handle) {
+async function clickOnce(page, handle, expectedKind = null) {
   const ready = await require('./interactionReadiness').waitElement(page,handle,{timeoutMs:60000});
   if (!ready.ok) throw Error('compose_control_not_ready:'+ready.reason);
-  await page.evaluate((el) => { el.click(); }, handle);
+  require('./interactionLease').assert(page);
+  return page.evaluate((el, expected) => {
+    const canon = raw => {
+      const name = String(raw || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toLowerCase();
+      if (['publicar','publish','post','postar'].includes(name)) return 'publicar';
+      if (['avancar','next','continuar','continue','proximo'].includes(name)) return 'avancar';
+      return '';
+    };
+    const actualKind = canon(el.getAttribute('aria-label')) || canon(String(el.innerText || el.textContent || '').split('\n')[0]);
+    // React reuses the footer node across wizard stages. Recheck in the same
+    // browser task as the click; a stale Next must never submit an unarmed ad.
+    if (!el.isConnected || el.disabled || el.getAttribute('aria-disabled') === 'true' || expected && actualKind !== expected)
+      return {clicked:false, actualKind};
+    el.click();
+    return {clicked:true, actualKind};
+  }, handle, expectedKind);
 }
 
 async function openAccountWorkPage(browser, nome) {
@@ -2629,7 +2651,7 @@ async function clickFlowExactRetry(page, nome, { maxSteps = 24, publishMaxRetrie
   let publishTries = 0;
   const maxPublishTries = Math.max(1, Math.floor(Number(publishMaxRetries) || 1));
   for (let step = 1; step <= maxSteps; step++) {
-    try { await dismissListingError(page); } catch {}
+    try { if (await dismissListingError(page)) stepLog.appendJSONL(nome, 'robe', {step:'composer_error_modal_dismissed'}); } catch {}
     try { await dismissOpenListbox(page); } catch {}
     // O botão de baixo da tela é o da etapa atual.
     // Publicar só ganha quando ele mesmo está na tela. Avançar ganha quando é ele.
@@ -2652,7 +2674,12 @@ async function clickFlowExactRetry(page, nome, { maxSteps = 24, publishMaxRetrie
         if (publishClicked && latest?.pending) { await sleep(500); continue; }
       }
       const beforeUrl = page.url();
-      await clickOnce(page, action.handle);
+      const clicked = await clickOnce(page, action.handle, 'publicar');
+      if (clicked?.clicked === false) {
+        stepLog.appendJSONL(nome, 'robe', {step:'composer_action_changed', expected:'publicar', actual:clicked.actualKind});
+        try { await action.handle.dispose(); } catch {}
+        continue;
+      }
       publishTries++;
       sequence.push('publicar');
       publishClicked = true;
@@ -2679,7 +2706,12 @@ async function clickFlowExactRetry(page, nome, { maxSteps = 24, publishMaxRetrie
     }
     if (publishClicked) break;
     if (action && action.kind === 'avancar') {
-      await clickOnce(page, action.handle);
+      const clicked = await clickOnce(page, action.handle, 'avancar');
+      try { await action.handle.dispose(); } catch {}
+      if (clicked?.clicked === false) {
+        stepLog.appendJSONL(nome, 'robe', {step:'composer_action_changed', expected:'avancar', actual:clicked.actualKind});
+        continue;
+      }
       sequence.push('avancar');
       await sleep(Math.max(1500, Number(waitAfterAdvanceMs) || 0));
       continue;
@@ -3357,7 +3389,11 @@ async function findFileInputInFrame(frame) {
     handle = await frame.evaluateHandle(() => {
       const pick = (root) => {
         if (!root) return null;
-        const direct = root.querySelector && root.querySelector('input[type="file"][accept*="image"], input[type="file"]');
+        const files = Array.from(root.querySelectorAll?.('input[type="file"]') || []).filter(el => !el.disabled);
+        // A CSS selector union uses DOM order, not selector priority: an earlier
+        // video input used to win even when a real image input existed.
+        const direct = files.find(el => /image|\.(?:jpe?g|png|webp|gif|heic|heif)(?:,|$)/i.test(el.accept || '')) ||
+          files.find(el => !String(el.accept || '').trim());
         if (direct) return direct;
         const queue = [];
         if (root.children && root.children.length) {
@@ -3370,7 +3406,7 @@ async function findFileInputInFrame(frame) {
           if (!el) continue;
           if (el.tagName === 'INPUT') {
             const t = String(el.type || '').toLowerCase();
-            if (t === 'file') return el;
+            if (t === 'file' && !el.disabled && (!String(el.accept || '').trim() || /image|\.(?:jpe?g|png|webp|gif|heic|heif)(?:,|$)/i.test(el.accept || ''))) return el;
           }
           if (el.shadowRoot) {
             const inside = pick(el.shadowRoot);
@@ -4982,6 +5018,10 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'upload_start', file: fotoNome });
         let photoResult;
         try {
+          try {
+            const target = await inputFoto.evaluate(el => ({accept:el.accept || '',multiple:el.multiple,disabled:el.disabled,connected:el.isConnected}));
+            stepLog.appendJSONL(nome, 'robe', {attempt:attId,step:'photo_input_selected',...target});
+          } catch (error) { stepLog.appendJSONL(nome, 'robe', {attempt:attId,step:'photo_input_diagnostic_unavailable',error:String(error.message || error).slice(0,160)}); }
           await inputFoto.uploadFile(fotoPath);
           photoResult = await photoUpload.wait();
         } finally { photoUpload.cancel(); }

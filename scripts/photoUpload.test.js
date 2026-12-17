@@ -35,3 +35,49 @@ test('prévia remota no sexto nível do cartão é reconhecida após photoID con
  page.emit('response',{request:()=>({method:()=>'POST'}),url:()=>'https://upload.facebook.com/ajax/react_composer/attachments/photo/upload',status:()=>200,text:async()=>'{"payload":{"photoID":"123456789"}}'});
  assert.equal((await watch.wait()).preview,true);
 });
+
+test('upload stops at the existing authority deadline instead of occupying a chair for five minutes',async()=>{
+ const page=new EventEmitter();page.browser=()=>({__ctIsolatedFlow:{deadlineAt:Date.now()+45}});
+ const started=Date.now(),watch=watchPhotoUpload(page,{timeoutMs:600});
+ const result=await watch.wait();assert.equal(result.reason,'photo_upload_budget_exhausted');
+ assert.ok(Date.now()-started<350);assert.equal(page.listenerCount('response'),0);
+});
+test('lost proxy health stops observation and clears its listeners without declaring a photo uploaded',async()=>{
+ let healthy=true;const page=new EventEmitter();
+ page.browser=()=>({__ctIsolatedFlow:{proxyRequired:true,rail:{isProxyArmed:true,operationSnapshot:()=>({healthy})}}});
+ const watch=watchPhotoUpload(page,{timeoutMs:600,healthGraceMs:30,healthPollMs:10});healthy=false;
+ const result=await watch.wait();assert.equal(result.ok,false);assert.equal(result.reason,'photo_proxy_unhealthy');
+ for(const event of ['response','close','request','requestfailed'])assert.equal(page.listenerCount(event),0);
+});
+test('a failed native photo request is diagnosed explicitly and is not replayed',async()=>{
+ const page=new EventEmitter(),watch=watchPhotoUpload(page,{timeoutMs:300,failureGraceMs:10});
+ const request={method:()=>'POST',url:()=>'https://upload.facebook.com/ajax/react_composer/attachments/photo/upload'};
+ page.emit('request',request);page.emit('requestfailed',request);
+ const result=await watch.wait();assert.equal(result.reason,'photo_network_failed');assert.equal(result.requestsSeen,1);
+ assert.equal(result.failedRequests,1);assert.equal(result.ok,false);
+});
+test('brief proxy health changes recover inside the existing turn without a false upload error',async()=>{
+ let healthy=true;const page=new EventEmitter();
+ page.browser=()=>({__ctIsolatedFlow:{proxyRequired:true,rail:{isProxyArmed:true,operationSnapshot:()=>({healthy})}}});
+ page.waitForFunction=async()=>({dispose:async()=>{}});
+ const watch=watchPhotoUpload(page,{timeoutMs:400,healthGraceMs:60,healthPollMs:10});healthy=false;
+ setTimeout(()=>{healthy=true},20);
+ setTimeout(()=>page.emit('response',{request:()=>({method:()=>'POST'}),url:()=>'https://upload.facebook.com/ajax/photo/upload',status:()=>200,text:async()=>'{"payload":{"photoID":"123456789"}}'}),40);
+ assert.equal((await watch.wait()).ok,true);assert.equal(page.listenerCount('request'),0);
+});
+test('a browser-owned upload retry can recover during the failure grace without an implicit replay',async()=>{
+ const page=new EventEmitter();page.waitForFunction=async()=>({dispose:async()=>{}});
+ const watch=watchPhotoUpload(page,{timeoutMs:300,failureGraceMs:70});
+ const req={method:()=>'POST',url:()=>'https://upload.facebook.com/ajax/photo/upload'};
+ page.emit('request',req);page.emit('requestfailed',req);
+ setTimeout(()=>{page.emit('request',req);page.emit('response',{request:()=>req,url:req.url,status:()=>200,text:async()=>'{"payload":{"photoID":"123456789"}}'})},20);
+ const result=await watch.wait();assert.equal(result.ok,true);assert.equal(result.requestsSeen,2);assert.equal(result.failedRequests,1);
+});
+test('canceling preview observation aborts the actual browser wait and removes every observer',async()=>{
+ const page=new EventEmitter();let aborted=false;
+ page.waitForFunction=async(_fn,options)=>new Promise((_resolve,reject)=>options.signal.addEventListener('abort',()=>{aborted=true;reject(Error('aborted'))},{once:true}));
+ const watch=watchPhotoUpload(page,{timeoutMs:1000});
+ page.emit('response',{request:()=>({method:()=>'POST'}),url:()=>'https://upload.facebook.com/ajax/photo/upload',status:()=>200,text:async()=>'{"payload":{"photoID":"123456789"}}'});
+ await new Promise(setImmediate);watch.cancel();assert.equal((await watch.wait()).ok,false);
+ assert.equal(aborted,true);for(const event of ['response','close','request','requestfailed'])assert.equal(page.listenerCount(event),0);
+});
