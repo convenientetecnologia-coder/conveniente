@@ -17,6 +17,11 @@ test('evidence is captured before close with main and CAPTCHA DOM, safe attribut
   assert.deepEqual(fs.readdirSync(root).sort(),['a-123.json','a-123.previous.json']);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root,'a-123.previous.json'))).roundAt,200);
   const existing=await proof.capture({nome:'a-123',page,root,reason:'existing',manifest:{manualAuthRecovery:{at:1000},loginFlow:{submittedAt:301}}});assert.equal(existing.submittedThisRound,false);
+  await page.evaluate(()=>{const h=document.createElement('div');h.id='ct-human-overlay-host';h.style.cssText='position:fixed;top:0;right:0;background:red';h.innerText='Local operator panel';document.documentElement.append(h)});
+  const original=await page.evaluate(()=>document.getElementById('ct-human-overlay-host').getAttribute('style'));
+  const observed=await proof.capture({nome:'a-123',page,root,reason:'operator_observed_state',manifest:{loginFlow:{verifiedAt:1234}}});
+  assert.ok(observed.screenshotBase64);assert.equal(observed.operatorPanelHidden,true);assert.equal(observed.verifiedAt,1234);
+  assert.equal(await page.evaluate(()=>document.getElementById('ct-human-overlay-host').getAttribute('style')),original);
   await assert.rejects(proof.capture({nome:'a-123',page,root,reason:'failed',assertHealthy:()=>{throw Error('proxy_lost')}}),/proxy_lost/);
  }finally{await browser.close();fs.rmSync(root,{recursive:true,force:true})}
 });

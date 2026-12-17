@@ -15125,7 +15125,12 @@ const handlers = {
         } catch {}
         await snapshotStatusAndWrite();
       }
-    }).then(async result=>{configureResult=await finishAccountProvisioningResult(nome,result);return configureResult});
+    }).then(async result=>{
+      if(result?.ok===true&&cadastroBrowser?.isConnected?.()){
+        try{await require('./authChallengeEvidence').capture({nome,browser:cadastroBrowser,reason:'authentication_verified',manifest:await manifestStore.read(nome),assertHealthy:()=>cadastroBrowser.__ctCadastroProxy?.assertHealthy()});}catch(error){provisionAudit.append({ts:Date.now(),event:'authentication_evidence_failed',nome,error:String(error.message||error).slice(0,160)})}
+      }
+      configureResult=await finishAccountProvisioningResult(nome,result);return configureResult;
+    });
     } catch(error){return await finishAccountProvisioningResult(nome,{ok:false,error:String(error.message||error)})}
     finally{await require('./manualAuthRecovery').finish(configureResult,{
       enabled:manualAuthRecovery,
@@ -15137,6 +15142,14 @@ const handlers = {
 
   // ===== NOVO: login_remediate (cookies -> login/senha -> humano) =====
   async login_remediate({ nome, operator, options } = {}) {
+    if(options?.inspectOnly===true&&options?.captureProof===true){
+      const ctrl=controllers.get(nome);if(!ctrl?.humanControl)return {ok:false,error:'evidence_requires_manual_hold'};
+      const evidence=await require('./authChallengeEvidence').capture({nome,browser:ctrl.browser,reason:'operator_observed_state',manifest:await manifestStore.read(nome),assertHealthy:()=>{
+        ctrl.browser.__ctCadastroProxy?.assertHealthy();const session=ctrl.browser.__ctVirtusProxy;
+        if(session&&(session.snapshot().state!=='online'||session.turn?.lease?.snapshot()?.healthy!==true))throw Error('evidence_requires_healthy_proxy_turn');
+      }});
+      return {ok:true,evidenceAt:evidence.at};
+    }
     if(options?.inspectOnly===true)return require('./browserInspection').inspect({browser:controllers.get(nome)?.browser,summaryOnly:options.summaryOnly===true,allowDirectHuman:controllers.get(nome)?.humanControl===true});
     if((await readAccountFlags(nome)).passwordChangeRequired)return {ok:false,error:'account_security:password_change_required'};
     if (!require('./accountProvisioningState').cadastroIsWriting()) {
