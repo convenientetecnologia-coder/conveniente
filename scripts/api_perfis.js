@@ -1279,7 +1279,9 @@ module.exports = (app, workerClient, fileStore) => {
             ...(desired.perfis[nome] || {}),
             active: false,
             virtus: 'off',
-            humanHold: false
+            humanHold: false,
+            manualHuman: null,
+            manualClosedAt: Date.now()
           };
           return desired;
         });
@@ -1749,43 +1751,60 @@ module.exports = (app, workerClient, fileStore) => {
     }
   });
 
-  // Invocar Humano em TODOS os navegadores ATIVOS (não abre navegadores fechados)
+  // Explicit operator action: include closed accounts, without starting work.
   app.post('/api/perfis/invoke-human-all-active', async (req, res) => {
+    const key='invoke_human_all';
+    if(opsState.get(key)?.running)return res.json({ok:true,queued:true,busy:true});
+    const requestedAt=Date.now();
+    opsState.begin(key,{total:0,done:0,ok:0,fail:0});
     try {
       await issues.append('system', 'admin_invoke_human_request', 'mass_invoke_all_active');
+      await resumeCellsForHuman(workerClient, 'invoke-human-all');
       const st = await workerClient.sendWorkerCommand('get-status', {}, { timeoutMs: 25000 });
       const perfis = Array.isArray(st && st.perfis) ? st.perfis : [];
-      const ativos = perfis.filter(p => p.active && !p.humanControl);
-      let okCount = 0, fail = [];
+      const ativos = perfis.filter(p => p?.nome && !(p.active && p.humanControl));
+      opsState.update(key,{total:ativos.length});
+      setImmediate(async()=>{
+      let okCount = 0, fail = [], done=0;
+      try {
       for (const p of ativos) {
+        if(opsState.isCancelRequested(key))break;
+        if(Number(fileStore.readJsonSafe(fileStore.desiredPath,{perfis:{}}).perfis?.[p.nome]?.manualClosedAt||0)>requestedAt)continue;
         try {
           // ====== ALTERAÇÃO ======
           await issues.append(p.nome, 'admin_invoke_human_request', 'by=mass');
-          const r = await workerClient.sendWorkerCommand('invoke_human', { nome: p.nome }, { timeoutMs: 60000 });
+          const r = await workerClient.sendWorkerCommand('invoke_human', { nome: p.nome }, { timeoutMs: require('./serverConfig').readServerConfigEffective().virtus?.proxyEnabled===true ? 25*60*1000 : 120000 });
           if (r && r.ok) okCount++;
           else fail.push(p.nome);
         } catch (e) {
           fail.push(p.nome);
         }
+        opsState.update(key,{current:p.nome,done:++done,ok:okCount,fail:fail.length});
       }
-      if (fail.length) return res.json({ ok: false, invoked: okCount, failed: fail });
-      return res.json({ ok: true, invoked: okCount });
+      }catch(error){fail.push('batch:'+String(error.message||error));}
+      finally {
+      opsState.finish(key,{done,ok:okCount,fail:fail.length,failed:fail,success:fail.length===0,cancelled:opsState.isCancelRequested(key),current:null});
+      }
+      });
+      return res.json({ok:true,queued:true,total:ativos.length});
     } catch (e) {
+      opsState.finish(key,{success:false,error:e.message||String(e)});
       return res.json({ ok: false, error: e && e.message || String(e) });
     }
   });
 
   // ===== NOVO ENDPOINT: Retomar trabalho em todos ATIVOS + humanControl (conforme instrução) =====
   app.post('/api/perfis/human-resume-all', async (req, res) => {
+    opsState.requestCancel('invoke_human_all',{reason:'human_resume_all'});
     const limit = pLimit(parseInt(process.env.RESUME_ALL_CONCURRENCY || '4', 10));
     try {
       await issues.append('system', 'admin_human_resume_request', 'mass_resume_all');
 
       const st = await workerClient.sendWorkerCommand('get-status', {}, { timeoutMs: 25000 });
       const perfis = Array.isArray(st && st.perfis) ? st.perfis : [];
-      // Filtro: somente ativos + humanControl; ignora congelados (opcional)
+      // Include explicit manual holds even if the browser was closed/crashed.
       const candidatos = perfis.filter(p =>
-        p && p.active === true && p.humanControl === true && !(p.robeFrozenUntil && p.robeFrozenUntil > Date.now())
+        p && (p.humanControl === true || p.manualHuman === true)
       );
 
       let okCount = 0;
@@ -2079,6 +2098,9 @@ module.exports = (app, workerClient, fileStore) => {
     try {
       const nome = req.params.nome;
       const op = String(req.headers['x-operator'] || 'unknown');
+      if(/^daily_terminal_cleanup:/.test(op) && require('./manualHumanControl').requested(fileStore.readJsonSafe(fileStore.desiredPath,{perfis:{}}).perfis?.[nome])) {
+        return res.json({ok:false,error:'manual_human_control'});
+      }
       if (!nome) {
         logger.warn('Tentativa de delete perfil sem nome', { nome });
         return res.json({ ok: false, error: 'nome ausente' });
@@ -2716,6 +2738,8 @@ module.exports = (app, workerClient, fileStore) => {
     const lockOwner = `close_all:${Date.now()}`;
     try {
       const by = String(req.headers && (req.headers['x-operator'] || req.headers['X-Operator']) || 'unknown');
+      const scheduledClose=/^daily_window/.test(String(req.body?.origin||''));
+      if(!scheduledClose)opsState.requestCancel('invoke_human_all',{reason:'close_all'});
       try {
         provisionAudit.append({
           event: 'close_all_api_called',
@@ -2765,11 +2789,13 @@ module.exports = (app, workerClient, fileStore) => {
         for (const p of perfisArr) {
           if (!p || !p.nome) continue;
           const nome = p.nome;
+          if(scheduledClose && require('./manualHumanControl').requested(desired.perfis[nome]))continue;
           desired.perfis[nome] = {
             ...(desired.perfis[nome] || {}),
             active: false,
             virtus: 'off',
-            humanHold: false
+            humanHold: false,
+            manualHuman: null
           };
         }
         return desired;
@@ -2786,12 +2812,13 @@ module.exports = (app, workerClient, fileStore) => {
         }
         const nome = p && p.nome;
         if (!nome) continue;
+        if(scheduledClose && require('./manualHumanControl').requested(fileStore.readJsonSafe(fileStore.desiredPath,{perfis:{}}).perfis?.[nome]))continue;
         let okDeactivate = false;
         let err = null;
         opsState.update('close_all', { current: nome });
         for (let attempt = 1; attempt <= 2; attempt++) {
           try {
-            const r = await workerClient.sendWorkerCommand('deactivate', { nome, reason: 'close_all' }, { timeoutMs: 90000 });
+            const r = await workerClient.sendWorkerCommand('deactivate', { nome, reason: scheduledClose?'daily_window_close':'close_all' }, { timeoutMs: 90000 });
             okDeactivate = !!(r && r.ok);
             if (okDeactivate) break;
             err = (r && r.error) ? String(r.error) : 'deactivate_failed';

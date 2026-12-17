@@ -235,7 +235,7 @@ function getDailyWindowMeta(dw) {
 async function listActiveNames() {
   const st = await httpJson(`http://127.0.0.1:${localPort}/api/status`, null, 60000);
   const perfis = Array.isArray(st && st.perfis) ? st.perfis : [];
-  return perfis.filter((p) => p && p.active === true).map((p) => String(p && p.nome || "").trim()).filter(Boolean);
+  return perfis.filter((p) => p && p.active === true && p.manualHuman !== true).map((p) => String(p && p.nome || "").trim()).filter(Boolean);
 }
 
 async function waitAllClosed({ timeoutMs = 8 * 60 * 1000 } = {}) {

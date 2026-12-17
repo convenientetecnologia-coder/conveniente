@@ -2484,6 +2484,7 @@ async function syncClosedTerminalDesiredState(nome) {
     await fileStore.withDesiredFileLockUpdate((d) => {
       d = d || {};
       d.perfis = d.perfis || {};
+      if(require('./manualHumanControl').requested(d.perfis[nome]))return d;
       d.perfis[nome] = { ...(d.perfis[nome] || {}), active: false, virtus: 'off', humanHold: false };
       return d;
     });
@@ -2554,13 +2555,31 @@ function isAutoLoginScreenReason(reason) {
 }
 
 const terminalClosePending=new Set();
+function manualHumanHeld(nome) {
+  const want = readJsonFile(desiredPath, {perfis:{}}).perfis?.[nome];
+  return require('./manualHumanControl').requested(want);
+}
+async function resetHumanReviewProblems(nome) {
+  await clearAccountFlags(nome, ['loginRequired','banned','loginRemediateFailed','messengerPin','marketplaceDisabled','marketplacePhoneConfirm','captchaCheckpoint','twoFactor','idVirtus','identity']);
+  await manifestStore.update(nome, man=>require('./manualHumanControl').resetProblems(man));
+  invalidateAccountFlagsCache(nome);
+  await fileStore.withDesiredFileLockUpdate(d=>{
+    d.perfis=d.perfis||{};
+    d.perfis[nome]=require('./manualHumanControl').resume(d.perfis[nome]||{});
+    return d;
+  });
+  const ctrl=controllers.get(nome);
+  if(ctrl?._proxyHumanPrevious)Object.assign(ctrl._proxyHumanPrevious,{active:true,virtus:'on'});
+}
 function scheduleTerminalBrowserClose(nome,flags){
- const reason=require('./terminalAccountPolicy').reason(flags);if(!reason||terminalClosePending.has(nome))return;
+ const reason=require('./terminalAccountPolicy').reason(flags);if(!reason||terminalClosePending.has(nome)||manualHumanHeld(nome))return;
  terminalClosePending.add(nome);
  setImmediate(async()=>{try{
-  const ctrl=controllers.get(nome);if(ctrl?.configurando||isRobeBusy(nome)||isProfileOpening(nome))return;
+  const ctrl=controllers.get(nome);if(ctrl?.configurando||isRobeBusy(nome)||isProfileOpening(nome)||manualHumanHeld(nome))return;
   const current=await readAccountFlags(nome);if(!require('./terminalAccountPolicy').reason(current))return;
+  if(manualHumanHeld(nome))return;
   await syncClosedTerminalDesiredState(nome);
+  if(manualHumanHeld(nome))return;
   if(ctrl?.browser?.__ctVirtusProxy)await ctrl.browser.__ctVirtusProxy.close();
   const result=await handlers.deactivate({nome,reason:'terminal_account:'+reason,policy:'preserveDesired'});
   provisionAudit.append({ts:Date.now(),event:'terminal_account_browser_closed',nome,reason,ok:result?.ok===true,error:result?.error||null});
@@ -2568,6 +2587,7 @@ function scheduleTerminalBrowserClose(nome,flags){
 }
 
 async function ensureTerminalHumanHoldOnce(nome, { reason = 'human_mode' } = {}) {
+  if(manualHumanHeld(nome))return {ok:true,invoked:true,manual:true};
   const terminalFlags=await readAccountFlags(nome);
   if(require('./terminalAccountPolicy').reason(terminalFlags)){scheduleTerminalBrowserClose(nome,terminalFlags);return {ok:true,closeScheduled:true,invoked:false};}
   const ctrl = controllers.get(nome);
@@ -9097,6 +9117,7 @@ async function activateOnce(nome, source = '', operator = '', {networkPurpose='a
           status: { active: true },
           configurando: false,
           trabalhando: false,
+          humanControl: networkPurpose === 'human',
           awaitingPhoneCadastro: phoneCadastroHold
         });
         installHybridAccountLifecycle(nome,controllers.get(nome));
@@ -9202,7 +9223,7 @@ async function activateOnce(nome, source = '', operator = '', {networkPurpose='a
                     });
                   }
                 } catch {}
-                if ((_isBulkOpen || _isManualOpen) && !isAccountProvisioningPending(nome)) {
+                if ((_isBulkOpen || _isManualOpen) && networkPurpose !== 'human' && !isAccountProvisioningPending(nome)) {
                   try { await probeHumanStateOnOpen(nome, ctrl, { source: _isBulkOpen ? 'open_all' : 'open_manual' }); } catch {}
                 }
               }
@@ -13730,7 +13751,7 @@ const handlers = {
     const boot = await __deltaAwaitHostBootReady();
     if (!boot.ready) return { ok: false, error: 'host_boot_not_ready' };
     const manual = !String(operator||'').trim() || /^(?:unknown|admin|ui|manual|user|humano|human)/i.test(String(operator));
-    if (manual && isAccountProvisioningPending(nome)) return handlers.invoke_human({ nome });
+    if (manual && isAccountProvisioningPending(nome)) return handlers.invoke_human({ nome, manualRequested:false });
     return lockProfileAction(nome, async () => {
       logger.info('[HANDLER] activate chamada', { nome });
       const r = await activateOnce(nome, 'message', operator);
@@ -13740,9 +13761,13 @@ const handlers = {
   },
 
   async deactivate({ nome, reason, policy }) {
+  if(manualHumanHeld(nome) && (policy === 'preserveDesired' || /^(?:auto_|terminal_account:|daily_window)/.test(String(reason || ''))))return {ok:true,skipped:true,reason:'manual_human_control'};
   // A queued chair may be held inside this profile's action lock. Cancel that
   // unstarted request before waiting for the lock needed to close the browser.
   return require('./carrierV2/indexClient').duringClose(nome,()=>lockProfileAction(nome, async () => {
+  if(manualHumanHeld(nome) && (policy === 'preserveDesired' || /^(?:auto_|terminal_account:|daily_window)/.test(String(reason || '')))) {
+    return {ok:true,skipped:true,reason:'manual_human_control'};
+  }
   logger.info('[HANDLER] deactivate chamada', { nome, reason, policy });
   // FUSÃO OPERACIONAL: garante limpeza do Ouvido Delta (CDP) ao desativar perfil.
   try { await __deltaDetachCdpSession(nome); } catch {}
@@ -13773,8 +13798,8 @@ const handlers = {
         d = d || {};
         d.perfis = d.perfis || {};
         const prev = d.perfis[nome] || {};
-        if (prev.humanHold === true) {
-          d.perfis[nome] = { ...prev, humanHold: false };
+        if (prev.humanHold === true || require('./manualHumanControl').requested(prev)) {
+          d.perfis[nome] = require('./manualHumanControl').release(prev);
         }
         return d;
       });
@@ -16485,14 +16510,30 @@ const handlers = {
     });
   },
 
-  async invoke_human({ nome }) {
-    let manualBrowserOpened=false;
-    if (!isLiveBrowserCtrl(controllers.get(nome))) {
-      const opened = await lockProfileAction(nome, () => activateOnce(nome, 'manual_inspection', 'ui', { networkPurpose:'human' }));
-      if (opened?.ok !== true) return opened;
-      manualBrowserOpened=true;
+  async invoke_human({ nome, manualRequested = true }) {
+    const token = `${process.pid}:${Date.now()}:${require('crypto').randomUUID()}`;
+    if(manualRequested) {
+    await fileStore.withDesiredFileLockUpdate(d=>{
+      d.perfis=d.perfis||{};
+      d.perfis[nome]=require('./manualHumanControl').request(d.perfis[nome]||{},token);
+      return d;
+    });
+    robeMeta[nome]=robeMeta[nome]||{};
+    robeMeta[nome].reopenAt=null;
+    robeMeta[nome].closingReason=null;
+    const existing=controllers.get(nome);
+    if(isLiveBrowserCtrl(existing)){existing.humanControl=true;existing.trabalhando=false;}
     }
-    return priorityProfileAction(nome,'human', async () => {
+    try {
+    let manualBrowserOpened=false;
+    const opened = await lockProfileAction(nome, async () => {
+      if(isLiveBrowserCtrl(controllers.get(nome)))return {ok:true,already:true};
+      return activateOnce(nome, 'manual_inspection', 'ui', {networkPurpose:'human'});
+    });
+    if(opened?.ok!==true)return opened;
+    manualBrowserOpened=opened.already!==true;
+    return await priorityProfileAction(nome,'human', async () => {
+      if(manualRequested && readJsonFile(desiredPath,{perfis:{}}).perfis?.[nome]?.manualHuman?.token!==token)return {ok:false,error:'manual_human_canceled'};
       logger.info('[HANDLER] invoke_human chamada', { nome });
 
       const withTimeout = (p, ms, label) => {
@@ -16655,6 +16696,15 @@ const handlers = {
       logger.info('[HANDLER] invoke_human ok', { nome });
       return { ok: true };
     });
+    } finally {
+      if(manualRequested && !isLiveBrowserCtrl(controllers.get(nome))) {
+        await fileStore.withDesiredFileLockUpdate(d=>{
+          const want=d.perfis?.[nome];
+          if(want?.manualHuman?.token===token)d.perfis[nome]={...require('./manualHumanControl').release(want,token),active:false,virtus:'off'};
+          return d;
+        });
+      }
+    }
   },
 
   /** Renovar classificados (1 conta). Manual = overlay; auto = legado (não usado pelo diário). */
@@ -16776,16 +16826,17 @@ const handlers = {
     const proxy=controllers.get(nome)?.browser?.__ctVirtusProxy;
     if(proxy){
       if(controllers.get(nome)?._proxyHumanResuming)return {ok:false,error:'human_resume_in_progress'};
-      return priorityProfileAction(nome,'human',()=>require('./proxyHumanControl').resume({ctrl:controllers.get(nome),
+      return priorityProfileAction(nome,'human',async()=>{await resetHumanReviewProblems(nome);return require('./proxyHumanControl').resume({ctrl:controllers.get(nome),
         read:()=>readJsonFile(desiredPath,{perfis:{}}).perfis?.[nome],
         update:fn=>fileStore.withDesiredFileLockUpdate(d=>{d.perfis=d.perfis||{};d.perfis[nome]=fn(d.perfis[nome]||{});return d}),
         guard:on=>syncDeltaHumanHoldBrowserGuard(nome,on,{reason:'proxy_manual_resume'}),
         overlay:({hide=true}={})=>{if(hide&&robeMeta[nome])robeMeta[nome].forceOverlayUntil=0;return hide?syncHumanOverlay(nome,{hide:true,localOnly:true}):ensureHumanOverlay(nome,controllers.get(nome),{reason:'resume_failed',localOnly:true});},snapshot:()=>snapshotStatusAndWrite({force:true}),
         validate:()=>require('./humanResumeInbox').restore({browser:controllers.get(nome).browser,health:page=>require('./virtusOnlineHealth').check(page,{securityCheck:p=>require('./accountSecurityGate').check({page:p,nome})}),prepare:(page,health)=>require('./virtusDelta').prepareProxyInbox(page,health)})
-      }));
+      });});
     }
     return lockProfileAction(nome, async () => {
       logger.info('[HANDLER] human-resume chamada', { nome });
+      await resetHumanReviewProblems(nome);
 
       const ctrl = controllers.get(nome);
       const resumeClearFlags = ['loginRequired','banned','loginRemediateFailed','messengerPin','marketplaceDisabled','marketplacePhoneConfirm','captchaCheckpoint','twoFactor','idVirtus'];
@@ -16905,6 +16956,12 @@ const handlers = {
           ((pages && pages[0]) ? pages[0] : null);
         try { provisionAudit.append({ ts: Date.now(), event: 'human_resume_preflight_page', nome: String(nome||''), url: String(safeUrl(p0)||''), pagesCount: Array.isArray(pages) ? pages.length : 0 }); } catch {}
         if (p0) {
+          const challenge=await require('./loginChallengeEvidence').read(p0).catch(()=>null);
+          if(challenge){
+            await setCaptchaCheckpointFlag(nome,{reason:'visible_recaptcha_challenge',source:'human_resume_preflight'});
+            scheduleTerminalBrowserClose(nome,{captchaCheckpoint:true});
+            return {ok:true,preflight:{state:'captcha_checkpoint',reason:'visible_recaptcha_challenge'}};
+          }
           // 0) Suspensa/banida (UI de suspensão)
           const bd = await browserHelper.detectAccountSuspended(p0).catch(()=>({ banned:false }));
           if (bd && bd.banned) {
@@ -18506,7 +18563,8 @@ perfis.push({
   lastUnfreezeAt: robeMeta[nome]?.lastUnfreezeAt || null,
   activationHeldUntil: robeMeta[nome]?.activationHeldUntil || null,
   killGuardUntil: robeMeta[nome]?.killGuardUntil || null,
-  reopenAt: robeMeta[nome]?.reopenAt || null,
+  manualHuman: require('./manualHumanControl').requested(desiredSnap.perfis?.[nome]),
+  reopenAt: require('./terminalAccountPolicy').reason(man?.accountFlags)||require('./manualHumanControl').requested(desiredSnap.perfis?.[nome]) ? null : robeMeta[nome]?.reopenAt || null,
   manifestStatus,
   closingReason: robeMeta[nome]?.closingReason || null,
   proxyOpening: proxyOpeningEnabled()?{inFlight:proxyOpeningCoordinator.running.has(nome),readiness:proxyOpenReadiness.snapshot(),localLimit:proxyOpeningCoordinator.limit,batchHeld:require('./proxyOpenBatch').holds(nome)}:null,
@@ -21352,6 +21410,7 @@ async function nurseTick() {
     if(appealReadyPick)nurseNames.sort((a,b)=>Number(b===appealReadyPick)-Number(a===appealReadyPick));
     for (const nome of nurseNames) {
       const ctrlExisting = controllers.get(nome);
+      if (manualHumanHeld(nome)) continue;
       if (!inShard(nome) && !ctrlExisting) {
         // Debug enterprise (P0 gaps): se o perfil está desired.active=true mas não está no shard,
         // ele fica "órfão" e nunca abre. Logar com debounce para evidência irrefutável.
