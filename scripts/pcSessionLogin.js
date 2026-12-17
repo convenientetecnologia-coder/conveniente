@@ -262,7 +262,19 @@ function isWhatsappDeviceLockText(raw) {
 }
 
 async function whatsappScreen(page) {
-  return isWhatsappDeviceLockText(await pageText(page));
+  const text=await page.evaluate(()=>{
+    const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'};
+    if([...document.querySelectorAll('[role="grid"],[role="feed"]')].some(visible))return '';
+    const inputs=[...document.querySelectorAll('input')].filter(visible);
+    // A password form belongs to login, regardless of recovery/footer wording.
+    if(inputs.some(e=>e.type==='password'&&e.autocomplete!=='one-time-code'))return '';
+    const norm=t=>String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+    const otp=inputs.some(e=>/one-time-code|code|codigo|approvals/.test(norm([e.name,e.placeholder,e.autocomplete,e.getAttribute('aria-label')].join(' ')))||['5','6'].includes(e.getAttribute('maxlength')));
+    const heading=[...document.querySelectorAll('h1,h2,[role="heading"]')].filter(visible).filter(e=>!e.closest('[role="row"],[role="grid"],[role="feed"]')).some(e=>/verifique suas mensagens do whatsapp|check your whatsapp|codigo que enviamos para sua conta do whatsapp/.test(norm(e.innerText)));
+    if(!otp&&!heading)return '';
+    return norm(document.body?.innerText||'');
+  });
+  return isWhatsappDeviceLockText(text);
 }
 
 async function markWhatsappConfirm(nome) {
