@@ -20,7 +20,7 @@ function restriction(error){
  if(/account_security:identity/.test(e))return 'identity_required';
  if(require('./authenticatorLoginState').isReason(e))return null;
  if(/^(?:identity_required|identity_submitted|id_virtus)(?:$|:)|^configure_blocked_identity|^still_login_required:identity/.test(e))return 'identity_required';
- if(/captcha|checkpoint/.test(e))return 'captcha_checkpoint';
+ if(require('./captchaClassification').isCaptcha(e))return 'captcha_checkpoint';
  if(/marketplace_disabled/.test(e))return 'marketplace_disabled';
  if(/banned|disabled|suspended/.test(e))return 'banned';
  if(/whatsapp_confirm/.test(e))return 'whatsapp_confirm';

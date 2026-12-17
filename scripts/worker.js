@@ -2803,9 +2803,10 @@ async function nurseEnsureTerminalHumanOnce(nome, ctrl, want, reason) {
   }
 }
 
-// Contrato ops: captcha/checkpoint → NÃO fecha browser, marca flag, INVOCA humano.
-// Usuário verifica no dia; exclusão diária fecha+exclui no horário configurado.
+// Only observed CAPTCHA reason codes enter this marker. Generic security steps
+// and manual holds are not CAPTCHA. Explicit operator inspection stays open.
 async function setCaptchaCheckpointFlag(nome, { reason = '', source = '', url = '', title = '', confirmedPostPassword = false } = {}) {
+  if(!require('./captchaClassification').isCaptcha(reason))return {marked:false,error:'captcha_reason_unconfirmed'};
   if (!confirmedPostPassword && refuseOutsideCadastroMark(nome)) return;
   if (browserHelper.isMarketplaceDocCheckpointUrl(url)) {
     try {
@@ -2818,6 +2819,7 @@ async function setCaptchaCheckpointFlag(nome, { reason = '', source = '', url = 
   let already = false;
   try {
     const prev = await readAccountFlags(nome).catch(() => null);
+    if(prev&&(prev.accountCodeEmail||prev.accountCodePhone||prev.accountCodeWhatsapp||prev.whatsappConfirm||prev.passwordChangeRequired))return {marked:false,error:'specific_security_requirement'};
     already = !!(prev && prev.captchaCheckpoint === true);
     if (already && browserHelper.isMarketplaceDocCheckpointUrl(prev && prev.captchaCheckpointUrl)) {
       await clearAccountFlags(nome, ['captchaCheckpoint']);
@@ -5327,7 +5329,7 @@ async function probeHumanStateOnOpen(nome, ctrl, { source = 'open_human' } = {})
             return { ok: true, state: 'appeal_submitted', reason: rr2 };
           }
           // Captcha: NÃO invocar humano aqui. Agenda o captcha flow (governança própria + N tentativas).
-          if ((rr2.includes('captcha') || rr2.includes('checkpoint')) && !rr2.includes('checkpoint_back_to_facebook')) {
+          if (require('./captchaClassification').isCaptcha(rr2)) {
             try { provisionAudit.append({ ts: Date.now(), event: 'bootstrap_robe_probe_captcha_flow_schedule', nome: String(nome||''), source: String(source||''), reason: rr2.slice(0,160) }); } catch {}
             try {
               const c = controllers.get(nome);
@@ -9209,7 +9211,7 @@ async function activateOnce(nome, source = '', operator = '', {networkPurpose='a
                   if (!needsEntry && p0) {
                     try { needsEntry = await pageLooksLikeChromeNetError(p0); } catch { needsEntry = false; }
                   }
-                  const phoneCadastroOpen = ctrl.awaitingPhoneCadastro === true || isAccountProvisioningPending(nome);
+                  const phoneCadastroOpen = networkPurpose !== 'human' && (ctrl.awaitingPhoneCadastro === true || isAccountProvisioningPending(nome));
                   if (phoneCadastroOpen && ctrl.browser) {
                     const guard = ctrl.browser._suppressBlankKillUntil = ctrl.browser._suppressBlankKillUntil || {};
                     guard[nome] = Math.max(Number(guard[nome] || 0) || 0, Date.now() + 120000);
@@ -13096,7 +13098,10 @@ async function start_work({ nome, operator }) {
     logger.info('[HANDLER] start_work chamada', { nome });
 
     const ctrl = controllers.get(nome);
-    if (isAccountProvisioningPending(nome)) return { ok: false, error: 'account_configure_pending' };
+    if (isAccountProvisioningPending(nome)) {
+      const want=readJsonFile(desiredPath,{perfis:{}}).perfis?.[nome];
+      return {ok:false,error:want?.provisioningPending===true?'account_configure_pending':`account_provisioning_blocked:${want?.provisioningResult?.reason||'review_required'}`};
+    }
     if (!ctrl || !ctrl.browser || !ctrl.browser.isConnected?.())
       return { ok: false, error: 'Navegador não está aberto/vivo para esta conta!' };
 
@@ -14303,8 +14308,9 @@ const handlers = {
       const isHumanGateReason = (r) => {
         const s = String(r || '').toLowerCase();
         if (!s) return false;
-        if (s.includes('captcha')) return true;
-        if (s.includes('checkpoint')) return true;
+        if(s==='url_checkpoint'||s==='checkpoint_interstitial')return false;
+        if (require('./captchaClassification').isCaptcha(s)) return true;
+        if (s==='checkpoint_captcha') return true;
         if (require('./authenticatorLoginState').isReason(s)) return false;
         if (s.includes('disabled') || s.includes('suspended')) return true;
         if (s.includes('hacked') || s.includes('password_reset') || s.includes('human_confirm')) return true;
@@ -14858,7 +14864,7 @@ const handlers = {
               : (endBest && endBest.reason) ? String(endBest.reason) : (holdDesired ? 'human_hold' : 'configure_aborted_human');
             enteredHuman = true;
             try {
-              await setCaptchaCheckpointFlag(nome, {
+              if(require('./captchaClassification').isCaptcha(why))await setCaptchaCheckpointFlag(nome, {
                 reason: why,
                 source: 'configure_final_gate',
                 url: (endBest && endBest.url) || (flagsCap && flagsCap.captchaCheckpointUrl) || '',
@@ -15107,7 +15113,7 @@ const handlers = {
 
   // ===== NOVO: login_remediate (cookies -> login/senha -> humano) =====
   async login_remediate({ nome, operator, options } = {}) {
-    if(options?.inspectOnly===true)return require('./browserInspection').inspect({browser:controllers.get(nome)?.browser});
+    if(options?.inspectOnly===true)return require('./browserInspection').inspect({browser:controllers.get(nome)?.browser,summaryOnly:options.summaryOnly===true,allowDirectHuman:controllers.get(nome)?.humanControl===true});
     if((await readAccountFlags(nome)).passwordChangeRequired)return {ok:false,error:'account_security:password_change_required'};
     if (!require('./accountProvisioningState').cadastroIsWriting()) {
       const bound = this && typeof this.login_remediate === 'function' ? this.login_remediate.bind(this) : null;
@@ -15745,8 +15751,7 @@ const handlers = {
       const nonAutomatableReason = (lr) => {
         const r = String(lr && lr.reason || '').toLowerCase();
         if (!r) return '';
-        if (r.includes('captcha') && !r.includes('captcha_image')) return r;
-        if (r.includes('checkpoint') && !r.includes('checkpoint_back_to_facebook')) return r;
+        if (require('./captchaClassification').isCaptcha(r)) return r;
         if (r.includes('identity')) return r;
         if (r.includes('two_factor') || r.includes('2fa') || r.includes('two factor')) return 'two_factor';
         return '';
@@ -16962,6 +16967,13 @@ const handlers = {
             scheduleTerminalBrowserClose(nome,{captchaCheckpoint:true});
             return {ok:true,preflight:{state:'captcha_checkpoint',reason:'visible_recaptcha_challenge'}};
           }
+          const security=await require('./accountSecurityGate').check({page:p0,nome});
+          if(!security.ok){
+            await clearAccountFlags(nome,['captchaCheckpoint','loginRequired','loginRemediateFailed']);
+            invalidateAccountFlagsCache(nome);
+            scheduleTerminalBrowserClose(nome,await readAccountFlags(nome));
+            return {ok:true,preflight:{state:security.state,reason:security.reason}};
+          }
           // 0) Suspensa/banida (UI de suspensão)
           const bd = await browserHelper.detectAccountSuspended(p0).catch(()=>({ banned:false }));
           if (bd && bd.banned) {
@@ -17055,7 +17067,7 @@ const handlers = {
             // Captcha/Checkpoint: temos fluxo automático (N tentativas) e só cai em humano se falhar.
             // 2FA => exclusão automática.
             const isTwoFactor = rr.includes('two_factor') || rr.includes('2fa') || rr.includes('two factor');
-            const isCaptchaCheckpoint = rr.includes('captcha') || rr.includes('checkpoint');
+            const isCaptchaCheckpoint = require('./captchaClassification').isCaptcha(rr);
             const needsHuman =
               rr.includes('checkpoint');
             if (isTwoFactor) {
@@ -21618,12 +21630,7 @@ async function nurseTick() {
         const flagsC = await readAccountFlags(nome).catch(()=>({}));
         if (flagsC && flagsC.loginRequired === true) {
           const rr = String(flagsC.loginReason || flagsC.reason || '').toLowerCase();
-          const isCaptcha =
-            rr.includes('captcha_persona_pre_screen') ||
-            rr.includes('captcha_persona') ||
-            rr.includes('checkpoint_captcha') ||
-            rr.includes('captcha') ||
-            rr.includes('checkpoint');
+          const isCaptcha = require('./captchaClassification').isCaptcha(rr);
           if (isCaptcha) {
             if (ctrl && ctrl.browser && ctrl.browser.isConnected?.() && ctrl.humanControl !== true && want.humanHold !== true) {
               robeMeta[nome] = robeMeta[nome] || {};
@@ -22505,7 +22512,7 @@ async function nurseTick() {
                     await runIdentityFlow(nome, ctrl, pg, { source: 'lr_scan' }).catch(()=>null);
                   }
                 } catch {}
-              } else if ((rr.includes('captcha') || rr.includes('checkpoint')) && !rr.includes('checkpoint_back_to_facebook')) {
+              } else if (require('./captchaClassification').isCaptcha(rr)) {
                 let imageText = false;
                 try {
                   const pgCap = lrPage || p0;

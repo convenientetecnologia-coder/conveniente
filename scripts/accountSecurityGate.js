@@ -7,20 +7,22 @@ function inspect(){
  const social=[...document.querySelectorAll('[role="grid"],[role="feed"]')].some(visible);
  const prompt=/confirme que esta conta (?:da meta )?e sua|confirmar que esta conta e sua|entre com outro dispositivo para desbloquear|verifique suas informacoes de login para desbloquear sua conta meta|confirm this (?:meta )?account is yours/;
  const dialog=[...document.querySelectorAll('[role="dialog"],[aria-modal="true"]')].filter(visible).find(e=>prompt.test(norm(e.innerText)));
- const protect=!social&&/^\/checkpoint(?:\/|$)/.test(location.pathname)&&/proteja sua conta para continuar usando o facebook|secure your account to continue using facebook/.test(text)&&/detectamos atividade suspeita|we detected suspicious activity/.test(text);
+ const protect=!social&&headings.some(t=>/proteja sua conta para continuar usando o facebook|secure your account to continue using facebook/.test(t))&&/detectamos atividade suspeita|we detected suspicious activity/.test(text);
  const security=protect||headings.some(t=>prompt.test(t))||(!social&&prompt.test(text)&&/restringimos sua conta|pode ter sido (?:invadida|hackeada)|provar que esta conta|belongs to you/.test(text));
  const gateText=dialog?norm(dialog.innerText):!social?text:headings.join(' ');
  const newPassword=/agora crie uma nova senha|inserir nova senha|(?:now )?create a new password/.test(gateText);
  if(!social&&newPassword&&(/(?:sua )?(?:antiga|old) senha|senha.{0,30}nao e mais segura|old password|no longer secure|salvar alteracoes|save changes/.test(gateText)||[...document.querySelectorAll('input[type="password"]')].some(visible)))return {state:'password',reason:'password_change_required'};
  if(!social&&/verifique seu email|verifique seu e-mail|check your email|confirm your email/.test(text)&&/codigo|code/.test(text)&&[...document.querySelectorAll('input')].some(visible))return {state:'code',email:true,reason:'account_code_email'};
- const verification=security||!social&&/\/checkpoint|\/two_step_verification|\/auth_platform/.test(location.pathname);
+ const channelChoice=!social&&/codigo|code/.test(gateText)&&/whatsapp|\bsms\b|e-?mail/.test(gateText)&&[...document.querySelectorAll('input,[role="radio"]')].some(visible);
+ const verification=security||channelChoice||!social&&/escolha uma forma de confirmar sua identidade|confirme sua identidade|confirmar sua identidade|choose a way to confirm|confirm your identity|verify your identity/.test(headings.join(' '));
  if(verification&&/selfie.{0,50}video|video.{0,50}selfie|grave (?:um|uma).{0,25}video/.test(gateText))return {state:'selfie',reason:'identity_confirm_selfie'};
  if(verification&&/codigo|code/.test(gateText)){
   const options=social&&!dialog?[]:[...(dialog||document).querySelectorAll('button,[role="button"],label,[role="radio"],li')].filter(visible).map(e=>norm(e.innerText));
   const codeControls=[...(dialog||document).querySelectorAll('input,[role="radio"]')].some(visible);
   const phone=options.some(t=>/codigo|code/.test(t)&&/telefone|phone|\bsms\b/.test(t))||codeControls&&/(?:telefone|phone|\bsms\b).{0,80}(?:codigo|code)|(?:codigo|code).{0,80}(?:telefone|phone|\bsms\b)/.test(gateText);
   const whatsapp=options.some(t=>/codigo|code/.test(t)&&/whatsapp/.test(t))||codeControls&&/whatsapp.{0,80}(?:codigo|code)|(?:codigo|code).{0,80}whatsapp/.test(gateText);
-  if(phone||whatsapp)return {state:'code',phone,whatsapp,reason:phone&&whatsapp?'account_code_phone_whatsapp':phone?'account_code_phone':'account_code_whatsapp'};
+  const email=options.some(t=>/codigo|code/.test(t)&&/e-?mail/.test(t))||codeControls&&/e-?mail.{0,80}(?:codigo|code)|(?:codigo|code).{0,80}e-?mail/.test(gateText);
+  if(phone||whatsapp||email)return {state:'code',phone,whatsapp,...(email?{email:true}:{}),reason:phone&&whatsapp?'account_code_phone_whatsapp':phone?'account_code_phone':whatsapp?'account_code_whatsapp':'account_code_email'};
  }
  const starts=['comecar','iniciar etapas de seguranca','get started','start security steps','continuar','continue'];
  const entry=security&&[...document.querySelectorAll('button,[role="button"],a[role="link"]')].some(e=>visible(e)&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&starts.includes(norm(e.getAttribute('aria-label')||e.innerText)));
@@ -56,7 +58,7 @@ async function check({page,nome,advance=true,clock=Date.now,sleep=ms=>new Promis
     const prompt=/confirme que esta conta (?:da meta )?e sua|confirmar que esta conta e sua|entre com outro dispositivo para desbloquear|verifique suas informacoes de login para desbloquear sua conta meta|confirm this (?:meta )?account is yours/;
     const scope=[...document.querySelectorAll('[role="dialog"],[aria-modal="true"]')].filter(visible).find(e=>prompt.test(norm(e.innerText)))||document;
     const text=norm(scope===document?document.body?.innerText:scope.innerText);
-    const protect=scope===document&&/^\/checkpoint(?:\/|$)/.test(location.pathname)&&/proteja sua conta para continuar usando o facebook|secure your account to continue using facebook/.test(text)&&/detectamos atividade suspeita|we detected suspicious activity/.test(text);
+    const protect=scope===document&&[...document.querySelectorAll('h1,h2,[role="heading"]')].filter(visible).some(e=>/proteja sua conta para continuar usando o facebook|secure your account to continue using facebook/.test(norm(e.innerText)))&&/detectamos atividade suspeita|we detected suspicious activity/.test(text);
     if(!prompt.test(text)&&!protect)return false;
     if(scope===document&&[...document.querySelectorAll('[role="grid"],[role="feed"]')].some(visible))return false;
     for(const e of scope.querySelectorAll('button,[role="button"],a[role="link"]')){const r=e.getBoundingClientRect(),s=getComputedStyle(e);if(r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&['comecar','iniciar etapas de seguranca','get started','start security steps','continuar','continue'].includes(norm(e.getAttribute('aria-label')||e.innerText))){e.click();return true}}return false;
@@ -79,6 +81,9 @@ async function save(nome,state){
   // Confirmar Zap/Tel/Email recovery bucket. Preserve the exact screen reason;
   // do not invent an observed phone, WhatsApp or email code channel.
   else if(state.state==='device'){f.whatsappConfirm=true;f.whatsappConfirmAt=Date.now();f.whatsappConfirmReason=state.reason;f.accountCodeReason=state.reason;}
+  if(['code','device','password','selfie'].includes(state.state)){
+    for(const k of Object.keys(f))if(k.startsWith('captchaCheckpoint'))delete f[k];
+  }
   if(state.state==='code'||state.state==='device'){delete man.loginFlow;delete f.loginRequired;delete f.loginRemediateFailed;delete f.loginRemediateFailedReason;}
   man.accountSecurity={state:state.state,reason:state.reason,at:Date.now()};return man;
  });

@@ -6360,6 +6360,11 @@ async function detectLoginRequired(page) {
       return { loginRequired: false, reason: '', domain: 'facebook', url: href, title: '' };
     }
 
+    const challenge=await require('./loginChallengeEvidence').read(page);
+    if(challenge)return {loginRequired:true,reason:'recaptcha_enterprise',domain:'facebook',url:href,evidence:challenge};
+    const security=await page.evaluate(require('./accountSecurityGate').inspect);
+    if(security&&security.state!=='none')return {loginRequired:true,reason:security.reason,domain:'facebook',url:href,evidence:{security}};
+
     const v = await page.evaluate((twoFloorOff) => {
       function norm(s){ try{ return (s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase(); }catch{return String(s||'').toLowerCase();} }
       // 1) Formulários de login canônicos
@@ -6778,7 +6783,7 @@ async function detectLoginRequired(page) {
       // #endregion
       return {
         loginRequired: true,
-        reason: 'captcha_persona_pre_screen',
+        reason: 'security_verification_pending',
         domain,
         url: (v && v.href0) ? String(v.href0) : href,
         title,
@@ -6794,7 +6799,7 @@ async function detectLoginRequired(page) {
       // #endregion
       return {
         loginRequired: true,
-        reason: 'captcha_persona',
+        reason: 'security_verification_pending',
         domain,
         url: (v && v.href0) ? String(v.href0) : href,
         title,
@@ -6951,7 +6956,7 @@ async function detectLoginRequired(page) {
     // Blindagem por URL/path (sem depender de texto):
     // - FB 2FA costuma cair em /two_step_verification/two_factor/ (flow=two_factor_login)
     // - Messenger pode cair em /login/checkpoint_interstitial/ quando a conta exige checkpoint/2FA
-    if (/\/two_step_verification\/two_factor\//i.test(path) || /flow=two_factor/i.test(hrefNorm)) {
+    if (hasTwoFactorText && (/\/two_step_verification\/two_factor\//i.test(path) || /flow=two_factor/i.test(hrefNorm))) {
       return {
         loginRequired: true,
         reason: 'two_factor',
@@ -6964,7 +6969,7 @@ async function detectLoginRequired(page) {
     if (/checkpoint_interstitial/i.test(path) || /checkpoint_interstitial/i.test(hrefNorm)) {
       return {
         loginRequired: true,
-        reason: 'checkpoint_interstitial',
+        reason: 'security_step_unconfirmed',
         domain,
         url: (v && v.href0) ? String(v.href0) : href,
         title,
@@ -7003,17 +7008,6 @@ async function detectLoginRequired(page) {
         evidence: { hasRoyal, hasInputs, hasEmailInput, hasPassInput, hasPersonaText, hasCheckpointText, hasIdentityText, hasTwoFactorText, hasAppealSubmitted, path }
       };
     }
-    // A caixa "Não sou um robô" mora nesta URL. Não é selfie.
-    if (/\/two_step_verification\/authentication\//i.test(String(path || '')) || /\/two_step_verification\/authentication\//i.test(String(href || ''))) {
-      return {
-        loginRequired: true,
-        reason: 'recaptcha_enterprise',
-        domain,
-        url: (v && v.href0) ? String(v.href0) : href,
-        title,
-        evidence: { path }
-      };
-    }
     // Selfie de vídeo: as palavras self e vídeo na mesma tela. Endereço sozinho não marca.
     if (hasSelfVideo) {
       return {
@@ -7030,7 +7024,7 @@ async function detectLoginRequired(page) {
     if (hasPersonaText) {
       return {
         loginRequired: true,
-        reason: 'captcha_persona',
+        reason: 'security_verification_pending',
         domain,
         url: (v && v.href0) ? String(v.href0) : href,
         title,
@@ -7041,7 +7035,7 @@ async function detectLoginRequired(page) {
       return {
         loginRequired: true,
         // Se a tela é explicitamente “Confirme que você é uma pessoa”, separa para diagnóstico humano
-        reason: 'checkpoint_captcha',
+        reason: 'account_security_unresolved',
         domain,
         url: (v && v.href0) ? String(v.href0) : href,
         title,
@@ -7090,6 +7084,8 @@ async function detectLoginRequired(page) {
         evidence: { path }
       };
     }
+
+    if(/\/two_step_verification(?:\/|$)/i.test(String(path||'')))return {loginRequired:true,reason:'security_step_unconfirmed',domain,url:href,title,evidence:{path}};
 
     return {
       loginRequired: false,
@@ -8285,14 +8281,13 @@ async function classifyFacebookLoginSurface(page) {
   if (await pcLogin.hackedScreen(page) || reason.includes('hacked_review') || reason.includes('password_reset')) {
     return { kind: 'hacked_stop', lr };
   }
-  if (/\/two_step_verification\/authentication\//i.test(hrefNow)) return { kind: 'enterprise_box', lr };
+  if (reason==='recaptcha_enterprise') return {kind:'terminal',terminal:'captcha_persona',lr};
   if (reason.includes('two_factor') || reason.includes('2fa') || reason.includes('two factor') || /\/two_factor\//i.test(hrefNow)) {
     return { kind: 'auth_app', lr };
   }
   if (reason.includes('identity')) return { kind: 'terminal', terminal: 'identity', lr };
   if (reason.includes('banned') || reason.includes('suspended') || reason.includes('disabled_checkpoint')) return { kind: 'terminal', terminal: 'banned', lr };
-  const checkpointTerminal = reason.includes('checkpoint') && !reason.includes('checkpoint_back_to_facebook');
-  if (reason.includes('captcha_persona') || checkpointTerminal || (reason.includes('captcha') && !imageText && !reason.includes('captcha_image'))) {
+  if (require('./captchaClassification').isCaptcha(reason)) {
     return { kind: 'terminal', terminal: 'captcha_persona', lr };
   }
   if (reason.includes('checkpoint_back_to_facebook')) {

@@ -3,11 +3,11 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const source=fs.readFileSync(require.resolve('./browser'),'utf8');
 const start=source.indexOf('async function detectLoginRequired(page)');
 const end=source.indexOf('\n/**',start);
-const detect=vm.runInNewContext('('+source.slice(start,end)+')',{LR_TWO_FLOOR_OFF:true,isMarketplaceDocCheckpointUrl:()=>false});
+const detect=vm.runInNewContext('('+source.slice(start,end)+')',{require,LR_TWO_FLOOR_OFF:true,isMarketplaceDocCheckpointUrl:()=>false});
 function page({text='',raw='',path='/messages',heading='',dialog='',login=false}={}){
- const element=t=>({innerText:t,textContent:t,getAttribute:()=>'',getBoundingClientRect:()=>({width:200,height:80}),offsetWidth:200,offsetHeight:80});
+ const element=t=>({innerText:t,textContent:t,getAttribute:()=>'',closest:()=>null,getBoundingClientRect:()=>({width:200,height:80}),offsetWidth:200,offsetHeight:80});
  const document={title:'Facebook',body:{innerText:text,textContent:raw},querySelector:s=>login&&/royal_login_form|input\[name="email"\]|input\[name="pass"\]/.test(s)?element(''):null,querySelectorAll:s=>s.includes('[aria-modal="true"]')?[...(heading?[element(heading)]:[]),...(dialog?[element(dialog)]:[])]:s==='h1,h2,span,div'?(text?[element(text)]:[]):[]};
- const location={href:'https://www.facebook.com'+path,pathname:path};
+ const location={href:'https://www.facebook.com'+path,hostname:'www.facebook.com',pathname:path};
  return {url:()=>location.href,evaluate:async(fn,arg)=>vm.runInNewContext('('+fn.toString()+')('+JSON.stringify(arg)+')',{document,location,getComputedStyle:()=>({visibility:'visible',display:'block'})})};
 }
 test('unrendered script/style text is not a selfie checkpoint',async()=>{
