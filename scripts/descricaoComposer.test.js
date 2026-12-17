@@ -17,49 +17,75 @@ function memoryComposer(namespace = composer.PREVIEW_NAMESPACE) {
   } });
 }
 function inspectDescription(text) {
-  assert.ok(text.length >= 260 && text.length <= 480);
+  assert.ok(text.length >= 260 && text.length <= 460);
   assert.equal(text, text.replace(/\s+/gu, ' ').trim());
-  assert.equal(/(?<!\p{L})(?:fretes?|carretos?|mudanças?|transportes?|mantas?|cordas?|caminh(?:ão|ões)|furg(?:ão|ões)|utilitários?|carretinhas?|freteiros?)(?!\p{L})/iu.test(text), false);
+  const plain=text.normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  const forbidden=/(?<!\p{L})(?:sofas?|geladeiras?|fog(?:ao|oes)|camas?|colch(?:ao|oes)|guarda[\s\p{Pd}]*roupas?|armarios?|mesas?|cadeiras?|racks?|estantes?|comodas?|freezers?|micro[\s\p{Pd}]*ondas|lavadoras?|maquinas?\s+de\s+lavar|televis(?:ao|oes)|poltronas?|fretes?|carretos?|mudancas?|transportes?|mantas?|cordas?|caminh(?:ao|oes)|furg(?:ao|oes)|utilitarios?)(?!\p{L})/iu;
+  assert.equal(forbidden.test(plain),false);
+  assert.equal(composer.FORBIDDEN.test(text),false);
   assert.notEqual(text, text.toUpperCase());
-  const m1 = matrix.M1.find(part => text.includes(part));
-  const m2 = matrix.M2.find(part => text.includes(part));
-  const m4 = matrix.M4.find(part => text.includes(part));
-  const closing = matrix.closings.find(part => text.endsWith(part));
-  assert.ok(m1 && m2 && m4 && closing, 'all five components present');
-  const catalogStart = text.indexOf(m4), itemStart = catalogStart + m4.length + 1;
-  const list = text.slice(itemStart, text.indexOf('.', itemStart));
-  let items;
-  for (const last of matrix.items) {
-    const suffix = ' e ' + last;
-    if (!list.endsWith(suffix)) continue;
-    const candidate = [...list.slice(0, -suffix.length).split(', '), last];
-    if (candidate.length >= 6 && candidate.length <= 8 && candidate.every(item => matrix.items.includes(item))) { items = candidate; break; }
-  }
-  assert.ok(items, 'six to eight approved physical items');
-  assert.equal(new Set(items).size, items.length);
-  const order = [['M1', text.indexOf(m1)], ['M2', text.indexOf(m2)], ['catalog', catalogStart], ['closing', text.lastIndexOf(closing)]]
-    .sort((a, b) => a[1] - b[1]).map(row => row[0]);
-  assert.ok(matrix.structures.some(structure => JSON.stringify(structure) === JSON.stringify(order)));
-  return { m1, m2, m4, closing, items, order: order.join(',') };
+  const parts=Object.fromEntries(['A','B','C','D','E'].map(key=>{
+    const found=matrix[key].filter(part=>text.includes(part));
+    assert.equal(found.length,1,'exactly one complete '+key+' pillar');return[key,found[0]];
+  }));
+  const order=Object.keys(parts).sort((a,b)=>text.indexOf(parts[a])-text.indexOf(parts[b]));
+  assert.equal(order.map(key=>parts[key]).join(' '),text,'only the five approved pillars');
+  return {...parts,order:order.join(',')};
 }
 
-test('10000 consecutive dynamic descriptions are unique, complete, clean and use all matrices and six structures', async () => {
-  const stream = memoryComposer(), texts = new Set(), sets = { m1: new Set(), m2: new Set(), m4: new Set(), closing: new Set(), items: new Set(), order: new Set() };
+test('10000 institutional descriptions are unique, have all five pillars, no products, and all 120 orders', async () => {
+  const stream = memoryComposer(), texts = new Set(), sets = Object.fromEntries(['A','B','C','D','E','order'].map(k=>[k,new Set()]));
   for (let i = 0; i < 10000; i++) {
     const text = await stream.nextDescription();
     assert.equal(texts.has(text), false); texts.add(text);
     const parts = inspectDescription(text);
-    for (const key of ['m1', 'm2', 'm4', 'closing', 'order']) sets[key].add(parts[key]);
-    for (const item of parts.items) sets.items.add(item);
+    for (const key of Object.keys(sets)) sets[key].add(parts[key]);
   }
   assert.equal(texts.size, 10000);
   assert.deepEqual(Object.fromEntries(Object.entries(sets).map(([key, value]) => [key, value.size])),
-    { m1: 30, m2: 30, m4: 25, closing: 30, items: 52, order: 6 });
+    { A:30, B:30, C:25, D:25, E:30, order:120 });
   assert.ok(fs.statSync(composer.MATRIX_PATH).size < 20000, 'compact matrices, not a materialized pool');
+});
+
+test('the mandatory regex rejects every forbidden word including plurals, accents and hyphen variants',()=>{
+  for(const word of ['sofá','SOFÁS','geladeiras','fogões','fogao','camas','colchões','guarda roupa','guarda-roupas','guarda–roupa',
+    'armários','mesas','cadeiras','racks','estantes','cômodas','freezers','micro ondas','micro-ondas','lavadoras','máquina de lavar',
+    'máquinas de lavar','televisões','poltronas','fretes','carreto','carretos','mudança','mudancas','transporte','mantas','cordas',
+    'caminhões','furgões','utilitário','utilitarios']){
+    assert.equal(composer.FORBIDDEN.test('Temos '+word+' disponíveis.'),true,word);
+    const bad=structuredClone(matrix);bad.A[0]=bad.A[0].slice(0,-1)+' com '+word+'.';
+    assert.throws(()=>composer.validateMatrices(bad),/description_matrix_invalid:A/,word);
+  }
+  assert.equal(composer.FORBIDDEN.test('Cômodos da casa, comércio e área de serviço.'),false);
+});
+
+test('each pillar is semantically complete and every possible combination fits the length bounds',()=>{
+  composer.validateMatrices(matrix);
+  const lists=['A','B','C','D','E'].map(k=>matrix[k]);
+  assert.ok(4+lists.reduce((n,list)=>n+Math.min(...list.map(s=>s.length)),0)>=260);
+  assert.ok(4+lists.reduce((n,list)=>n+Math.max(...list.map(s=>s.length)),0)<=460);
+  for(const [key,needle] of [['A','garantia de funcionamento'],['B','estoque completo'],['C','seminovas'],['D','sala'],['E','chat']]){
+    const bad=structuredClone(matrix);bad[key][0]=key==='D'?'Opções disponíveis.':bad[key][0].replace(needle,'outro texto');
+    assert.throws(()=>composer.validateMatrices(bad),/description_pillar_missing:/,key);
+  }
+  const info=composer.catalogInfo();assert.equal(info.structures,120);assert.ok(Number(info.combinationsPerNamespace)>=7000000);
 });
 
 function tempDirectory() { return fs.mkdtempSync(path.join(os.tmpdir(), 'descricao-composer-test-')); }
 function cleanDirectory(dir) { for (const name of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, name)); fs.rmdirSync(dir); }
+
+test('a legacy catalog state is preserved and cannot block or reset the institutional sequence',async()=>{
+  const dir=tempDirectory(),legacy=path.join(dir,'descricao_composer_state.json'),statePath=path.join(dir,path.basename(composer.STATE_PATH));
+  try{
+    assert.notEqual(legacy,statePath);
+    const old=JSON.stringify({version:1,namespace:42,signature:'68f13fa1a88306717e03a630c19410f17839eace85e45b9131f912ebc8b9ace9',nextSequence:'256'});
+    fs.writeFileSync(legacy,old);
+    const a=await composer.createComposer({namespace:42,statePath}).nextDescription();inspectDescription(a);
+    const b=await composer.createComposer({namespace:42,statePath}).nextDescription();inspectDescription(b);assert.notEqual(a,b);
+    assert.equal(fs.readFileSync(legacy,'utf8'),old);
+    await assert.rejects(composer.createComposer({namespace:42,statePath:legacy}).nextDescription(),/description_state_corrupt_or_changed/);
+  }finally{cleanDirectory(dir)}
+});
 test('concurrent instances, restart and recovery from corrupt primary never reuse a reserved description', async () => {
   const dir = tempDirectory(), statePath = path.join(dir, 'state.json');
   try {

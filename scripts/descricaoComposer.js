@@ -6,43 +6,55 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const FILE = 'descricoespadraobr.json';
 const MATRIX_PATH = path.join(__dirname, '..', 'dados', FILE);
-const STATE_PATH = path.join(__dirname, '..', 'dados', 'descricao_composer_state.json');
-const NAMESPACE_COUNT = 65537n;
-const PREVIEW_NAMESPACE = 65536;
-const FORBIDDEN = /(?<!\p{L})(?:fretes?|carretos?|mudanças?|transportes?|mantas?|cordas?|caminh(?:ão|ões)|furg(?:ão|ões)|utilitários?|carretinhas?|freteiros?)(?!\p{L})/iu;
-const EXPECTED_STRUCTURES = [
-  ['M1', 'M2', 'catalog', 'closing'], ['M2', 'M1', 'catalog', 'closing'],
-  ['catalog', 'M1', 'M2', 'closing'], ['catalog', 'M2', 'M1', 'closing'],
-  ['M1', 'catalog', 'M2', 'closing'], ['M2', 'catalog', 'M1', 'closing']
-];
+// A separate, bounded state prevents the previous catalog's signature from
+// blocking rollout or an old worker from overwriting the new sequence.
+const STATE_PATH = path.join(__dirname, '..', 'dados', 'descricao_composer_state_v2.json');
+const NAMESPACE_COUNT = 257n;
+const PREVIEW_NAMESPACE = 256;
+const FORBIDDEN = /(?<!\p{L})(?:sof[aá]s?|geladeiras?|fog(?:[aã]o|[oõ]es)|camas?|colch(?:[aã]o|[oõ]es)|guarda[\s\p{Pd}]*roupas?|arm[aá]rios?|mesas?|cadeiras?|racks?|estantes?|c[oô]modas?|freezers?|micro[\s\p{Pd}]*ondas|lavadoras?|m[aá]quinas?\s+de\s+lavar|televis(?:[aã]o|[oõ]es)|poltronas?|fretes?|carretos?|mudan[cç]as?|transportes?|mantas?|cordas?|caminh(?:[aã]o|[oõ]es)|furg(?:[aã]o|[oõ]es)|utilit[aá]ri[oa]s?|carretinhas?|freteiros?)(?!\p{L})/iu;
+const PILLAR_COUNTS = { A:30, B:30, C:25, D:25, E:30 };
+const PILLARS = Object.keys(PILLAR_COUNTS);
+function permutations(keys) {
+  return keys.length ? keys.flatMap((key,index)=>permutations(keys.filter((_,i)=>i!==index)).map(rest=>[key,...rest])) : [[]];
+}
+const ORDERS = permutations(PILLARS);
 const digest = value => createHash('sha256').update(value).digest('hex');
 function namespaceForHost(hostId) {
   if (!String(hostId || '').trim()) throw Error('description_host_identity_missing');
   return Number(BigInt('0x' + digest(String(hostId).trim().toLowerCase())) % BigInt(PREVIEW_NAMESPACE));
 }
-function choose(n, k) {
-  let value = 1;
-  for (let i = 1; i <= k; i++) value = value * (n - i + 1) / i;
-  return Math.round(value);
-}
 function validateMatrices(matrix) {
-  for (const [key, count] of Object.entries({ M1: 30, M2: 30, M4: 25, items: 52, closings: 30 })) {
+  for (const [key, count] of Object.entries(PILLAR_COUNTS)) {
     const list = matrix[key];
     if (!Array.isArray(list) || list.length !== count || new Set(list).size !== count ||
       list.some(s => typeof s !== 'string' || !s.trim() || s !== s.replace(/\s+/gu, ' ').trim() || FORBIDDEN.test(s) || s === s.toUpperCase())) {
       throw Error('description_matrix_invalid:' + key);
     }
   }
-  if (matrix.version !== 1 || JSON.stringify(matrix.structures) !== JSON.stringify(EXPECTED_STRUCTURES)) throw Error('description_structures_invalid');
-  if (new Set([...matrix.M1, ...matrix.M2]).size !== 60 || matrix.M1.concat(matrix.M2).some(s => !s.endsWith('.') || s.slice(0, -1).includes('.')) || matrix.M4.some(s => !s.endsWith(':'))) {
+  if (matrix.version !== 2 || matrix.order !== 'shuffle_all_five' ||
+      Object.keys(matrix).some(key=>!['version','order',...PILLARS].includes(key))) throw Error('description_structures_invalid');
+  const all=PILLARS.flatMap(key=>matrix[key]);
+  if (new Set(all).size !== 140 || all.some(s=>!s.endsWith('.') || s.slice(0,-1).includes('.'))) {
     throw Error('description_blocks_ambiguous');
   }
+  const rules={
+    A:[/venda|vendemos|comercializamos/,/diret/,/selecionad/,/revisad/,/garantia de funcionamento/],
+    B:[/loja/,/parceira|parceria/,/estoque completo/],
+    C:[/\bnov[oa]s\b/,/\busad[oa]s\b/,/\bseminov[oa]s\b/,/conservad/,/conferid/],
+    D:[/sala|quarto|cozinha|escritorio|area de servico|casa|apartamento|comercio|dormitorio|residencia/],
+    E:[/chat/,/disponibilidade/,/fotos/,/valores/,/retirada/,/entrega/]
+  };
+  for(const key of PILLARS)for(const text of matrix[key]){
+    const plain=text.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+    if(rules[key].some(rule=>!rule.test(plain)))throw Error('description_pillar_missing:'+key);
+  }
+  const bounds=pick=>4+PILLARS.reduce((sum,key)=>sum+pick(...matrix[key].map(s=>s.length)),0);
+  if(bounds(Math.min)<260||bounds(Math.max)>460)throw Error('description_matrix_length_invalid');
   return matrix;
 }
 function prepare(matrix) {
   validateMatrices(matrix);
-  const sum = [6, 7, 8].reduce((total, size) => total + choose(matrix.items.length, size), 0);
-  const count = BigInt(sum) * BigInt(matrix.M1.length * matrix.M2.length * matrix.M4.length * matrix.closings.length * matrix.structures.length);
+  const count = PILLARS.reduce((total,key)=>total*BigInt(matrix[key].length),BigInt(ORDERS.length));
   const signature = digest(JSON.stringify(matrix));
   const halfBits = BigInt(Math.ceil(count.toString(2).length / 2));
   return { matrix, signature, count, halfBits, mask: (1n << halfBits) - 1n };
@@ -55,14 +67,15 @@ function loadCatalog() {
 }
 function catalogInfo() {
   const data = loadCatalog();
-  return { file: FILE, bytes: fs.statSync(MATRIX_PATH).size, M1: 30, M2: 30, M4: 25, items: 52, closings: 30,
-    structures: 6, combinationsBeforeLengthFilter: String(data.count), sha256: data.signature };
+  return { file: FILE, version:2, bytes: fs.statSync(MATRIX_PATH).size, pillars:{...PILLAR_COUNTS},
+    structures:ORDERS.length, minLength:260, maxLength:460, combinationsBeforeLengthFilter:String(data.count),
+    combinationsPerNamespace:String(data.count/NAMESPACE_COUNT),stateFile:path.basename(STATE_PATH),sha256:data.signature };
 }
 function render(data, globalIndex) {
   if (globalIndex < 0n || globalIndex >= data.count) throw Error('description_sequence_exhausted');
   // A Feistel permutation plus cycle-walking shuffles identifiers without
   // replacement. Unlike independently drawing random strings, this cannot
-  // collide for different reserved IDs, including IDs from other servers.
+  // collide for different reserved IDs across distinct server namespaces.
   let rank = globalIndex;
   for (let walk = 0; ; walk++) {
     if (walk >= 128) throw Error('description_permutation_budget');
@@ -75,31 +88,11 @@ function render(data, globalIndex) {
     if (rank < data.count) break;
   }
   const take = list => { const value = list[Number(rank % BigInt(list.length))]; rank /= BigInt(list.length); return value; };
-  const matrix = data.matrix, m1 = take(matrix.M1), m2 = take(matrix.M2), m4 = take(matrix.M4);
-  const closing = take(matrix.closings), structure = take(matrix.structures);
-  let combination = Number(rank), size = 6;
-  while (size < 8 && combination >= choose(matrix.items.length, size)) {
-    combination -= choose(matrix.items.length, size); size++;
-  }
-  const selected = [];
-  let start = 0;
-  for (let remaining = size; remaining > 0; remaining--) {
-    for (let index = start; index <= matrix.items.length - remaining; index++) {
-      const block = choose(matrix.items.length - index - 1, remaining - 1);
-      if (combination < block) { selected.push(matrix.items[index]); start = index + 1; break; }
-      combination -= block;
-    }
-  }
-  // Order varies deterministically with the unique combination, not with time.
-  const bytes = Buffer.from(digest(globalIndex.toString()), 'hex');
-  for (let index = selected.length - 1; index > 0; index--) {
-    const other = bytes[index] % (index + 1); [selected[index], selected[other]] = [selected[other], selected[index]];
-  }
-  const items = selected.slice(0, -1).join(', ') + ' e ' + selected.at(-1);
-  const blocks = { M1: m1, M2: m2, catalog: `${m4} ${items}.`, closing };
+  const blocks=Object.fromEntries(PILLARS.map(key=>[key,take(data.matrix[key])]));
+  const structure=take(ORDERS);
   const description = structure.map(key => blocks[key]).join(' ');
   if (FORBIDDEN.test(description)) throw Error('description_forbidden_vocabulary');
-  return description.length >= 260 && description.length <= 480 ? description : null;
+  return description.length >= 260 && description.length <= 460 ? description : null;
 }
 function processAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
@@ -136,14 +129,14 @@ async function reserveRange(statePath, namespace, signature, count = 256) {
         const raw = await fsp.readFile(file, 'utf8'); existing++;
         try {
           const state = JSON.parse(raw);
-          if (state.version !== 1 || state.namespace !== namespace || state.signature !== signature || !/^\d+$/.test(state.nextSequence)) throw Error('state_mismatch');
+          if (state.version !== 2 || state.namespaceCount !== Number(NAMESPACE_COUNT) || state.namespace !== namespace || state.signature !== signature || !/^\d+$/.test(state.nextSequence)) throw Error('state_mismatch');
           records.push(BigInt(state.nextSequence));
         } catch {}
       } catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
     if (existing && !records.length) throw Error('description_state_corrupt_or_changed');
     const first = records.reduce((a, b) => a > b ? a : b, 0n), next = first + BigInt(count);
-    const state = JSON.stringify({ version: 1, namespace, signature, nextSequence: next.toString() });
+    const state = JSON.stringify({ version: 2, namespaceCount:Number(NAMESPACE_COUNT), namespace, signature, nextSequence: next.toString() });
     // A fixed-size replica is written first. Recovery burns unused IDs instead
     // of reusing any ID that may already have produced an advertisement.
     for (const file of [statePath + '.last-good', statePath]) {
