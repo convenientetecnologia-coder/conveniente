@@ -10,8 +10,9 @@ const LAST_GOOD_PATH = path.join(__dirname, "..", "dados", "server_runtime_confi
 const STAMP_PATH = path.join(__dirname, "..", "dados", "server_runtime_config.stamp.json");
 const CONFIG_VERSION = 1;
 
-const ITEM_TITLES_PACK_DEFAULT = "titulospadraobr";
+const ITEM_TITLES_PACK_DEFAULT = "tituloscampeoes";
 const ITEM_TITLES_PACKS = Object.freeze({
+  tituloscampeoes: { file: "tituloscampeoes.json", label: "Títulos Campeões (Sem Vírgulas)", countries: Object.freeze(["br"]) },
   titulospadraobr: { file: "titulospadraobr.json", label: "Padrão BR Novo (Validado)", countries: Object.freeze(["br"]) },
   titulos: { file: "titulos.json", label: "Padrão anterior", countries: Object.freeze(["br"]) },
   titulosBR: { file: "titulosBR.json", label: "Brasil", countries: Object.freeze(["br"]) },
@@ -20,8 +21,8 @@ const ITEM_TITLES_PACKS = Object.freeze({
   titulosEUA: { file: "titulosEUA.json", label: "EUA", countries: Object.freeze(["us"]) }
 });
 const ITEM_DESCRIPTION_FILES = Object.freeze({
-  br: "descricaoItens.json",
-  us: "descricaoItensEUA.json"
+  br: "descricoespadraobr.json",
+  us: "descricoespadraobr.json"
 });
 
 const COUNTRY_ID_DEFAULT = "br";
@@ -216,7 +217,7 @@ const DEFAULTS = Object.freeze({
     },
     photoDeletePolicy: "after_all_working_posted",
     itemTitlesPack: ITEM_TITLES_PACK_DEFAULT,
-    useItemDescriptionInAds: false,
+    useItemDescriptionInAds: true,
     publishWithProxy: false,
     cidadesExtrasGlobais: [
       "Anápolis",
@@ -643,7 +644,7 @@ function buildNormalizedConfig(raw, { totalMemMB = getTotalMemMB(), source = "de
     countryPack.id,
     robe.itemTitlesPack || DEFAULTS.robe.itemTitlesPack
   );
-  const useItemDescriptionInAds = robe.useItemDescriptionInAds === true;
+  const useItemDescriptionInAds = true;
   const publishWithProxy = robe.publishWithProxy === true;
 
   const workerRamDivisorGb = clamp(

@@ -1522,6 +1522,7 @@
           <div class="form-row">
             <label>Robe — títulos de itens</label>
             <select id="srvItemTitlesPack">
+              <option value="tituloscampeoes">Títulos Campeões (Sem Vírgulas) (tituloscampeoes.json)</option>
               <option value="titulospadraobr">Padrão BR Novo (Validado) (titulospadraobr.json)</option>
               <option value="titulos">Padrão anterior (titulos.json)</option>
               <option value="titulosBR">Brasil (titulosBR.json)</option>
@@ -1531,12 +1532,11 @@
             <div class="muted" style="margin-top:6px;">Só anúncios de itens. Salvar vale na próxima postagem, sem reiniciar. Veículos não usam esta lista.</div>
           </div>
           <div class="form-row">
-            <label>Robe — usar descrição nos anúncios de itens</label>
-            <select id="srvUseItemDescriptionInAds">
-              <option value="0">Não</option>
-              <option value="1">Sim</option>
+            <label>Robe — descrição dos anúncios de itens</label>
+            <select id="srvUseItemDescriptionInAds" disabled>
+              <option value="1" selected>Catálogo de móveis e eletrodomésticos (obrigatório)</option>
             </select>
-            <div class="muted" style="margin-top:6px;">Só anúncios de itens. Se ativado: Brasil usa descricaoItens.json e EUA usa descricaoItensEUA.json. Salvar vale na próxima postagem.</div>
+            <div class="muted" style="margin-top:6px;">Todos os anúncios de itens usam descrições de 260 a 480 caracteres montadas na hora a partir das matrizes de descricoespadraobr.json. Preenchimento digitado na ordem embaralhada dos campos.</div>
           </div>
           <div class="form-row">
             <label>Robe — política de deleção de foto</label>
@@ -1733,8 +1733,8 @@
           const countries = (p && Array.isArray(p.countries)) ? p.countries : ['br'];
           return countries.indexOf(cid) >= 0;
         });
-        const list = packs.length ? packs : [{ id: cid === 'us' ? 'titulosEUA' : 'titulospadraobr', label: cid === 'us' ? 'EUA' : 'Padrão BR Novo (Validado)', file: cid === 'us' ? 'titulosEUA.json' : 'titulospadraobr.json' }];
-        const want = String(selectedId || (cid === 'us' ? 'titulosEUA' : 'titulospadraobr'));
+        const list = packs.length ? packs : [{ id: cid === 'us' ? 'titulosEUA' : 'tituloscampeoes', label: cid === 'us' ? 'EUA' : 'Títulos Campeões (Sem Vírgulas)', file: cid === 'us' ? 'titulosEUA.json' : 'tituloscampeoes.json' }];
+        const want = String(selectedId || (cid === 'us' ? 'titulosEUA' : 'tituloscampeoes'));
         itemTitlesPackEl.innerHTML = '';
         for (const p of list) {
           const opt = document.createElement('option');
@@ -1745,7 +1745,7 @@
           itemTitlesPackEl.appendChild(opt);
         }
         const hasOpt = Array.from(itemTitlesPackEl.options || []).some((o) => String(o.value) === want);
-        itemTitlesPackEl.value = hasOpt ? want : String((list[0] && list[0].id) || 'titulospadraobr');
+        itemTitlesPackEl.value = hasOpt ? want : String((list[0] && list[0].id) || 'tituloscampeoes');
       }
 
       function uniqueCities(arr) {
@@ -1970,7 +1970,7 @@
           String(robe.itemTitlesPack || '')
         );
         if (useItemDescriptionInAdsEl) {
-          useItemDescriptionInAdsEl.value = robe.useItemDescriptionInAds === true ? '1' : '0';
+          useItemDescriptionInAdsEl.value = '1';
         }
         photoPolicyEl.value = String(robe.photoDeletePolicy || 'after_all_working_posted');
         if (publishWithProxyEl) publishWithProxyEl.value = robe.publishWithProxy === true ? '1' : '0';
@@ -2023,7 +2023,7 @@
       if (countryIdEl) {
         countryIdEl.onchange = async () => {
           const id = currentCountryId();
-          renderItemTitlePacks(id, id === 'us' ? 'titulosEUA' : 'titulospadraobr');
+          renderItemTitlePacks(id, id === 'us' ? 'titulosEUA' : 'tituloscampeoes');
           globalCitiesSelected = [];
           await loadCitiesCatalog(id);
         };
@@ -2375,8 +2375,8 @@
                 if (!Number.isFinite(raw)) return 50;
                 return Math.max(0, Math.min(100, Math.floor(raw)));
               })(),
-              itemTitlesPack: String((itemTitlesPackEl && itemTitlesPackEl.value) || 'titulospadraobr'),
-              useItemDescriptionInAds: String((useItemDescriptionInAdsEl && useItemDescriptionInAdsEl.value) || '0') === '1',
+              itemTitlesPack: String((itemTitlesPackEl && itemTitlesPackEl.value) || 'tituloscampeoes'),
+              useItemDescriptionInAds: true,
               photoDeletePolicy: String(photoPolicyEl.value || 'after_all_working_posted'),
               publishWithProxy: String((publishWithProxyEl && publishWithProxyEl.value) || '0') === '1',
               cidadesExtrasGlobais: (() => {

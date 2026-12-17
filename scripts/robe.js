@@ -14,6 +14,7 @@ const gatewayProxy = require('./gatewayProxy.js');
 const connectLane = require('./connectLane.js');
 const serverConfig = require('./serverConfig.js');
 const itemTitleCatalog = require('./itemTitleCatalog.js');
+const descricaoComposer = require('./descricaoComposer.js');
 const { readCtConfig, normalizeCtBaseUrl } = require('./ctConfig.js');
 const robePostPublishId = require('./robePostPublishId.js');
 const robePostPublishRenew = require('./robePostPublishRenew.js');
@@ -3103,7 +3104,7 @@ async function preencherTitulo(page, titulo) {
   await robeNavigationFlow.typeText(page, inp, titulo);
   await sleep(jitter(120, 200));
   const val = await page.evaluate(el => el.value, inp);
-  if (!val || !String(val).trim()) throw new Error('Falha ao preencher Título (value vazio).');
+  if (String(val || '').trim() !== String(titulo).trim()) throw new Error('Falha ao conferir Título (value diferente).');
 }
 
 // Preenche Preço 0 e confere; Avançar/Publicar ficam após Localização.
@@ -3128,18 +3129,7 @@ async function preencherPreco(page) {
 }
 
 async function preencherDescricaoItem(page) {
-  let arquivo = path.join(__dirname, '..', 'dados', 'descricaoItens.json');
-  try {
-    if (serverConfig && typeof serverConfig.resolveItemDescriptionPath === 'function') {
-      arquivo = serverConfig.resolveItemDescriptionPath();
-    }
-  } catch {}
-  const arr = readJsonSafe(arquivo, []);
-  let descricao = '';
-  if (Array.isArray(arr) && arr.length) {
-    descricao = String(arr[Math.floor(Math.random() * arr.length)] || '').trim();
-  }
-  if (!descricao) return { ok: false, reason: 'no_descriptions' };
+  const descricao = await descricaoComposer.nextDescription();
 
   const tx = await findTextareaByLabel(page, 'Descrição', 7000);
   let el = tx;
@@ -3184,10 +3174,10 @@ async function preencherDescricaoItem(page) {
   await robeNavigationFlow.typeText(page, el, descricao);
   await sleep(jitter(120, 220));
 
-  // validação simples: tem algum texto
+  // Confirm the complete selected description, not merely a nonempty textarea.
   const got = await page.evaluate(e => (e.value || '').trim(), el).catch(()=> '');
-  if (!got) return { ok: false, reason: 'desc_empty_after_type' };
-  return { ok: true, len: got.length };
+  if (got !== descricao.trim()) return { ok: false, reason: 'desc_value_unconfirmed' };
+  return { ok: true, len: got.length, catalog: descricaoComposer.FILE };
 }
 
 function _normCategory(s) {
@@ -5063,29 +5053,17 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         completedFields.add('condition');
       },
       description: async () => {
-        let useItemDescriptionInAds = false;
-        try {
-          const cfgDesc = serverConfig.readServerConfigEffective();
-          useItemDescriptionInAds = !!(cfgDesc && cfgDesc.robe && cfgDesc.robe.useItemDescriptionInAds === true);
-        } catch {}
-        if (useItemDescriptionInAds) {
-          await waitBeforeComposeAction(composePlan, 'before_description', { nome, attId, page });
-          const descRes = await preencherDescricaoItem(page);
-          if (!descRes || descRes.ok !== true) {
-            throw new Error(`descricao_item_falhou:${String((descRes && descRes.reason) || 'unknown')}`);
-          }
-          stepLog.appendJSONL(nome, 'robe', {
-            attempt: attId,
-            step: 'description_ok',
-            len: Number(descRes.len || 0) || null
-          });
-        } else {
-          stepLog.appendJSONL(nome, 'robe', {
-            attempt: attId,
-            step: 'description_skipped',
-            reason: 'config_disabled'
-          });
+        await waitBeforeComposeAction(composePlan, 'before_description', { nome, attId, page });
+        const descRes = await preencherDescricaoItem(page);
+        if (!descRes || descRes.ok !== true) {
+          throw new Error(`descricao_item_falhou:${String((descRes && descRes.reason) || 'unknown')}`);
         }
+        stepLog.appendJSONL(nome, 'robe', {
+          attempt: attId,
+          step: 'description_ok',
+          len: Number(descRes.len || 0) || null,
+          catalog: descRes.catalog
+        });
         completedFields.add('description');
       }
     }, { onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row }) });
