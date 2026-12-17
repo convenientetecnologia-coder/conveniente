@@ -895,115 +895,44 @@ async function confirmAuthApp(page, nome) {
   return { ok: true, outcome: 'auth_app_ok', codeSubmitted: true };
 }
 
-async function clickLabeled(page, labels, { forbid = [] } = {}) {
-  return page.evaluate((wanted, blocked) => {
-    function n(s) {
-      try { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase(); }
-      catch { return String(s || '').toLowerCase().trim(); }
-    }
-    function pressable(el) {
-      let cur = el;
-      while (cur && cur !== document.body) {
-        const role = (cur.getAttribute && cur.getAttribute('role')) || '';
-        const tag = (cur.tagName || '').toLowerCase();
-        const text = n(cur.innerText || cur.getAttribute('aria-label') || '');
-        if (blocked.some((b) => text.includes(b))) break;
-        if (tag === 'button' || tag === 'a' || role === 'button' || role === 'radio' || tag === 'label') return cur;
-        cur = cur.parentElement;
-      }
-      return el;
-    }
-    const nodes = Array.from(document.querySelectorAll('button, [role="button"], [role="radio"], label, div, span, a'));
-    const hits = [];
-    for (const el of nodes) {
-      if (el.disabled) continue;
-      const text = n(el.getAttribute('aria-label') || el.innerText || el.textContent || '');
-      if (!text) continue;
-      if (blocked.some((b) => text.includes(b))) continue;
-      const exact = wanted.some((w) => text === w);
-      const partial = wanted.some((w) => text.includes(w));
-      if (!exact && !partial) continue;
-      const target = pressable(el);
-      const r = target.getBoundingClientRect();
-      if (r.width < 20 || r.height < 12) continue;
-      const role = (target.getAttribute && target.getAttribute('role')) || '';
-      hits.push({ el: target, area: r.width * r.height, exact, choice: role === 'radio' || role === 'button' });
-    }
-    if (!hits.length) return false;
-    hits.sort((a, b) => (a.choice === b.choice ? a.area - b.area : (a.choice ? -1 : 1)));
-    try { hits[0].el.click(); return true; } catch { return false; }
-  }, labels, forbid).catch(() => false);
-}
-
 function otherDeviceApprovalText(text) {
-  const t = String(text || '');
-  return t.includes('verifique suas notificacoes')
-    || t.includes('verifique seu outro dispositivo')
-    || t.includes('abra a notificacao no seu outro dispositivo')
-    || t.includes('aguardando aprovacao')
-    || t.includes('notificacao em outro dispositivo')
-    || t.includes('notificacao no seu outro dispositivo')
-    || t.includes('check your notifications')
-    || t.includes('check your other device')
-    || t.includes('waiting for approval');
+  const t = String(text || '').replace(/\s+/g,' ');
+  if (/escolha (?:como|um metodo)|choose (?:how|a method)|select a (?:login |verification )?method/.test(t)) return false;
+  return /(?:verifique|confira|abra|aprove|confirme) (?:[^.!?]{0,65} )?outro (?:dispositivo|aparelho|celular)/.test(t) ||
+    /(?:enviamos|enviada) (?:uma )?notificacao (?:[^.!?]{0,40} )?outro (?:dispositivo|aparelho|celular)/.test(t) ||
+    /(?:check|open|approve|confirm) (?:[^.!?]{0,65} )?(?:other|another) device/.test(t) ||
+    /sent (?:a )?notification (?:[^.!?]{0,40} )?(?:other|another) device/.test(t);
 }
 
-function verificationHoldUrl(url) {
-  return /two_step_verification|\/two_factor\/|\/auth_platform\//i.test(String(url || ''));
+function verificationHoldUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && /(^|\.)(facebook|messenger)\.com$/.test(url.hostname) &&
+      /^\/(two_step_verification|two_factor|auth_platform|checkpoint|login)(?:[/.]|$)/i.test(url.pathname);
+  } catch { return false; }
 }
 
-async function leaveOtherDeviceApproval(page, nome) {
+async function leaveOtherDeviceApproval(page) {
   const until = Date.now() + 20000;
-  let otherDevice = false;
-  let lastUrl = '';
-  let stableSince = 0;
+  let lastUrl = null, stableSince = 0, observedSince = null;
   while (Date.now() < until) {
-    if (await markAuthField(page)) return { ok: true, skipped: true };
-    const text = await pageText(page);
     const url = pageUrl(page);
-    if (url !== lastUrl) {
-      lastUrl = url;
-      stableSince = Date.now();
-    }
-    const settled = stableSince && (Date.now() - stableSince) >= 1500;
-    if (otherDeviceApprovalText(text)) {
-      otherDevice = true;
-      if (settled) break;
-    }
-    if (!verificationHoldUrl(url) && !otherDevice && settled) return { ok: true, skipped: true };
-    await sleep(400);
-  }
-  if (await markAuthField(page)) return { ok: true, skipped: true };
-  if (!otherDevice && !otherDeviceApprovalText(await pageText(page))) return { ok: true, skipped: true };
-
-  const man = await manifestStore.read(String(nome || '')).catch(() => null);
-  if (!readTotpSecret(man)) {
-    logger.warn('[LOGIN][pc] pediu aprovação em outro aparelho e a conta não tem a chave. Paro.', { nome });
-    return { ok: false, error: 'auth_app_no_secret' };
-  }
-
-  const opened = await clickLabeled(page, ['tentar outra forma', 'try another way']);
-  if (!opened) return { ok: false, error: 'other_device_no_switch' };
-  await sleep(1500);
-
-  const picked = await clickLabeled(page, ['app de autenticacao', 'authentication app', 'authenticator app'], {
-    forbid: ['notificacao em outro dispositivo', 'notification on another device', 'another device']
-  });
-  if (!picked) return { ok: false, error: 'other_device_no_app' };
-  await sleep(400);
-
-  const continued = await clickContinue(page);
-  if (!continued) return { ok: false, error: 'other_device_no_continue' };
-
-  const codeUntil = Date.now() + 15000;
-  while (Date.now() < codeUntil) {
-    if (await markAuthField(page)) {
-      logger.info('[LOGIN][pc] saí da aprovação em outro aparelho e abri o app de autenticação.', { nome });
-      return { ok: true, switched: true };
+    if (url !== lastUrl) { lastUrl = url; stableSince = Date.now(); observedSince = null; }
+    if (await markAuthField(page)) return { ok: true, skipped: true };
+    const authPage = verificationHoldUrl(url);
+    if (authPage && otherDeviceApprovalText(await pageText(page)) && pageUrl(page) === url) {
+      if (observedSince === null) observedSince = Date.now();
+      if (Date.now() - observedSince >= 1500) {
+        return { ok:false, error:'other_device_approval_required', terminal:'other_device_approval_required' };
+      }
+    } else {
+      observedSince = null;
+      if (!authPage && Date.now() - stableSince >= 1500) return { ok:true, skipped:true };
     }
     await sleep(400);
   }
-  return { ok: false, error: 'auth_app_code_failed' };
+  if (observedSince !== null) return {ok:false, error:'account_security:security_step_unconfirmed', terminal:'account_security:security_step_unconfirmed'};
+  return {ok:true, skipped:true};
 }
 
 async function passAuthenticatorCode(page, nome) {
@@ -1161,7 +1090,7 @@ async function attemptCredentialRelogin(page, nome, { login, password, onProgres
 async function finishCredentialLogin(page, nome, { onProgress, welcomeProgress, submitted, entry }) {
   require('./interactionLease').assert(page);
   const switched = await leaveOtherDeviceApproval(page, nome);
-  if (switched && switched.ok === false) return { ok: false, error: switched.error || 'other_device_switch_failed' };
+  if (switched && switched.ok === false) return switched;
   const auth = await passAuthenticatorCode(page, nome);
   if (auth?.asked) await onProgress({ stage: 'two_factor', twoFactorAttempted: true, twoFactorCodeSubmitted: auth.codeSubmitted === true });
   if (auth && auth.error === 'auth_app_no_secret') return { ok: false, error: 'auth_app_no_secret' };

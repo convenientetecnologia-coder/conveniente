@@ -10,7 +10,7 @@ function manualRetry(want){
 }
 function restriction(error){
  if(error==='login_confirmation_limit_reached'||error==='auth_app_no_secret')return 'login_required';
- if(error==='other_device_no_switch')return 'device_confirmation';
+ if(['other_device_approval_required','other_device_no_switch','other_device_no_app','other_device_no_continue'].includes(error))return 'device_confirmation';
  if(require('./passwordRenewal').required(error))return 'password_change_required';
  if(require('./stockProvisionRetry').isTransient(error))return null;
  const e=String(error||'').toLowerCase();

@@ -7,7 +7,7 @@ const labels = {
   continue: 'Login: continuar', continue_loading: 'Login: carregando após continuar', password: 'Login: senha', credentials: 'Login: e-mail e senha',
   verifying: 'Login: aguardando confirmação de entrada', welcome_loading: 'Login: concluindo boas-vindas', technical_wait: 'Login: falha técnica',
   confirmation_limit: 'Login: sem confirmação após o último envio', attempt_limit: 'Login: limite de tentativas atingido',
-  whatsapp_confirmation: 'Confirmar WhatsApp', other_device: 'Login: aprovar em outro dispositivo',
+  whatsapp_confirmation: 'Confirmar WhatsApp', other_device: 'Login: confirmação em outro aparelho',
   authenticator_unavailable: 'Login: autenticador indisponível para esta conta',
   password_rejected: 'Login: senha rejeitada', credentials_rejected: 'Login: dados rejeitados',
   missing_credentials: 'Login: dados ausentes', incomplete: 'Login: tentativa não concluída',
@@ -46,9 +46,10 @@ function summarize(profile) {
 
   if (flow.stage === 'verified' && !p.loginRequired && !p.loginRemediateFailed) return null;
   let key = flow.stage;
+  if (require('../public/login-device-review').applies(p)) key='other_device';
   if (key === 'incomplete') {
     if (flow.error === 'login_confirmation_limit_reached') key = 'confirmation_limit';
-    else if (flow.error === 'other_device_no_switch') key = 'other_device';
+    else if (['other_device_approval_required','other_device_no_switch','other_device_no_app','other_device_no_continue'].includes(flow.error)) key = 'other_device';
     else if (flow.error === 'auth_app_no_secret') key = 'authenticator_unavailable';
     else if (['whatsapp_confirm','still_login_required:whatsapp_confirm'].includes(flow.error)) key = 'whatsapp_confirmation';
     else if (flow.error === 'login_attempt_budget' || (p.loginRemediateFailed && p.loginRemediateFailedReason === 'login_attempt_budget' && ['still_login_required:login_form','still_login_required:login_wall'].includes(flow.error))) key = 'attempt_limit';

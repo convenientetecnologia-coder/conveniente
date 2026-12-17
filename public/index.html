@@ -341,6 +341,7 @@
     <div id="listaPerfis" class="list"></div>
   </div>
   <script src="app.js"></script>
+  <script src="/login-device-review.js?v=1"></script>
   <script>
     // Lock para impedir múltiplos comandos em massa simultâneos — fortalece UX com fluxo único!
     let startAllLock = false;
@@ -388,6 +389,9 @@
     }
 
     // ====== ENTERPRISE: estado final único por conta (mutuamente exclusivo) ======
+    function hasOtherDeviceReview(p) {
+      return typeof LoginDeviceReview !== 'undefined' && LoginDeviceReview.applies(p);
+    }
     function classifyAccountFinal(p, robes) {
       try {
         p = (p && typeof p === 'object') ? p : {};
@@ -447,6 +451,7 @@
           };
         }
 
+        if(hasOtherDeviceReview(p))return {kind:'login',label:LoginDeviceReview.label,cls:'warn',title:'Aguardando a aprovação do titular no aparelho indicado.'};
         if(p.loginStatus)return {kind:p.loginStatus.cls==='bad'?'login_failed':'login',label:p.loginStatus.label,cls:p.loginStatus.cls,title:p.loginStatus.error||p.loginStatus.entry||''};
 
         // 2) LoginRequired é guarda-chuva; loginReason define o subtipo final
@@ -3347,7 +3352,7 @@
 
         // Pills (mantenha como já está, apenas reaproveite o código existente a partir daqui)
         titleRow.append(buildPill('Navegador '+(p.active?'Ativo':'Inativo'), p.active?'good':'bad'));
-        if (!p.captchaCheckpoint && !p.accountCodeEmail && p.loginStatus?.key!=='awaiting_new_password') titleRow.append(buildPill(p.provisioningResult?.reason==='cadastro_attempts_exhausted' ? 'Cadastro: não conseguiu 5 vezes' : p.provisioningResult?.state==='failed' ? 'Cadastro: falha técnica' : p.provisioningResult?.state==='blocked' ? 'Cadastro: '+({login_required:'login necessário',identity_required:'identidade necessária',two_factor:'duas etapas',captcha_checkpoint:'verificação necessária',banned:'conta restrita',whatsapp_confirm:'confirmar WhatsApp',appeal_submitted:'recurso em análise',marketplace_disabled:'marketplace',messenger_pin:'PIN do Messenger'}[p.provisioningResult.reason]||'requer verificação') : p.provisioningPending ? 'Cadastro pendente' : 'Virtus '+(p.virtusOnline?'Online':'Offline'), p.virtusOnline && !p.provisioningPending && !['blocked','failed'].includes(p.provisioningResult?.state)?'good':'bad'));
+        if (!p.captchaCheckpoint && !p.accountCodeEmail && p.loginStatus?.key!=='awaiting_new_password' && !hasOtherDeviceReview(p)) titleRow.append(buildPill(p.provisioningResult?.reason==='cadastro_attempts_exhausted' ? 'Cadastro: não conseguiu 5 vezes' : p.provisioningResult?.state==='failed' ? 'Cadastro: falha técnica' : p.provisioningResult?.state==='blocked' ? 'Cadastro: '+({login_required:'login necessário',identity_required:'identidade necessária',two_factor:'duas etapas',captcha_checkpoint:'verificação necessária',banned:'conta restrita',whatsapp_confirm:'confirmar WhatsApp',appeal_submitted:'recurso em análise',marketplace_disabled:'marketplace',messenger_pin:'PIN do Messenger'}[p.provisioningResult.reason]||'requer verificação') : p.provisioningPending ? 'Cadastro pendente' : 'Virtus '+(p.virtusOnline?'Online':'Offline'), p.virtusOnline && !p.provisioningPending && !['blocked','failed'].includes(p.provisioningResult?.state)?'good':'bad'));
         if (p.robeMode === 'veiculos') titleRow.append(buildPill('Modo: Veículos', 'info'));
         else titleRow.append(buildPill('Modo: Itens', 'info'));
         const gatewayPills = buildGatewayProxyPills(p);
@@ -3406,7 +3411,7 @@
           }
 
           // Pill — Por que não abriu (whyNotOpen)
-          if (!p.captchaCheckpoint && !p.accountCodeEmail && typeof p.whyNotOpen === "string" && p.whyNotOpen.length > 0) {
+          if (!p.captchaCheckpoint && !p.accountCodeEmail && !hasOtherDeviceReview(p) && typeof p.whyNotOpen === "string" && p.whyNotOpen.length > 0) {
             const whyPill = buildPill(`Por que não abriu: ${p.whyNotOpen}`, 'bad');
             whyPill.title = `Motivo registrado pelo sistema para não abrir o navegador.`;
             titleRow.append(whyPill);

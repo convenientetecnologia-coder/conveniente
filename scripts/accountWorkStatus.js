@@ -1,9 +1,9 @@
 'use strict';
-function assess({ctrl,want={},flags={},loginFlow,authenticatedAt=0,batchHeld=false,now=Date.now()}={}){
+function assess({ctrl,want={},flags={},loginFlow,stockAccountId,authenticatedAt=0,batchHeld=false,now=Date.now()}={}){
  const session=ctrl?.browser?.__ctVirtusProxy,snapshot=session?.snapshot()||null;
  const inbox=snapshot?.lastInbox;
  const proofAt=Math.max(Number(authenticatedAt)||0,inbox?.ok===true?Number(inbox.at)||0:0);
- const loginStatus=require('./loginFlowState').summarize({...flags,loginFlow,authenticatedAt:proofAt});
+ const loginStatus=require('./loginFlowState').summarize({...flags,loginFlow,stockAccountId,provisioningPending:want.provisioningPending,provisioningResult:want.provisioningResult,authenticatedAt:proofAt});
  let reason=null;
  if(!ctrl)reason='browser_closed';
  else if(want.provisioningPending||['blocked','failed'].includes(want.provisioningResult?.state))reason='cadastro_unresolved';

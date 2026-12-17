@@ -14535,7 +14535,7 @@ const handlers = {
               return {ok:false,error:'login_confirmation_limit_reached'};
             }
           }
-          if (['other_device_no_switch','auth_app_no_secret'].includes(driven?.error)) return {ok:false,error:driven.error};
+          if (['other_device_no_switch','auth_app_no_secret'].includes(driven?.error) || driven?.terminal==='other_device_approval_required') return {ok:false,error:driven.error};
           if(driven?.ok!==true&&require('./stockProvisionRetry').isTransient(driven?.error))throw Error(driven.error);
           if(['password_rejected','credentials_rejected'].includes(driven?.error))return {ok:false,error:driven.error};
           if (driven && driven.terminal) {
@@ -18415,7 +18415,7 @@ const robeSessionSummary = await (async () => {
   }
 })();
 
-const accountWork=require('./accountWorkStatus').assess({ctrl:controllers.get(nome),want:desiredSnap?.perfis?.[nome]||{},flags:{...man?.accountFlags,loginRequired,loginReason,loginRemediateFailed,loginRemediateFailedReason},loginFlow:man?.loginFlow,authenticatedAt:man?.lastRobeSubmission?.confirmedAt,batchHeld:require('./proxyOpenBatch').holds(nome)});
+const accountWork=require('./accountWorkStatus').assess({ctrl:controllers.get(nome),want:desiredSnap?.perfis?.[nome]||{},flags:{...man?.accountFlags,loginRequired,loginReason,loginRemediateFailed,loginRemediateFailedReason},loginFlow:man?.loginFlow,stockAccountId,authenticatedAt:man?.lastRobeSubmission?.confirmedAt,batchHeld:require('./proxyOpenBatch').holds(nome)});
 perfis.push({
   nome,
   label: p.label || null,
