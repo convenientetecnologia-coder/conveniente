@@ -25,6 +25,30 @@ test('explicit human inspection can read a direct browser without navigation or 
  assert.equal(r.observed.text,undefined);assert.equal(r.screenshotBase64,undefined);
  assert.equal((await require('./browserInspection').inspect({browser,summaryOnly:true,allowDirectHuman:false})).error,'inspection_requires_proxy_session');
 });
+test('real Chrome: email and password fields remain login even when footer text mentions codes and channels',async()=>{
+ const browser=await require('puppeteer').launch({headless:true,args:['--no-sandbox']});
+ try{
+  const page=await browser.newPage();await page.setRequestInterception(true);page.on('request',r=>r.respond({status:200,contentType:'text/html; charset=utf-8',body:'<body></body>'}));
+  await page.goto('https://www.facebook.com/login.php');
+  for(const heading of ['Entrar no Facebook','Verifique seu email','Escolha uma forma de confirmar sua identidade']){
+   await page.setContent(`<h1>${heading}</h1><form id="login_form"><label>E-mail ou telefone<input name="email" type="text"></label><label>Senha<input name="pass" type="password"></label><button>Entrar</button></form><footer>Receber código por email SMS e WhatsApp</footer>`);
+   assert.equal((await page.evaluate(gate.inspect)).state,'none',heading);
+   assert.equal((await require('./browser').detectLoginRequired(page)).reason,'login_form',heading);
+  }
+  await page.setContent('<h1>Digite sua senha</h1><form id="login_form"><input name="pass" type="password"><button>Entrar</button></form><footer>Receber código por email SMS e WhatsApp</footer>');
+  assert.equal((await page.evaluate(gate.inspect)).state,'none');
+  await page.setContent('<h1>Digite o código de autenticação do seu aplicativo</h1><input name="approvals_code" autocomplete="one-time-code"><footer>E-mail telefone SMS e WhatsApp como outras opções</footer>');
+  assert.equal((await page.evaluate(gate.inspect)).state,'none','authenticator input stays with the 2FA driver');
+  await page.goto('https://www.facebook.com/messages/');
+  for(const grid of [true,false]){
+   await page.setContent(`<h1>Conversa com cliente</h1><section ${grid?'role="grid"':''}><article role="row"><h2>Verifique seu email</h2><p>Me chame no WhatsApp ou SMS e envie o código por email</p></article><div contenteditable="true" role="textbox"></div></section>`);
+   assert.equal((await page.evaluate(gate.inspect)).state,'none','customer conversation is not an account verification form');
+  }
+  await page.goto('https://www.facebook.com/checkpoint/123/');
+  await page.setContent('<h1>Escolha uma forma de confirmar sua identidade</h1><label><input type="radio">WhatsApp</label><label><input type="radio">SMS</label><button>Continuar</button>');
+  const channels=await page.evaluate(gate.inspect);assert.equal(channels.state,'code');assert.equal(channels.phone,true);assert.equal(channels.whatsapp,true);
+ }finally{await browser.close()}
+});
 test('real Chrome: Continue and WhatsApp/SMS/email pages outrank generic checkpoint text; empty frames are not evidence',async()=>{
  const browser=await require('puppeteer').launch({headless:true,args:['--no-sandbox']});
  try{

@@ -10,18 +10,27 @@ function inspect(){
  const protect=!social&&headings.some(t=>/proteja sua conta para continuar usando o facebook|secure your account to continue using facebook/.test(t))&&/detectamos atividade suspeita|we detected suspicious activity/.test(text);
  const security=protect||headings.some(t=>prompt.test(t))||(!social&&prompt.test(text)&&/restringimos sua conta|pode ter sido (?:invadida|hackeada)|provar que esta conta|belongs to you/.test(text));
  const gateText=dialog?norm(dialog.innerText):!social?text:headings.join(' ');
- const newPassword=/agora crie uma nova senha|inserir nova senha|(?:now )?create a new password/.test(gateText);
+ const headingText=headings.join(' ');
+ const inputs=[...document.querySelectorAll('input')].filter(visible);
+ const hasPassword=inputs.some(e=>e.type==='password');
+ const hasLogin=inputs.some(e=>['email','tel'].includes(e.type)||/email|e-mail|telefone|phone|login|username/.test(norm([e.name,e.placeholder,e.autocomplete,e.getAttribute?.('aria-label')].join(' '))));
+ // Credential fields outrank every incidental mention of email/phone/code in
+ // footer text, recovery links or scripts. Let the native login driver own it.
+ if(hasPassword&&hasLogin)return {state:'none'};
+ const newPassword=/(?:agora )?crie (?:uma )?nova senha|inserir nova senha|(?:now )?create a new password/.test(headingText);
  if(!social&&newPassword&&(/(?:sua )?(?:antiga|old) senha|senha.{0,30}nao e mais segura|old password|no longer secure|salvar alteracoes|save changes/.test(gateText)||[...document.querySelectorAll('input[type="password"]')].some(visible)))return {state:'password',reason:'password_change_required'};
- if(!social&&/verifique seu email|verifique seu e-mail|check your email|confirm your email/.test(text)&&/codigo|code/.test(text)&&[...document.querySelectorAll('input')].some(visible))return {state:'code',email:true,reason:'account_code_email'};
- const channelChoice=!social&&/codigo|code/.test(gateText)&&/whatsapp|\bsms\b|e-?mail/.test(gateText)&&[...document.querySelectorAll('input,[role="radio"]')].some(visible);
- const verification=security||channelChoice||!social&&/escolha uma forma de confirmar sua identidade|confirme sua identidade|confirmar sua identidade|choose a way to confirm|confirm your identity|verify your identity/.test(headings.join(' '));
+ const choiceHeading=/escolha uma forma de confirmar sua identidade|escolha.{0,40}(?:receber|codigo)|como.{0,40}receber.{0,25}codigo|choose a way to confirm|choose.{0,40}(?:receive|code)/.test(headingText);
+ const codeHeading=/verifique seu e-?mail|check your email|confirm your email|verifique seu telefone|codigo.{0,70}(?:enviamos|sms|whatsapp|e-?mail|telefone)|(?:sms|whatsapp|e-?mail|telefone).{0,70}codigo/.test(headingText);
+ const otp=inputs.some(e=>e.type!=='password'&&!['email','tel'].includes(e.type)&&(/one-time-code|code|codigo|approvals|confirmation/.test(norm([e.name,e.placeholder,e.autocomplete,e.getAttribute?.('aria-label')].join(' ')))||codeHeading));
+ const verification=security||!social&&(choiceHeading||codeHeading||/confirme sua identidade|confirmar sua identidade|confirm your identity|verify your identity/.test(headingText));
  if(verification&&/selfie.{0,50}video|video.{0,50}selfie|grave (?:um|uma).{0,25}video/.test(gateText))return {state:'selfie',reason:'identity_confirm_selfie'};
- if(verification&&/codigo|code/.test(gateText)){
-  const options=social&&!dialog?[]:[...(dialog||document).querySelectorAll('button,[role="button"],label,[role="radio"],li')].filter(visible).map(e=>norm(e.innerText));
-  const codeControls=[...(dialog||document).querySelectorAll('input,[role="radio"]')].some(visible);
-  const phone=options.some(t=>/codigo|code/.test(t)&&/telefone|phone|\bsms\b/.test(t))||codeControls&&/(?:telefone|phone|\bsms\b).{0,80}(?:codigo|code)|(?:codigo|code).{0,80}(?:telefone|phone|\bsms\b)/.test(gateText);
-  const whatsapp=options.some(t=>/codigo|code/.test(t)&&/whatsapp/.test(t))||codeControls&&/whatsapp.{0,80}(?:codigo|code)|(?:codigo|code).{0,80}whatsapp/.test(gateText);
-  const email=options.some(t=>/codigo|code/.test(t)&&/e-?mail/.test(t))||codeControls&&/e-?mail.{0,80}(?:codigo|code)|(?:codigo|code).{0,80}e-?mail/.test(gateText);
+ if(verification&&(choiceHeading||codeHeading)){
+  const scope=dialog||document;
+  const options=social&&!dialog?[]:[...scope.querySelectorAll('button,[role="button"],label,[role="radio"]')].filter(visible).map(e=>norm(e.innerText));
+  const radios=!(social&&!dialog)&&[...scope.querySelectorAll('input[type="radio"],[role="radio"]')].some(visible);
+  const phone=choiceHeading&&options.some(t=>(radios||/codigo|code/.test(t))&&/telefone|phone|\bsms\b/.test(t))||otp&&codeHeading&&/telefone|phone|\bsms\b/.test(headingText);
+  const whatsapp=choiceHeading&&options.some(t=>(radios||/codigo|code/.test(t))&&/whatsapp/.test(t))||otp&&codeHeading&&/whatsapp/.test(headingText);
+  const email=choiceHeading&&options.some(t=>(radios||/codigo|code/.test(t))&&/e-?mail/.test(t))||otp&&codeHeading&&/e-?mail/.test(headingText);
   if(phone||whatsapp||email)return {state:'code',phone,whatsapp,...(email?{email:true}:{}),reason:phone&&whatsapp?'account_code_phone_whatsapp':phone?'account_code_phone':whatsapp?'account_code_whatsapp':'account_code_email'};
  }
  const starts=['comecar','iniciar etapas de seguranca','get started','start security steps','continuar','continue'];
