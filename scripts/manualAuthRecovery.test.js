@@ -16,6 +16,16 @@ test('only successful manual flow queues work after the cadastro browser is clos
   assert.deepEqual(calls,enabled&&ok?['closed','queued','audit']:['closed']);assert.equal(result.workQueued,enabled&&ok?true:undefined);assert.equal(result.online,undefined);
  }
 });
+test('only an explicit permitted manual round clears CAPTCHA, preserves evidence and requires new submission',()=>{
+ const want={humanHold:true,manualHuman:{source:'operator',token:'old'},provisioningResult:{state:'blocked',reason:'captcha_checkpoint'}};
+ const man={login:'fixture',password:'fixture',configuredAt:null,accountFlags:{captchaCheckpoint:true,captchaCheckpointReason:'recaptcha_enterprise',loginAttemptCount:3},loginFlow:{stage:'verifying',submittedAt:100}};
+ assert.throws(()=>recovery.prepare(want,man,200),/restricted/);
+ const next=recovery.prepare(want,man,200,{allowCaptcha:true});
+ assert.equal(next.manifest.accountFlags.captchaCheckpoint,undefined);assert.equal(next.manifest.accountFlags.captchaCheckpointReason,undefined);
+ assert.equal(next.manifest.accountFlags.loginAttemptCount,0);assert.equal(next.manifest.loginFlow,undefined);assert.equal(next.manifest.password,man.password);
+ assert.equal(next.manifest.manualAuthRecovery.previousCaptcha,true);assert.equal(next.desired.provisioningPreviousResult,want.provisioningResult);assert.equal(next.desired.manualHuman,null);
+ for(const f of ['banned','identityRequired','accountCodeEmail','accountCodePhone','whatsappConfirm'])assert.throws(()=>recovery.prepare({}, {accountFlags:{[f]:true}},200,{allowCaptcha:true}),/restricted/);
+});
 test('failure to close the cadastro browser or remaining pending state cannot release automation',async()=>{
  let active=false;const result={ok:true};await assert.rejects(recovery.finish(result,{enabled:true,close:async()=>{throw Error('close_unconfirmed')},release:async()=>active=true}),/close_unconfirmed/);assert.equal(active,false);assert.equal(result.workQueued,undefined);
  await assert.rejects(recovery.finish(result,{enabled:true,close:async()=>{},release:async()=>recovery.release({provisioningPending:true})}),/not_verified/);assert.equal(result.workQueued,undefined);

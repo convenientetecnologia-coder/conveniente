@@ -905,6 +905,16 @@ module.exports = (app, workerClient, fileStore) => {
     }
   });
 
+  // Latest bounded evidence, captured before terminal closure. Never executes login.
+  app.get('/api/perfis/:nome/auth-challenge-evidence', async (req, res) => {
+    try{
+      assertPerfilExists(fileStore,req.params.nome);
+      const evidence=require('./authChallengeEvidence').read(req.params.nome);
+      res.set('Cache-Control','no-store');
+      return res.json(evidence?{ok:true,evidence}:{ok:false,error:'authentication_evidence_not_recorded'});
+    }catch(error){return res.json({ok:false,error:String(error.message||error)})}
+  });
+
   // Criar perfil (POST) { cidade, cookies, login?, password? }
   app.post('/api/perfis', async (req, res) => {
     logger.info('POST /api/perfis chamada', {});

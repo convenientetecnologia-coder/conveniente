@@ -2836,6 +2836,14 @@ async function setCaptchaCheckpointFlag(nome, { reason = '', source = '', url = 
     const prev = await readAccountFlags(nome).catch(() => null);
     if(prev&&(prev.accountCodeEmail||prev.accountCodePhone||prev.accountCodeWhatsapp||prev.whatsappConfirm||prev.passwordChangeRequired))return {marked:false,error:'specific_security_requirement'};
     already = !!(prev && prev.captchaCheckpoint === true);
+    if(!already){
+      try{
+        const ctrl=controllers.get(nome),manifest=await manifestStore.read(nome);
+        const proof=await require('./authChallengeEvidence').capture({nome,browser:ctrl?.browser,reason,manifest,
+          assertHealthy:()=>ctrl?.browser?.__ctCadastroProxy?.assertHealthy()});
+        provisionAudit.append({ts:Date.now(),event:'captcha_dom_evidence_saved',nome,evidenceAt:proof.at,roundAt:proof.roundAt,submittedAt:proof.submittedAt,submittedThisRound:proof.submittedThisRound,visibleChallenge:!!proof.challenge,image:!!proof.screenshotBase64});
+      }catch(error){provisionAudit.append({ts:Date.now(),event:'captcha_dom_evidence_failed',nome,error:String(error.message||error).slice(0,160)});}
+    }
     if (already && browserHelper.isMarketplaceDocCheckpointUrl(prev && prev.captchaCheckpointUrl)) {
       await clearAccountFlags(nome, ['captchaCheckpoint']);
       return;
@@ -14191,13 +14199,14 @@ const handlers = {
       if(manualAuthRecovery===true){
         if(!/^admin_configure:/.test(String(operator||'')))return {ok:false,error:'manual_auth_recovery_operator_required'};
         const desired=readJsonFile(desiredPath,{perfis:{}}),manifest=await manifestStore.read(nome);
-        const recovery=require('./manualAuthRecovery').prepare(desired.perfis?.[nome],manifest);
+        const recovery=require('./manualAuthRecovery').prepare(desired.perfis?.[nome],manifest,Date.now(),{allowCaptcha:true});
         const current=controllers.get(nome);
         await current?.browser?.__ctVirtusProxy?.leaveHuman();
         if(current){current.humanControl=false;current.trabalhando=false;delete current._proxyHumanPrevious;}
-        await manifestStore.update(nome,m=>({...m,accountFlags:{...(m.accountFlags||{}),loginAttemptCount:0},manualAuthRecovery:recovery.manifest.manualAuthRecovery}));
+        await manifestStore.update(nome,m=>require('./manualAuthRecovery').prepare(desired.perfis?.[nome],m,recovery.manifest.manualAuthRecovery.at,{allowCaptcha:true}).manifest);
+        try{invalidateAccountFlagsCache(nome)}catch{}
         robeMeta[nome]=robeMeta[nome]||{};robeMeta[nome].loginAttemptCount=0;
-        await fileStore.withDesiredFileLockUpdate(d=>{d.perfis=d.perfis||{};d.perfis[nome]=require('./manualAuthRecovery').prepare(d.perfis[nome],manifest).desired;return d});
+        await fileStore.withDesiredFileLockUpdate(d=>{d.perfis=d.perfis||{};d.perfis[nome]=require('./manualAuthRecovery').prepare(d.perfis[nome],manifest,recovery.manifest.manualAuthRecovery.at,{allowCaptcha:true}).desired;return d});
         provisionAudit.append({ts:Date.now(),event:'manual_auth_recovery_begin',nome,previousAttempts:recovery.previousAttempts});
       }
       await recordLoginFlow(nome,{stage:'queued'});await recordLoginFlow(nome,{stage:'waiting_proxy'});
