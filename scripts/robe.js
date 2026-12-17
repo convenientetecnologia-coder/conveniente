@@ -318,6 +318,14 @@ async function waitBeforeComposeAction(plan, phase, { nome = '', attId = '', pag
   if (page) {
     let observed;
     try {
+      if (phase === 'before_description' || phase === 'before_location') {
+        const field = phase === 'before_description' ? 'Descrição' : 'Localização';
+        await require('./robeFormDetails').ensureField(page, field, {
+          timeoutMs: field === 'Descrição' ? 60000 : 90000,
+          allowNext: field === 'Localização',
+          onEvent: row => stepLog.appendJSONL(nome || 'system', 'robe', { attempt: attId || undefined, ...row })
+        });
+      }
       observed = await require('./robeComposeReady').ensure(page, phase);
     } catch (error) {
       observed = error.composeEvidence;
@@ -330,8 +338,19 @@ async function waitBeforeComposeAction(plan, phase, { nome = '', attId = '', pag
     }
   }
   if (!plan || !plan.enabled) return;
-  const waitMs = Math.max(0, Number((plan.slots && plan.slots[phase]) || 0));
-  if (waitMs <= 0) return;
+  const plannedMs = Math.max(0, Number((plan.slots && plan.slots[phase]) || 0));
+  // Optional pacing must leave room for up to 480 typed characters and the
+  // publication checks. Never extend the connection authority's deadline.
+  const reserveMs = 150000;
+  const availableMs = page ? require('./interactionBudget').timeout(page, plannedMs + reserveMs) : plannedMs + reserveMs;
+  const waitMs = Math.min(plannedMs, Math.max(0, availableMs - reserveMs));
+  if (waitMs <= 0) {
+    if (plannedMs > 0) {
+      try { stepLog.appendJSONL(nome || 'system', 'robe', { attempt: attId || undefined,
+        step: 'compose_pacing_skipped', phase, plannedMs, reason: 'preserve_operation_budget' }); } catch {}
+    }
+    return;
+  }
   const elapsedBeforeMs = plan.startedAt ? Math.max(0, Date.now() - plan.startedAt) : null;
   try {
     stepLog.appendJSONL(nome || 'system', 'robe', {
@@ -339,6 +358,7 @@ async function waitBeforeComposeAction(plan, phase, { nome = '', attId = '', pag
       step: 'humanize_compose_pre_action_wait',
       phase: String(phase || 'unknown'),
       waitMs,
+      plannedMs,
       elapsedBeforeMs,
       totalTargetMs: Number(plan.totalTargetMs || 0)
     });
@@ -2270,6 +2290,9 @@ async function findInputByLabel(page, labelText, timeout = 8000) {
 
 // Helper: localizar textarea por label (ex.: "Descrição")
 async function findTextareaByLabel(page, labelText, timeout = 8000) {
+  if (labelText === 'Descrição') {
+    return require('./robeFormDetails').findField(page, labelText, { timeoutMs: timeout });
+  }
   const started = Date.now();
   const xpaths = [
     `//div[.//span[normalize-space()="${labelText}"]]//textarea`,
@@ -3128,42 +3151,14 @@ async function preencherPreco(page) {
   if (!ok) throw new Error(`Preço não ficou "0" (value="${val}").`);
 }
 
-async function preencherDescricaoItem(page) {
-  const descricao = await descricaoComposer.nextDescription();
-
-  const tx = await findTextareaByLabel(page, 'Descrição', 7000);
-  let el = tx;
-  if (!el) {
-    // fallback robusto: textarea visível, priorizando seção próxima do texto "Descrição"
-    const h = await page.evaluateHandle((labelText) => {
-      const norm = s => String(s || '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g,'')
-        .trim()
-        .toLowerCase();
-      const isVisible = node => {
-        if (!node) return false;
-        const st = window.getComputedStyle(node);
-        if (!st) return false;
-        if (st.display === 'none' || st.visibility === 'hidden') return false;
-        const r = node.getBoundingClientRect();
-        return !!(r && r.width > 8 && r.height > 8);
-      };
-      const wanted = norm(labelText);
-      const spans = Array.from(document.querySelectorAll('span,div,label'))
-        .filter(n => norm(n.textContent || '') === wanted);
-      for (const s of spans) {
-        const box = s.closest('div,section,fieldset,form,label') || s.parentElement;
-        if (!box) continue;
-        const txs = Array.from(box.querySelectorAll('textarea')).filter(isVisible);
-        if (txs[0]) return txs[0];
-      }
-      const allVisible = Array.from(document.querySelectorAll('textarea')).filter(isVisible);
-      return allVisible[0] || null;
-    }, 'Descrição').catch(() => null);
-    el = h && h.asElement ? h.asElement() : null;
-  }
+async function preencherDescricaoItem(page, expectedDescription = null) {
+  const el = await findTextareaByLabel(page, 'Descrição', 60000);
   if (!el) return { ok: false, reason: 'no_textarea' };
+  const descricao = expectedDescription ?? await descricaoComposer.nextDescription();
+  const existing = await page.evaluate(e => String(e.value ?? e.textContent ?? '').trim(), el).catch(() => '');
+  if (existing === descricao.trim()) {
+    return { ok: true, len: existing.length, catalog: descricaoComposer.FILE, value: descricao, typed: false };
+  }
 
   try { await el.click({ clickCount: 1 }); } catch {}
   await sleep(jitter(100, 180));
@@ -3175,9 +3170,9 @@ async function preencherDescricaoItem(page) {
   await sleep(jitter(120, 220));
 
   // Confirm the complete selected description, not merely a nonempty textarea.
-  const got = await page.evaluate(e => (e.value || '').trim(), el).catch(()=> '');
+  const got = await page.evaluate(e => String(e.value ?? e.textContent ?? '').trim(), el).catch(()=> '');
   if (got !== descricao.trim()) return { ok: false, reason: 'desc_value_unconfirmed' };
-  return { ok: true, len: got.length, catalog: descricaoComposer.FILE };
+  return { ok: true, len: got.length, catalog: descricaoComposer.FILE, value: descricao, typed: true };
 }
 
 function _normCategory(s) {
@@ -3246,43 +3241,10 @@ async function selecionarCondicaoNovo(page) {
   });
 }
 
-// Garantir “Mais detalhes” aberto
-async function ensureMaisDetalhesAberto(page, timeout = 8000) {
-  const start = Date.now();
-  while ((Date.now() - start) < timeout) {
-    const expanded = await page.evaluate(() => {
-      const span = Array.from(document.querySelectorAll('div[role="button"] span'))
-        .find(s => (s.textContent || '').trim() === 'Mais detalhes');
-      if (!span) return 'notfound';
-      const host = span.closest('div[role="button"]');
-      if (!host) return 'notfound';
-      return host.getAttribute('aria-expanded') === 'true' ? 'open' : 'closed';
-    });
-
-    if (expanded === 'open') return true;
-
-    if (expanded === 'notfound') {
-      await page.evaluate(() => window.scrollBy(0, Math.max(250, window.innerHeight * 0.4)));
-      await sleep(150);
-    }
-
-    if (expanded === 'closed') {
-      await page.evaluate(() => {
-        const span = Array.from(document.querySelectorAll('div[role="button"] span'))
-          .find(s => (s.textContent || '').trim() === 'Mais detalhes');
-        if (!span) return;
-        const host = span.closest('div[role="button"]');
-        if (!host) return;
-        host.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
-        host.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
-        host.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-        host.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-        host.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-      });
-      await sleep(250);
-    }
-  }
-  return false;
+// The field, rather than the presence/state of an optional expander, is proof.
+async function ensureMaisDetalhesAberto(page, timeout = 90000) {
+  await require('./robeFormDetails').ensureField(page, 'Localização', { timeoutMs: timeout, allowNext: true });
+  return true;
 }
 
 // Validação de localização
@@ -3298,27 +3260,10 @@ async function waitForCreateItemReady(page, { timeout = 3500 } = {}) {
 
 // Preenche Localização via ciclo global (locais.js) e retorna a localização usada
 async function preencherLocalizacao(page, cidade, locationScope = null) {
-  const okMaisDetalhes = await ensureMaisDetalhesAberto(page, 8000);
+  const okMaisDetalhes = await ensureMaisDetalhesAberto(page, 90000);
   if (!okMaisDetalhes) throw new Error('Não foi possível expandir “Mais detalhes”.');
 
-  let inp = await findInputByLabel(page, 'Localização', 6000);
-  if (!inp) inp = await page.$('input[aria-label="Localização"]');
-  if (!inp) {
-    await page.evaluate(() => window.scrollBy(0, Math.max(300, window.innerHeight * 0.5)));
-    await sleep(300);
-    inp = await findInputByLabel(page, 'Localização', 3500) || await page.$('input[aria-label="Localização"]');
-  }
-  // Alguns fluxos movem Localização para a próxima etapa; tenta "Avançar" e revalida.
-  if (!inp) {
-    for (let step = 0; step < 2 && !inp; step++) {
-      const btnAv = await findEnabledButton(page, 'Avançar', 1400).catch(() => null);
-      if (!btnAv) break;
-      await clickOnce(page, btnAv).catch(() => {});
-      await sleep(jitter(420, 620));
-      await ensureMaisDetalhesAberto(page, 2500).catch(() => false);
-      inp = await findInputByLabel(page, 'Localização', 2500) || await page.$('input[aria-label="Localização"]');
-    }
-  }
+  const inp = await require('./robeFormDetails').findField(page, 'Localização', { timeoutMs: 15000 });
   if (!inp) throw new Error('Campo Localização não localizado (nem após avançar etapa).');
 
   // Anti-loop: controle de sessões
@@ -4891,7 +4836,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     const photoSize = /^[pmg]$/i.test(pick.usedScope) ? pick.usedScope : postingSize;
     const titulo = pickRandomItemTitulo(photoSize);
     const completedFields = new Set();
-    let selectedCategory = null, selectedCondition = null;
+    let selectedCategory = null, selectedCondition = null, selectedDescription = null;
     await robeNavigationFlow.fillFields({
       photos: async () => {
         // Upload - procurar no documento, shadow DOM e frames; se necessário, acionar seletor de fotos.
@@ -5058,6 +5003,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         if (!descRes || descRes.ok !== true) {
           throw new Error(`descricao_item_falhou:${String((descRes && descRes.reason) || 'unknown')}`);
         }
+        selectedDescription = descRes.value;
         stepLog.appendJSONL(nome, 'robe', {
           attempt: attId,
           step: 'description_ok',
@@ -5076,6 +5022,14 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     if (!await require('./robeCategory').conditionApplied(page, selectedCondition.value)) {
       selectedCondition = await selecionarCondicaoNovo(page);
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'condition_revalidated' });
+    }
+    // A later category render may clear/collapse optional fields. Reuse the
+    // same description and only type again when its actual value was lost.
+    if (typeof selectedDescription === 'string' && selectedDescription) {
+      const verifiedDescription = await preencherDescricaoItem(page, selectedDescription);
+      if (verifiedDescription?.ok !== true) throw Error('descricao_item_revalidation_failed');
+      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'description_revalidated',
+        repaired: verifiedDescription.typed === true, len: verifiedDescription.len });
     }
 
     // LOCALIZAÇÃO
