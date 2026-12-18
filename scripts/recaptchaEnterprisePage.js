@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 const fs = require('fs');
 const path = require('path');
@@ -132,8 +132,8 @@ async function readWidget(page) {
   const widget = fromDom || { sitekey: '', s: '', size: '', url: '', source: 'missing', anchorPath: '', enterprise: false };
   widget.frames = framePaths.slice(0, 12);
   widget.coOrigin = anchorOrigin || '';
-  // www.facebook.com e m.facebook.com voltam domínio inválido se a compra for em fbsbx.
-  // O domínio que a API aceita é o do quadro, gravado no parâmetro co.
+  // www.facebook.com e m.facebook.com voltam domÃ­nio invÃ¡lido se a compra for em fbsbx.
+  // O domÃ­nio que a API aceita Ã© o do quadro, gravado no parÃ¢metro co.
   widget.websiteURL = anchorOrigin || 'https://www.fbsbx.com/';
   if (!widget.s) {
     const fromFrame = await readEnterpriseS(page);
@@ -254,14 +254,32 @@ async function solveOnce(page, { nome, timeoutMs = 90_000, attempt } = {}) {
     userAgent,
     timeoutMs
   };
+  recaptchaLog('info', '[RECAPTCHA] buy montado', {
+    nome: nome || '',
+    attempt: attempt || 1,
+    websiteURL: buy.websiteURL || '',
+    websiteKeyLen: String(buy.websiteKey || '').length,
+    enterpriseSLen: String(buy.enterpriseS || '').length,
+    enterpriseSPresent: !!buy.enterpriseS,
+    isInvisible: buy.isInvisible === true,
+    userAgentLen: String(buy.userAgent || '').length
+  });
   const solved = await anti.solveRecaptchaEnterprise(buy);
   if (!solved || !solved.ok) {
-    recaptchaLog('warn', '[RECAPTCHA] enterprise não resolveu', {
+    recaptchaLog('warn', '[RECAPTCHA] enterprise nÃ£o resolveu', {
       nome: nome || '',
       error: (solved && solved.error) || 'anticaptcha_failed'
     });
     return Object.assign({ widget }, solved || { ok: false, error: 'anticaptcha_failed' });
   }
+  recaptchaLog('info', '[RECAPTCHA] solve retornou', {
+    nome: nome || '',
+    attempt: attempt || 1,
+    ok: solved.ok === true,
+    taskId: solved.taskId || null,
+    tokenLen: String(solved.token || '').length,
+    cost: solved.cost != null ? solved.cost : null
+  });
   const applied = await applyToken(page, solved.token);
   recaptchaLog('info', '[RECAPTCHA] token aplicado', {
     nome: nome || '',
@@ -296,6 +314,14 @@ async function solveOnceV2(page, opts) {
     timeoutMs: opts && opts.timeoutMs
   });
   if (!solved || !solved.ok) return Object.assign({ widget }, solved || { ok: false, error: 'anticaptcha_failed' });
+  recaptchaLog('info', '[RECAPTCHA] solve retornou', {
+    nome: nome || '',
+    attempt: attempt || 1,
+    ok: solved.ok === true,
+    taskId: solved.taskId || null,
+    tokenLen: String(solved.token || '').length,
+    cost: solved.cost != null ? solved.cost : null
+  });
   const applied = await applyToken(page, solved.token);
   if (!(applied && applied.areas) && !(applied && applied.called)) {
     return { ok: false, error: 'token_not_applied', taskId: solved.taskId, widget, applied };
@@ -304,3 +330,4 @@ async function solveOnceV2(page, opts) {
 }
 
 module.exports = { readWidget, applyToken, solveOnce, solveOnceV2, recaptchaLog };
+

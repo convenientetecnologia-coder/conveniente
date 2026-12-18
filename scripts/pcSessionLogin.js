@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 const logger = require('./logger.js');
 const manifestStore = require('./manifestStore.js');
@@ -75,7 +75,7 @@ async function codeFrom2faLive(page, secret, nome) {
       return true;
     }, formatSecretGrouped(secret));
     if (!pasted) {
-      logger.warn('[LOGIN][pc] 2fa.live: campo do segredo não apareceu', { nome });
+      logger.warn('[LOGIN][pc] 2fa.live: campo do segredo nÃ£o apareceu', { nome });
       return '';
     }
     await extra.waitForSelector('#submit, a[aria-label="Submit Form"]', { timeout: 3000 }).catch(() => {});
@@ -85,7 +85,7 @@ async function codeFrom2faLive(page, secret, nome) {
       try { btn.click(); return true; } catch { return false; }
     });
     if (!submitted) {
-      logger.warn('[LOGIN][pc] 2fa.live: botão Submit não apareceu', { nome });
+      logger.warn('[LOGIN][pc] 2fa.live: botÃ£o Submit nÃ£o apareceu', { nome });
       return '';
     }
     const end = Date.now() + 20000;
@@ -99,8 +99,8 @@ async function codeFrom2faLive(page, secret, nome) {
       if (code) break;
       await sleep(150);
     }
-    if (code) logger.info('[LOGIN][pc] 2fa.live devolveu o código', { nome });
-    else logger.warn('[LOGIN][pc] 2fa.live não devolveu os 6 dígitos', { nome });
+    if (code) logger.info('[LOGIN][pc] 2fa.live devolveu o cÃ³digo', { nome });
+    else logger.warn('[LOGIN][pc] 2fa.live nÃ£o devolveu os 6 dÃ­gitos', { nome });
     return code;
   } catch (e) {
     logger.warn('[LOGIN][pc] 2fa.live falhou', { nome, error: (e && e.message) || String(e) });
@@ -150,7 +150,7 @@ async function markSessionRejected(nome) {
     m.sessionRejected = true;
     return m;
   });
-  logger.info('[LOGIN][pc] sessão recusada. O jar velho não volta.', { nome });
+  logger.info('[LOGIN][pc] sessÃ£o recusada. O jar velho nÃ£o volta.', { nome });
   return { ok: true };
 }
 
@@ -167,7 +167,7 @@ async function openFreshLoginPage(page, nome) {
   if(navigationTimeout<=0)throw Error('pc_login_navigation_failed:chair_deadline_exhausted');
   await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: navigationTimeout }).catch(error => { throw Error('pc_login_navigation_failed:'+String(error.message||error)); });
   await sleep(700);
-  logger.info('[LOGIN][pc] sessão limpa; identidade do navegador preservada antes do login.', { nome });
+  logger.info('[LOGIN][pc] sessÃ£o limpa; identidade do navegador preservada antes do login.', { nome });
   return LOGIN_URL;
 }
 
@@ -292,7 +292,7 @@ async function markWhatsappConfirm(nome) {
     m.accountFlags.whatsappConfirmAt = Date.now();
     return m;
   });
-  logger.info('[LOGIN][pc] pediu código no WhatsApp. Paro e deixo a conta invocada.', { nome });
+  logger.info('[LOGIN][pc] pediu cÃ³digo no WhatsApp. Paro e deixo a conta invocada.', { nome });
   return { ok: true };
 }
 
@@ -379,7 +379,7 @@ async function findLoginInputs(page) {
 async function waitForLoginForm(page, nome) {
   const emailSel = 'input[name="email"], input#email, input[type="email"], input[autocomplete="username"]';
   const passSel = 'input[name="pass"], input#pass, input[type="password"]';
-  // Uma espera só. Várias leituras da página, enquanto ela pinta, travavam o Chrome.
+  // Uma espera sÃ³. VÃ¡rias leituras da pÃ¡gina, enquanto ela pinta, travavam o Chrome.
   try {
     await page.waitForSelector(emailSel, { visible: true, timeout: 45000 });
     await page.waitForSelector(passSel, { visible: true, timeout: 8000 });
@@ -387,7 +387,7 @@ async function waitForLoginForm(page, nome) {
   let found = await findLoginInputs(page);
   if (found) return found;
   if (await savedProfileOnly(page)) {
-    logger.info('[LOGIN][pc] só Continuar e Usar outro perfil. Clico em Usar outro perfil.', { nome });
+    logger.info('[LOGIN][pc] sÃ³ Continuar e Usar outro perfil. Clico em Usar outro perfil.', { nome });
     await clickUseOtherProfile(page);
     try { await page.waitForSelector(emailSel, { visible: true, timeout: 20000 }); } catch {}
     found = await findLoginInputs(page);
@@ -477,7 +477,7 @@ async function collectFreshCookies(page) {
 async function persistFreshSessionCookies(page, nome) {
   const url = pageUrl(page);
   if (blockedSaveUrl(url)) {
-    logger.info('[LOGIN][pc] não gravo cookie nesta URL', { nome, url: url.slice(0, 180) });
+    logger.info('[LOGIN][pc] nÃ£o gravo cookie nesta URL', { nome, url: url.slice(0, 180) });
     return { ok: false, skipped: true, reason: 'on_login_page' };
   }
   if (await loginFormStillVisible(page) || await badLoginText(page) || await humanConfirmScreen(page) || await hackedScreen(page)) {
@@ -646,6 +646,16 @@ async function classifyAfterCaptchaToken(page) {
     }
     return 'passed';
   }
+  const urlNow = pageUrl(page);
+  const boxNow = await boxIsOnScreen(page).catch(() => null);
+  require('./recaptchaEnterprisePage.js').recaptchaLog('warn', '[RECAPTCHA] classify timeout', {
+    nome: '',
+    url: urlNow,
+    onAuth: onAuthentication(urlNow),
+    boxOnScreen: boxNow === true,
+    formVisible: await loginFormStillVisible(page).catch(() => null),
+    bareLogin: onBareLoginUrl(urlNow)
+  });
   if (onAuthentication(pageUrl(page))) return 'still_box';
   if (await loginFormStillVisible(page)) return 'form_back';
   if (onBareLoginUrl(pageUrl(page))) return 'not_settled';
@@ -657,7 +667,7 @@ async function buyCaptcha(page, nome, { v2, attempt }) {
   const widget = await readSitekeyWithPatience(page, nome, attempt);
   if (widget && widget.left) return { ok: true, skipped: true };
   if (!widget || !widget.sitekey) {
-    enterprise.recaptchaLog('warn', '[RECAPTCHA] enterprise não resolveu', { nome: nome || '', error: 'no_sitekey' });
+    enterprise.recaptchaLog('warn', '[RECAPTCHA] enterprise nÃ£o resolveu', { nome: nome || '', error: 'no_sitekey' });
     return { ok: false, error: 'no_sitekey' };
   }
   const solved = v2
@@ -789,7 +799,7 @@ async function markAuthField(page) {
       const max = Number(input.getAttribute('maxlength') || 0);
       if (max === 6 || max === 8) return true;
       const hint = `${input.getAttribute('aria-label') || ''} ${input.getAttribute('name') || ''} ${input.getAttribute('placeholder') || ''}`.toLowerCase();
-      return hint.includes('code') || hint.includes('codigo') || hint.includes('código') || input.type === 'tel' || input.inputMode === 'numeric';
+      return hint.includes('code') || hint.includes('codigo') || hint.includes('cÃ³digo') || input.type === 'tel' || input.inputMode === 'numeric';
     });
     if (one) {
       one.setAttribute('data-cc-auth-code', 'one');
@@ -874,7 +884,7 @@ async function confirmAuthApp(page, nome) {
   const man = await manifestStore.read(String(nome || '')).catch(() => null);
   const secret = readTotpSecret(man);
   if (!secret) {
-    logger.warn('[LOGIN][pc] pediu o app de autenticação e a conta não tem a chave. Paro. Não excluo.', { nome });
+    logger.warn('[LOGIN][pc] pediu o app de autenticaÃ§Ã£o e a conta nÃ£o tem a chave. Paro. NÃ£o excluo.', { nome });
     return { ok: false, outcome: 'skipped', error: 'auth_app_no_secret' };
   }
   const code = await codeFrom2faLive(page, secret, nome);
@@ -1012,7 +1022,7 @@ async function clickTrustThisDevice(page, nome, {timeoutMs=120000,presentOnly=fa
         if(clicked)event('clicked');
       }
     }else if(!/remember_browser/i.test(url)){
-      if(seen){event('left');logger.info('[LOGIN][pc] confirmação do dispositivo concluída',{nome,choice:'trust_device'});return {seen:true,clicked,left:true,choice:'trust_device'};}
+      if(seen){event('left');logger.info('[LOGIN][pc] confirmaÃ§Ã£o do dispositivo concluÃ­da',{nome,choice:'trust_device'});return {seen:true,clicked,left:true,choice:'trust_device'};}
       const pastGate=/facebook\.com|messenger\.com/i.test(url)&&!/two_step_verification|\/two_factor\/|\/login|\/checkpoint/i.test(url);
       if(presentOnly||pastGate)return {seen:false,clicked:false,left:pastGate};
     }
@@ -1156,3 +1166,4 @@ module.exports = {
   markWhatsappConfirm,
   openFreshLoginPage
 };
+
