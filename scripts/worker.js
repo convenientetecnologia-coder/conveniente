@@ -13049,6 +13049,11 @@ async function completeAccountProvisioning(nome, source, {verifiedAuth=false}={}
 }
 
 async function finishAccountProvisioningResult(nome,result){
+  if(result?.ok!==true&&require('./cadastroConfirmedTerminal').isWhatsappError(result?.error)){
+    const at=Date.now();
+    await manifestStore.update(nome,m=>require('./cadastroConfirmedTerminal').markWhatsapp(m,{at,reason:result.error,source:'cadastro_terminal_result'}));
+    invalidateAccountFlagsCache(nome);
+  }
   if(require('./recaptchaFailure').is(result?.error)){
     const at=Date.now();
     await manifestStore.update(nome,m=>require('./recaptchaFailure').mark(m,result,at));
@@ -20990,8 +20995,21 @@ async function nurseTick() {
     const now0 = Date.now();
     const terminalSnapshot=readJsonFile(desiredPath,{perfis:{}});
     for(const [n,w] of Object.entries(terminalSnapshot.perfis||{})){
-      if(!inShard(n)||w?.provisioningResult?.reason!=='captcha_checkpoint')continue;
+      if(!inShard(n)||!['captcha_checkpoint','whatsapp_confirm'].includes(w?.provisioningResult?.reason))continue;
       const man=await manifestStore.read(n).catch(()=>null);
+      if(w.provisioningResult.reason==='whatsapp_confirm'){
+        const terminal=require('./cadastroConfirmedTerminal');
+        if(terminal.whatsappResult(w,man)){
+          let restored=null;
+          await manifestStore.update(n,current=>{
+            const currentWant=readJsonFile(desiredPath,{perfis:{}}).perfis?.[n];
+            restored=terminal.whatsappResult(currentWant,current);
+            return restored?terminal.markWhatsapp(current,{...restored,source:'legacy_terminal_result'}):current;
+          });
+          if(restored){invalidateAccountFlagsCache(n);try{provisionAudit.append({ts:Date.now(),event:'cadastro_confirmed_account_code_restored',nome:n,confirmedAt:restored.at,reason:restored.reason})}catch{}}
+        }
+        continue;
+      }
       if(require('./cadastroConfirmedTerminal').captchaResult(w,man)){
         await setCaptchaCheckpointFlag(n,{reason:w.provisioningResult.error,source:'confirmed_cadastro_result_recovery',confirmedPostPassword:true});
         try{provisionAudit.append({ts:Date.now(),event:'cadastro_confirmed_captcha_restored',nome:n,confirmedAt:w.provisioningResult.at})}catch{}
