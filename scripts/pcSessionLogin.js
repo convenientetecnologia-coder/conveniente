@@ -1046,7 +1046,7 @@ async function waitForLoginImageCaptcha(page) {
   return page.$('img[src*="/captcha/tfbimage/"]').catch(() => null);
 }
 
-async function attemptCredentialRelogin(page, nome, { login, password, onProgress = async () => {} } = {}) {
+async function attemptCredentialRelogin(page, nome, { login, password, onProgress = async () => {}, normalLoginOnly = false } = {}) {
   await require('./accountSecurityGate').assertAllowed(page,nome);
   const user = String(login || '').trim();
   const pass = String(password || '').trim();
@@ -1067,7 +1067,7 @@ async function attemptCredentialRelogin(page, nome, { login, password, onProgres
   }
   const gate = await require('./browser').detectLoginRequired(page);
   if (gate?.loginRequired && require('./authenticatorLoginState').isReason(gate.reason)) {
-    return finishCredentialLogin(page, nome, { onProgress, welcomeProgress, submitted: false, entry: 'two_factor' });
+    return finishCredentialLogin(page, nome, { onProgress, welcomeProgress, submitted: false, entry: 'two_factor', normalLoginOnly });
   }
   // A password renewal replaces only the local session. Device cookies stay.
   // A pending 2FA continuation above must retain its partial authentication.
@@ -1083,8 +1083,12 @@ async function attemptCredentialRelogin(page, nome, { login, password, onProgres
   if (await badLoginText(page)) return { ok: false, error: 'login_ui_error',submitted:true };
   if (await hackedScreen(page)) return { ok: false, error: 'hacked_review', terminal: 'hacked_review' };
 
+  if(normalLoginOnly===true){
+    if(await require('./loginChallengeEvidence').read(page))return require('./recaptchaFailure').result('manual_verification_required',{submitted:true,entry:form.entry});
+    return finishCredentialLogin(page,nome,{onProgress,welcomeProgress,submitted:true,entry:form.entry,normalLoginOnly:true});
+  }
   const box = await watchAndSolveLoginCheckbox(page, nome, user, pass);
-  if (box && box.ok === false) return { ok: false, error: box.reason || 'recaptcha_failed' };
+  if (box && box.ok === false) return require('./recaptchaFailure').result(box.reason || 'recaptcha_failed',{submitted:true,entry:form.entry});
   const fun = await require('./funCaptchaPage.js').watchAndSolveFunCaptcha(page, nome);
   if (fun && fun.ok === false) return { ok: false, error: fun.reason || 'funcaptcha_failed' };
   const image = await waitForLoginImageCaptcha(page);
@@ -1109,7 +1113,7 @@ async function attemptCredentialRelogin(page, nome, { login, password, onProgres
 
 // Both a cookie-restored 2FA challenge and a password submission join this
 // continuation. A submitted code alone never confirms an authenticated session.
-async function finishCredentialLogin(page, nome, { onProgress, welcomeProgress, submitted, entry }) {
+async function finishCredentialLogin(page, nome, { onProgress, welcomeProgress, submitted, entry, normalLoginOnly = false }) {
   require('./interactionLease').assert(page);
   const switched = await leaveOtherDeviceApproval(page, nome);
   if (switched && switched.ok === false) return switched;
@@ -1130,6 +1134,7 @@ async function finishCredentialLogin(page, nome, { onProgress, welcomeProgress, 
     return { ok: false, error: 'whatsapp_confirm', terminal: 'whatsapp_confirm' };
   }
   const completed=await require('./loginCompletion').wait({page,inspect:async({remainingMs})=>{
+    if(normalLoginOnly===true&&await require('./loginChallengeEvidence').read(page))return {error:'recaptcha_error'};
     const device=await clickTrustThisDevice(page,nome,{presentOnly:true,timeoutMs:remainingMs,onProgress});
     if(device?.seen&&!device.left)return {error:'device_confirmation_unconfirmed'};
     const lateWelcome=await require('./postLoginWelcome').advance(page,{presentOnly:true,timeoutMs:remainingMs,authenticated:()=>feedOpened(page),onProgress:welcomeProgress});

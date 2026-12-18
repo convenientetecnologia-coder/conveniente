@@ -6,7 +6,7 @@ function prepare(want,manifest,at=Date.now(),{allowCaptcha=false}={}){
  if(restriction)throw Error('manual_auth_recovery_restricted:'+restriction);
  const previousAttempts=Number(flags.loginAttemptCount)||0;
  const {provisioningResult,...keep}=want||{};
- const freshFlags={...flags,loginAttemptCount:0};
+ const freshFlags={...require('./recaptchaFailure').clearFlags(flags),loginAttemptCount:0};
  if(allowCaptcha)for(const key of Object.keys(freshFlags))if(key.startsWith('captchaCheckpoint'))delete freshFlags[key];
  const {loginFlow,...keepManifest}=manifest||{};
  return {previousAttempts,

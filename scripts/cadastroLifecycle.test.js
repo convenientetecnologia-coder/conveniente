@@ -7,7 +7,7 @@ test('cadastro falho fecha sessão e evita reabertura automática enquanto aguar
 
 
 test('fechamento planejado do cadastro não arma kill guard; desconexão inesperada mantém proteção',async()=>{
- const start=source.indexOf('function attachBrowserLifecycle('),end=source.indexOf('function isAccountProvisioningPending(',start),snippet=source.slice(start,end);
+ const start=source.indexOf('function attachBrowserLifecycle('),end=source.indexOf('\n}\n',start)+3,snippet=source.slice(start,end);
  for(const planned of [true,false]){
   const events=[];let disconnected;const browser={__ctCadastroClosing:planned,once:(_event,fn)=>{disconnected=fn},removeAllListeners(){}};
   const ctrl={browser},controllers=new Map([['account',ctrl]]),robeMeta={account:{}};

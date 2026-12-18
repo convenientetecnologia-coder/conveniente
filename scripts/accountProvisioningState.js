@@ -9,6 +9,7 @@ function manualRetry(want){
  return {...keep,provisioningPending:true,provisioningAttempts:0,provisioningNextAt:0,provisioningPreviousResult:result};
 }
 function restriction(error){
+ if(require('./recaptchaFailure').is(error))return 'recaptcha_error';
  if(error==='login_confirmation_limit_reached'||error==='auth_app_no_secret')return 'login_required';
  if(['other_device_approval_required','other_device_no_switch','other_device_no_app','other_device_no_continue'].includes(error))return 'device_confirmation';
  if(require('./passwordRenewal').required(error))return 'password_change_required';
@@ -58,6 +59,11 @@ async function settle(results,{update,audit=()=>{},now=Date.now}={}){
  const events=[];
  await update(d=>{d.perfis=d.perfis||{};for(const r of rows){const p=d.perfis[r.profileName];if(!p||p.provisioningPending!==true)continue;
   const error=String(r.error||'cadastro_result_missing').slice(0,240);
+  if(require('./recaptchaFailure').is(error)){
+   d.perfis[r.profileName]=require('./recaptchaFailure').hold(p,r,ts);
+   events.push({event:'account_provisioning_recap_error',nome:r.profileName,error,cause:r.recaptchaCause||null,ts});
+   continue;
+  }
   const reason=restriction(error);
   if(reason){
    const {provisioningWaitReason,provisioningLastError,...keep}=p;

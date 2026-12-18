@@ -1,6 +1,7 @@
 'use strict';
 const retry = require('./stockProvisionRetry');
 const labels = {
+  recaptcha_error: 'reCAPTCHA erro',
   awaiting_new_password: 'Aguardando nova senha',
   two_factor: 'Login: autenticação em duas etapas',
   queued: 'Login: na fila', waiting_proxy: 'Login: aguardando proxy', cookies: 'Login: cookies',
@@ -30,7 +31,7 @@ function evolve(previous, event, now = Date.now()) {
   if (event.twoFactorVerified) state.twoFactorVerifiedAt = now;
   if (event.error) {
     state.error = String(event.error).slice(0, 240);
-    state.stage = event.error==='account_security:device_unlock_required'?'device_confirmation':retry.isTransient(event.error) ? 'technical_wait' : ['password_rejected', 'credentials_rejected', 'missing_credentials'].includes(event.error) ? event.error : 'incomplete';
+    state.stage = require('./recaptchaFailure').is(event.error)?'recaptcha_error':event.error==='account_security:device_unlock_required'?'device_confirmation':retry.isTransient(event.error) ? 'technical_wait' : ['password_rejected', 'credentials_rejected', 'missing_credentials'].includes(event.error) ? event.error : 'incomplete';
   }
   if (event.verified) { state.stage = 'verified'; state.verifiedAt = now; delete state.error; }
   return state;
@@ -38,6 +39,7 @@ function evolve(previous, event, now = Date.now()) {
 function summarize(profile) {
   const p = profile || {}, reason = String(p.loginReason || '').toLowerCase();
   if(p.passwordChangeRequired)return {key:'awaiting_new_password',label:labels.awaiting_new_password,cls:'warn',at:p.passwordChangeRequiredAt||null,error:null};
+  if((p.recaptchaError===true||require('./recaptchaFailure').is(p.loginFlow?.error)||p.provisioningResult?.reason==='recaptcha_error')&&!['banned','marketplaceDisabled','idVirtus','identityRequired','identitySubmitted','whatsappConfirm','accountCodeEmail','accountCodePhone','accountCodeWhatsapp'].some(k=>p[k]===true))return {key:'recaptcha_error',label:labels.recaptcha_error,cls:'bad',error:p.recaptchaErrorReason||p.provisioningResult?.cause||p.loginFlow?.error||'recaptcha_error',at:p.recaptchaErrorAt||p.loginFlow?.at||p.provisioningResult?.at||null};
   if (p.accountCodeEmail || p.accountCodePhone || p.accountCodeWhatsapp || p.whatsappConfirm || p.banned || p.captchaCheckpoint || p.marketplaceDisabled || p.idVirtus || p.identityRequired || p.identitySubmitted || /captcha|checkpoint|identity|consent|hacked_review|password_reset/.test(reason)&&p.loginFlow?.error!=='account_security:device_unlock_required') return null;
   const flow = p.loginFlow || {};
   const confirmedAt = Number(p.authenticatedAt || 0);

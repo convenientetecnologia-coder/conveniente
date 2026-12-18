@@ -2834,6 +2834,7 @@ async function setCaptchaCheckpointFlag(nome, { reason = '', source = '', url = 
   let already = false;
   try {
     const prev = await readAccountFlags(nome).catch(() => null);
+    if(prev?.recaptchaError===true)return {marked:false,error:'recaptcha_error_requires_review'};
     if(prev&&(prev.accountCodeEmail||prev.accountCodePhone||prev.accountCodeWhatsapp||prev.whatsappConfirm||prev.passwordChangeRequired))return {marked:false,error:'specific_security_requirement'};
     already = !!(prev && prev.captchaCheckpoint === true);
     if(!already){
@@ -13048,6 +13049,16 @@ async function completeAccountProvisioning(nome, source, {verifiedAuth=false}={}
 }
 
 async function finishAccountProvisioningResult(nome,result){
+  if(require('./recaptchaFailure').is(result?.error)){
+    const at=Date.now();
+    await manifestStore.update(nome,m=>require('./recaptchaFailure').mark(m,result,at));
+    invalidateAccountFlagsCache(nome);
+    await fileStore.withDesiredFileLockUpdate(d=>{if(d.perfis?.[nome])d.perfis[nome]=require('./recaptchaFailure').hold(d.perfis[nome],result,at);return d;});
+    try{provisionAudit.append({ts:at,event:'recaptcha_error_recorded',nome,cause:result.recaptchaCause||null});}catch{}
+  }else if(result?.ok===true){
+    const flags=await readAccountFlags(nome);
+    if(flags?.recaptchaError===true){await manifestStore.update(nome,m=>({...m,accountFlags:require('./recaptchaFailure').clearFlags(m.accountFlags)}));invalidateAccountFlagsCache(nome);}
+  }
   if(require('./passwordRenewal').required(result?.error)) {
     await manifestStore.update(nome,m=>require('./passwordRenewal').mark(m));
     invalidateAccountFlagsCache(nome);
@@ -14185,11 +14196,11 @@ const handlers = {
   }));
 },
 
-  async configure({ nome, operator, manualAuthRecovery = /^admin_configure:/.test(String(operator||'')) } = {}) {
+  async configure({ nome, operator, normalLoginOnly = false, manualAuthRecovery = /^admin_configure:/.test(String(operator||'')) } = {}) {
     if((await readAccountFlags(nome)).passwordChangeRequired)return {ok:false,error:'account_security:password_change_required'};
     if (!require('./accountProvisioningState').cadastroIsWriting()) {
       const bound = this && typeof this.configure === 'function' ? this.configure.bind(this) : null;
-      if (bound) return require('./accountProvisioningState').runAsCadastro(() => bound({ nome, operator, manualAuthRecovery }));
+      if (bound) return require('./accountProvisioningState').runAsCadastro(() => bound({ nome, operator, manualAuthRecovery, normalLoginOnly }));
     }
     const boot = await __deltaAwaitHostBootReady();
     if (!boot.ready) return { ok: false, error: 'host_boot_not_ready' };
@@ -14291,6 +14302,7 @@ const handlers = {
       const pausedGlobal = [];
       const closedForRam = [];
       let enteredHuman = false;
+      let recaptchaStageFailed = false;
       const targetWasWorking = !!ctrl.trabalhando;
       const desiredBefore = readJsonFile(desiredPath, { perfis: {} });
       const targetDesiredBefore = (desiredBefore && desiredBefore.perfis && desiredBefore.perfis[nome]) ? { ...(desiredBefore.perfis[nome] || {}) } : {};
@@ -14469,6 +14481,9 @@ const handlers = {
 
         if (best && best.loginRequired) {
           const rr = String(best.reason || '').toLowerCase();
+          if(normalLoginOnly===true&&require('./captchaClassification').isCaptcha(rr)){
+            recaptchaStageFailed=true;return require('./recaptchaFailure').result('manual_verification_required',{submitted:false});
+          }
           if (rr.includes('identity_submitted')) {
             await setIdentitySubmittedFlag(nome, { source: best.domain || 'facebook', url: best.url || '', title: best.title || '' });
             try { provisionAudit.append({ ts: Date.now(), event: 'configure_abort_identity_submitted', nome: String(nome||''), operator: op || null, url: String(best.url || '').slice(0, 220) }); } catch {}
@@ -14552,7 +14567,7 @@ const handlers = {
           } catch {}
 
           let continuedPasswordSubmitted = false;
-          const driven = await require('./configureLoginFallback').run({page:workPage,nome,login:login2,password:password2,maxAttempts:3,
+          const driven = await require('./configureLoginFallback').run({page:workPage,nome,login:login2,password:password2,maxAttempts:3,normalLoginOnly,
             onProgress:event=>{if(event.entry==='continue'&&event.submitted===true)continuedPasswordSubmitted=true;return recordLoginFlow(nome,event);},refund:()=>refundLoginAttemptCount(nome),
             assertHealthy:()=>ctrl.browser.__ctCadastroProxy?.assertHealthy(),
             resume:async()=>{if(rr!=='trust_device'&&(await browserHelper.detectLoginRequired(workPage))?.reason!=='trust_device')return null;const pc=require('./pcSessionLogin');const trust=await pc.clickTrustThisDevice(workPage,nome);if(trust?.left===true){const saved=await pc.persistFreshSessionCookies(workPage,nome);if(saved?.ok)return {ok:true,via:'trust_device_resume'};}return {ok:false,terminal:'trust_device',error:'trust_device_unconfirmed'};},
@@ -14562,6 +14577,7 @@ const handlers = {
               provisionAudit.append({ts:Date.now(),event:'login_attempt_begin',nome,source:'configure',n,max:LOGIN_ATTEMPT_MAX});
               ctrl.browser.__ctCadastroProxy?.noteStage('credential_login');return true;
             }});
+          if(require('./recaptchaFailure').is(driven?.error)){recaptchaStageFailed=true;return driven;}
           if (continuedPasswordSubmitted) {
             const checkpointSignature = await workPage.evaluate(() => {
               const text = String(document.body?.innerText || '');
@@ -15088,7 +15104,7 @@ const handlers = {
 
         // Restaura desired do alvo (manual) e retoma Virtus do alvo (best-effort) se estava trabalhando.
         try {
-          if (!enteredHuman && !isStockProvision) {
+          if (!enteredHuman && !recaptchaStageFailed && !isStockProvision) {
             await fileStore.withDesiredFileLockUpdate((d) => {
               d.perfis = d.perfis || {};
               const cur = d.perfis[nome] || {};
@@ -15100,7 +15116,7 @@ const handlers = {
           }
         } catch {}
         try {
-          if (!enteredHuman && !isStockProvision && targetWasWorking) {
+          if (!enteredHuman && !recaptchaStageFailed && !isStockProvision && targetWasWorking) {
             const d2 = readJsonFile(desiredPath, { perfis: {} });
             const want = d2 && d2.perfis ? (d2.perfis[nome] || {}) : {};
             if (want && want.virtus !== 'off' && ctrl && ctrl.browser && ctrl.browser.isConnected?.() && automationAllowed(ctrl)) {
@@ -15696,6 +15712,7 @@ const handlers = {
             error: driven && driven.error ? String(driven.error).slice(0, 160) : null,
             terminal: driven && driven.terminal ? String(driven.terminal).slice(0, 80) : null
           });
+          if(require('./recaptchaFailure').is(driven?.error))return {...driven,steps,closedForRam,pausedVirtus};
           if (driven?.error === 'captcha_after_cookie_continue_password' && driven?.submitted === true) {
             await setCaptchaCheckpointFlag(nome, {reason:driven.error,source:'manual_cookie_login',confirmedPostPassword:true});
             return {ok:false,error:'captcha_checkpoint',steps,closedForRam,pausedVirtus};
@@ -18417,6 +18434,9 @@ const marketplacePhoneConfirmTitle = man ? ((man.accountFlags && man.accountFlag
 const marketplacePhoneConfirmText = man ? ((man.accountFlags && man.accountFlags.marketplacePhoneConfirmText) || null) : null;
 const captchaCheckpoint = man ? !!(man.accountFlags && man.accountFlags.captchaCheckpoint === true) : false;
 const captchaCheckpointReason = man ? ((man.accountFlags && man.accountFlags.captchaCheckpointReason) || null) : null;
+const recaptchaError = man?.accountFlags?.recaptchaError===true;
+const recaptchaErrorAt = man?.accountFlags?.recaptchaErrorAt||null;
+const recaptchaErrorReason = man?.accountFlags?.recaptchaErrorReason||null;
 const twoFactor = man ? !!(man.accountFlags && man.accountFlags.twoFactor === true) : !!robeMeta[nome]?.twoFactor;
 const twoFactorAt = man ? ((man.accountFlags && man.accountFlags.twoFactorAt) || null) : null;
 const twoFactorReason = man ? ((man.accountFlags && man.accountFlags.twoFactorReason) || null) : null;
@@ -18475,6 +18495,7 @@ const messengerPin = man ? !!(man.accountFlags && man.accountFlags.messengerPin 
 const messengerPinReason = man ? ((man.accountFlags && man.accountFlags.messengerPinReason) || null) : null;
 const problem = man
   ? !!(
+    recaptchaError ||
     (man.accountFlags && man.accountFlags.loginRequired === true) ||
     (man.accountFlags && man.accountFlags.banned === true) ||
     (man.accountFlags && man.accountFlags.marketplaceDisabled === true) ||
@@ -18676,6 +18697,9 @@ perfis.push({
   marketplacePhoneConfirmText,
   captchaCheckpoint,
   captchaCheckpointReason,
+  recaptchaError,
+  recaptchaErrorAt,
+  recaptchaErrorReason,
   idVirtus,
   idVirtusReason,
   passwordChangeRequired:man?.accountFlags?.passwordChangeRequired===true,

@@ -138,6 +138,7 @@ function isLoginOnlyKeepReason(reason) {
 function isCaptchaOrCheckpointReason(reason) {
   const r = String(reason || '').trim().toLowerCase();
   if (!r) return false;
+  if(require('./recaptchaFailure').is(r))return false;
   if (r.includes('captcha')) return true;
   if (r.includes('checkpoint')) return true;
   return false;
@@ -190,7 +191,7 @@ function classifyTerminalDelete(flags, opts = {}) {
   }
 
   // 4) CAPTCHA / CHECKPOINT
-  if (f.captchaCheckpoint === true) {
+  if (f.captchaCheckpoint === true && !require('./recaptchaFailure').protects(f)) {
     if (!kinds.captcha) {
       return { delete: false, category: 'captcha_skipped', detail: 'kind_disabled' };
     }
@@ -200,7 +201,7 @@ function classifyTerminalDelete(flags, opts = {}) {
       detail: `captchaCheckpoint:${combined || 'flag'}`.slice(0, 120)
     };
   }
-  if (isCaptchaOrCheckpointReason(captchaReason) || isCaptchaOrCheckpointReason(loginReason)) {
+  if (!require('./recaptchaFailure').protects(f) && (isCaptchaOrCheckpointReason(captchaReason) || isCaptchaOrCheckpointReason(loginReason))) {
     if (!kinds.captcha) {
       return { delete: false, category: 'captcha_skipped', detail: 'kind_disabled' };
     }

@@ -1357,7 +1357,7 @@ module.exports = (app, workerClient, fileStore) => {
         ? Math.max(180000, Number(process.env.STOCK_CONFIGURE_WORKER_TIMEOUT_MS || (10 * 60 * 1000)) || (10 * 60 * 1000))
         : Math.max(180000, Number(process.env.CONFIGURE_WORKER_TIMEOUT_MS || 180000) || 180000);
       // Passa operador para o worker decidir se deixa em modo humano (admin) ou segue fluxo automático (stock_provision)
-      const resp = await workerClient.sendWorkerCommand('configure', { nome, operator: (isStockProvision ? opTrim : lockOwner) }, { timeoutMs: configureTimeoutMs });
+      const resp = await workerClient.sendWorkerCommand('configure', { nome, operator: (isStockProvision ? opTrim : lockOwner), normalLoginOnly: req.body?.normalLoginOnly===true }, { timeoutMs: configureTimeoutMs });
       logger.info('Perfil configurado por API', { nome });
       return res.json(resp);
     } catch (e) {

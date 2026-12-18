@@ -9,13 +9,13 @@ async function run(options){
  }
  return result;
 }
-async function runOnce({page,nome,login,password,begin,resume,refund,onProgress=async()=>{},assertHealthy=()=>{},attempt=require('./pcSessionLogin').attemptCredentialRelogin}){
+async function runOnce({page,nome,login,password,begin,resume,refund,normalLoginOnly=false,onProgress=async()=>{},assertHealthy=()=>{},attempt=require('./pcSessionLogin').attemptCredentialRelogin}){
  assertHealthy();
  if(resume){const continued=await resume();assertHealthy();if(continued?.ok===true){await page.goto('https://www.facebook.com/messages/',{waitUntil:'domcontentloaded',timeout:120000});assertHealthy();return continued;}if(continued?.terminal)return continued;}
  if(!await begin())return {ok:false,error:'login_attempt_budget'};
  let submitted=false;
  try {
- const result=await attempt(page,nome,{login,password,onProgress:async event=>{if(event.submitted)submitted=true;await onProgress(event)}});
+ const result=await attempt(page,nome,{login,password,normalLoginOnly:normalLoginOnly===true,onProgress:async event=>{if(event.submitted)submitted=true;await onProgress(event)}});
  if(result?.submitted)submitted=true;
  assertHealthy();
  if(result?.terminal||result?.error==='auth_app_no_secret'||result?.error==='other_device_no_switch')return result;
