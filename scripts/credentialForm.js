@@ -143,8 +143,8 @@ async function submit(page, { login, password, openFresh, onProgress = async () 
           if (!priorRejection && passwordVisible && new RegExp(rejectionLine,'im').test(folded)) return 'credentials_rejected';
           if (/senha incorreta|incorrect password|incorrect login|ocorreu um erro|an error occurred/i.test(folded)) return true;
           if (passwordVisible) return 'password_form';
-          if (/two_step_verification|checkpoint|auth_platform/i.test(location.pathname)) return 'ready';
-          if (document.querySelector('iframe[src*="recaptcha"], iframe[src*="captcha"], iframe[src*="fbsbx.com"]')) return 'ready';
+          if (/two_step_verification|checkpoint|auth_platform/i.test(location.pathname)) return true;
+          if (document.querySelector('iframe[src*="recaptcha"], iframe[src*="captcha"], iframe[src*="fbsbx.com"]')) return true;
           if (!text) return 'empty_page';
           return /^(carregando|loading)[.\s\u2026]*$/i.test(text) ? 'loading' : true;
         }, priorRejection, rejectionLine);
