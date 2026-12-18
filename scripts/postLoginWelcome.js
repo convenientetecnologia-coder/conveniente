@@ -47,6 +47,10 @@ async function advance(page,{authenticated=async()=>false,onProgress=async()=>{}
   if(observed!==probeState){probeState=observed;await onProgress({stage:'welcome_probe',ignoreProbe:observed});}
   if(state.blocked)return clicked?{ok:false,error:'login_welcome_next_step_unconfirmed'}:{ok:true,skipped:true};
   if(presentOnly&&!clicked&&!state.hasIgnore)return {ok:true,skipped:true};
+  if(!clicked&&!state.hasIgnore&&await require('./loginChallengeEvidence').read(page)){
+   await onProgress({stage:'verifying',ignoreProbe:'visible_challenge'});
+   return {ok:true,skipped:true,nextStep:'visible_challenge'};
+  }
   if(state.hasIgnore){
    stableAt=0;
    if(!clicked){
