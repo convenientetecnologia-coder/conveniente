@@ -52,7 +52,7 @@ test('the real shuffled composer prepares category once when description is firs
    selecionarCategoriaMoveis:async()=>{calls.push('category');await page.click('#category');return{value:'Móveis',method:'fixture'}},
    selecionarCondicaoNovo:async()=>{calls.push('condition');return{value:'Novo'}},_assertCategoriaApplied:async()=>true,
    preencherDescricaoItem:async(_page,expected)=>{assert.ok(await page.$('textarea'));if(!expected)calls.push('description');return{ok:true,value:'Texto selecionado',len:17,typed:!expected}},
-   require:name=>name==='./photoUpload'?{watchPhotoUpload:()=>({wait:async()=>({ok:true}),cancel(){}})}:name==='./robeCategory'?{conditionApplied:async()=>true}:nativeRequire(name)};
+   require:name=>name==='./robePhotoProcessor'?{withPreparedPhoto:async(source,use)=>use({absPath:source})}:name==='./photoUpload'?{watchPhotoUpload:()=>({wait:async()=>({ok:true}),cancel(){}})}:name==='./robeCategory'?{conditionApplied:async()=>true}:nativeRequire(name)};
   await vm.runInNewContext('(async()=>{'+source.slice(a,b)+'})()',context);
   assert.equal(rows.find(row=>row.step==='compose_field_order').order[0],'description');
   assert.ok(calls.indexOf('category')<calls.indexOf('description'));

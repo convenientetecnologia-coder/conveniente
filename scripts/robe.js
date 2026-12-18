@@ -5014,17 +5014,20 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
           throw new Error('Campo para upload de foto não localizado (frames varridos).');
         }
         await waitBeforeComposeAction(composePlan, 'before_upload', { nome, attId, page });
-        const photoUpload = require('./photoUpload').watchPhotoUpload(page);
-        stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'upload_start', file: fotoNome });
-        let photoResult;
-        try {
+        const photoResult = await require('./robePhotoProcessor').withPreparedPhoto(fotoPath, async prepared => {
+          const photoUpload = require('./photoUpload').watchPhotoUpload(page);
+          stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'upload_start', file: fotoNome, processed: true });
           try {
-            const target = await inputFoto.evaluate(el => ({accept:el.accept || '',multiple:el.multiple,disabled:el.disabled,connected:el.isConnected}));
-            stepLog.appendJSONL(nome, 'robe', {attempt:attId,step:'photo_input_selected',...target});
-          } catch (error) { stepLog.appendJSONL(nome, 'robe', {attempt:attId,step:'photo_input_diagnostic_unavailable',error:String(error.message || error).slice(0,160)}); }
-          await inputFoto.uploadFile(fotoPath);
-          photoResult = await photoUpload.wait();
-        } finally { photoUpload.cancel(); }
+            try {
+              const target = await inputFoto.evaluate(el => ({accept:el.accept || '',multiple:el.multiple,disabled:el.disabled,connected:el.isConnected}));
+              stepLog.appendJSONL(nome, 'robe', {attempt:attId,step:'photo_input_selected',...target});
+            } catch (error) { stepLog.appendJSONL(nome, 'robe', {attempt:attId,step:'photo_input_diagnostic_unavailable',error:String(error.message || error).slice(0,160)}); }
+            await inputFoto.uploadFile(prepared.absPath);
+            return await photoUpload.wait();
+          } finally { photoUpload.cancel(); }
+        }, { onEvent: ({ event, ...details }) => stepLog.appendJSONL(nome, 'robe', {
+          attempt: attId, step: event, file: fotoNome, ...details
+        }) });
         stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'photo_upload_result', ...photoResult });
         if (!photoResult?.ok) throw new Error('photo_upload_unconfirmed:' + String(photoResult?.reason || 'unknown'));
         fotoUploaded = true;

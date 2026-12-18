@@ -339,6 +339,18 @@ function Test-ConvenienteNpmModulesOk {
         $express = Join-Path $repoRoot 'node_modules\express\package.json'
         if (-not (Test-Path -LiteralPath $express)) { return $false }
         $required = Get-Content -LiteralPath (Join-Path $repoRoot 'package.json') -Raw | ConvertFrom-Json
+        $sharpDependency = $required.dependencies.PSObject.Properties['sharp']
+        if ($null -ne $sharpDependency) {
+            $sharpRoot = Join-Path $repoRoot 'node_modules\sharp'
+            $sharpPackage = Join-Path $sharpRoot 'package.json'
+            if (-not (Test-Path -LiteralPath $sharpPackage)) { return $false }
+            $sharpInstalled = Get-Content -LiteralPath $sharpPackage -Raw | ConvertFrom-Json
+            if ([string]$sharpInstalled.version -ne [string]$sharpDependency.Value) { return $false }
+            $sharpRuntime = Get-ConvenienteNodeRuntimeManifest
+            if (-not (Test-Path -LiteralPath $sharpRuntime.NodeExe)) { return $false }
+            & $sharpRuntime.NodeExe -e 'const s=require(process.argv[1]);s({create:{width:2,height:2,channels:3,background:{r:20,g:40,b:60}}}).jpeg().toBuffer().then(b=>{if(b.length<10)process.exit(1)}).catch(()=>process.exit(1))' $sharpRoot 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) { return $false }
+        }
         $sqliteDependency = $required.dependencies.PSObject.Properties['better-sqlite3']
         if ($null -eq $sqliteDependency) { return $true }
         $sqliteRoot = Join-Path $repoRoot 'node_modules\better-sqlite3'

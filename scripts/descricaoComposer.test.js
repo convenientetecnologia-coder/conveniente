@@ -176,6 +176,7 @@ test('the production shuffled composer always fills descriptions, including when
       preencherDescricaoItem: async () => { calls.push('description'); return { ok: true, len: 400, catalog: composer.FILE }; },
       stepLog: { appendJSONL: (_name, _kind, row) => rows.push(row) }, require: name => {
         if (name === './photoUpload') return { watchPhotoUpload: () => ({ wait: async () => ({ ok: true }), cancel() {} }) };
+        if (name === './robePhotoProcessor') return { withPreparedPhoto: async (source, use) => use({ absPath: source }) };
         if (name === './robeCategory') return { conditionApplied: async () => true }; throw Error(name);
       } };
     await vm.runInNewContext('(async()=>{' + source.slice(a, b) + '})()', context);
