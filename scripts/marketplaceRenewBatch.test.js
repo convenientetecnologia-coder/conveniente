@@ -76,6 +76,7 @@ test('the actual post-publish handler shares the normal renewal engine, complete
   await batch.start(f.payload,f.options);f.mans.a.marketplaceRenewBatch.dueAt=Date.now()-1000;f.mans.a.marketplaceRenewBatch.expiresAt=Date.now()+3600000;
   let runs=0,fail=false;const module={exports:{}};
   const dependencies={'./marketplaceRenewPlan.js':f.plan,'./marketplaceRenewListings.js':{runMarketplaceRenewListings:async()=>{runs++;if(fail)throw Error('network_lost');return {ok:true,renewed:true,renewedCount:3,reason:'renewed'}}},'./marketplaceRenewBatch':{recordResult:(n,id,r)=>batch.recordResult(n,id,r,{store:f.store})},'./flowAlertFlags.js':{shouldClearRenewError:()=>true,clearRenewError:async()=>{},shouldMarkRenewError:()=>false},'./provisionAudit.js':{append:()=>{}},'./stepLog.js':{},'./logger.js':{info:()=>{}}};
+  dependencies['./marketplacePostSafety']={accountEligibility:async()=>({allowed:true})};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'robePostPublishRenew.js'),'utf8'),{module,require:n=>dependencies[n]||require(n),Date,Math,Number,String,Object});
   const run=module.exports.runRobeAutoRenew;
   assert.equal((await run({nome:'a',page:{}})).ok,true);assert.equal(f.mans.a.marketplaceRenewBatch.state,'completed');

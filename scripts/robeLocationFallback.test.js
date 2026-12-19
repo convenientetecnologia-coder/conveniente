@@ -93,9 +93,11 @@ test('the actual Robe location flow skips an empty scoped autocomplete and selec
   assert.equal(result.source,'city_queue');
   assert.equal(result.scope,null);
   assert.deepEqual(await page.evaluate(()=>window.selected),[second]);
-  assert.equal(events.length,1);
-  assert.equal(events[0].reason,'autocomplete_empty');
-  assert.equal(events[0].location,first);
+  const misses=events.filter(event=>event.step==='location_candidate_skipped');
+  assert.equal(misses.length,1);
+  assert.equal(misses[0].reason,'autocomplete_empty');
+  assert.equal(misses[0].location,first);
+  assert.equal(events.filter(event=>event.step==='location_autocomplete_diagnostic').length,1);
   assert.deepEqual(read(),initial);
   assert.equal((await locais.nextLocationForCity(city)).location,first);
 });

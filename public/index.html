@@ -1582,9 +1582,9 @@
             <label>Excluir classificados sem cliques (Pós-Robe)</label>
             <select id="srvPruneEnabled"><option value="1">Ativado</option><option value="0">Desativado</option></select>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-top:8px;">
-              <label>Chance (%)<input type="number" id="srvPruneChance" min="0" max="100" step="any" value="65" /></label>
+              <label>Chance (%)<input type="number" id="srvPruneChance" min="0" max="100" step="any" value="35" /></label>
               <label>Mínimo de itens<input type="number" id="srvPruneMin" min="1" step="1" value="1" /></label>
-              <label>Máximo de itens<input type="number" id="srvPruneMax" min="1" step="1" value="4" /></label>
+              <label>Máximo de itens<input type="number" id="srvPruneMax" min="1" step="1" value="2" /></label>
             </div>
             <div class="muted" style="margin-top:6px;">Somente zero cliques: nunca exclui os de hoje. Ontem exige pelo menos 18 horas desde a publicação registrada; sem histórico, apenas após 12h de São Paulo. Anteontem ou mais antigos são elegíveis. As duas rotinas juntas usam no máximo 10 minutos ao final de um lote com publicação confirmada. A renovação em massa abaixo mantém sua configuração própria.</div>
           </div>
@@ -1592,9 +1592,9 @@
             <label>Renovar classificados com cliques (Pós-Robe)</label>
             <select id="srvEngagedEnabled"><option value="1">Ativado</option><option value="0">Desativado</option></select>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-top:8px;">
-              <label>Chance (%)<input type="number" id="srvEngagedChance" min="0" max="100" step="any" value="65" /></label>
+              <label>Chance (%)<input type="number" id="srvEngagedChance" min="0" max="100" step="any" value="35" /></label>
               <label>Mínimo de itens<input type="number" id="srvEngagedMin" min="1" step="1" value="1" /></label>
-              <label>Máximo de itens<input type="number" id="srvEngagedMax" min="1" step="1" value="3" /></label>
+              <label>Máximo de itens<input type="number" id="srvEngagedMax" min="1" step="1" value="2" /></label>
             </div>
             <div class="muted" style="margin-top:6px;">Somente anúncios com pelo menos 1 clique, quando o Facebook liberar Renovar no menu. A data do card e o contador local não impedem uma renovação liberada pela plataforma. As duas rotinas juntas usam no máximo 10 minutos ao final de um lote com publicação confirmada. A renovação em massa abaixo mantém sua configuração própria.</div>
           </div>
@@ -2059,8 +2059,8 @@
         photoPolicyEl.value = String(robe.photoDeletePolicy || 'after_all_working_posted');
         if (publishWithProxyEl) publishWithProxyEl.value = robe.publishWithProxy === true ? '1' : '0';
         for (const [kind, fields] of Object.entries(postManagementFields)) {
-          const defaults = kind === 'pruneZeroClicks' ? { minItems: 1, maxItems: 4 } : { minItems: 1, maxItems: 3 };
-          const value = { enabled: true, chancePercent: 65, ...defaults, ...robe[kind] };
+          const defaults = { minItems: 1, maxItems: 2 };
+          const value = { enabled: true, chancePercent: 35, ...defaults, ...robe[kind] };
           fields.enabled.value = value.enabled ? '1' : '0';
           fields.chance.value = value.chancePercent;
           fields.min.value = value.minItems;
@@ -3591,6 +3591,11 @@
         if (p.marketplaceDocError === true) {
           const pill = buildPill(String(p.marketplaceDocErrorReason || '').startsWith('proxy:') ? 'ID proxy erro' : 'ID erro', 'bad');
           pill.title = p.marketplaceDocErrorText || 'ID de documento do Marketplace nao concluiu';
+          titleRow.append(pill);
+        }
+        if (Number(p.robeRateLimitedUntil) > Date.now()) {
+          const pill = buildPill('Robe: pausa por bloqueio temporário', 'warn');
+          pill.title = 'Até ' + new Date(p.robeRateLimitedUntil).toLocaleString('pt-BR') + '. Virtus continua lendo e respondendo sem navegação auxiliar.';
           titleRow.append(pill);
         }
         if (p.robePostError === true || p.proxyPublishError === true) {

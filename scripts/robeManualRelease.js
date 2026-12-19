@@ -94,6 +94,7 @@ function releaseRobeCooldownForOperator(manifest, {
   awaitingEnqueue = false
 } = {}) {
   const man = manifest && typeof manifest === "object" ? manifest : {};
+  if (require('./robeRateLimit').until(man, now)) return { manifest: man, released: false, blockedReason: 'rate_limited' };
   if (isActiveLimitPosting(man, now)) {
     return {
       manifest: man,

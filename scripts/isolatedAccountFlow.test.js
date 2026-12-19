@@ -78,6 +78,7 @@ test('ID concluído pula antes de acessar página ou abrir navegador', async () 
 
 test('renovação fora do horário não abre navegador e não marca concluído', async () => {
   const api = load('robePostPublishRenew.js', {
+    './marketplacePostSafety': { accountEligibility: async () => ({ allowed: true }) },
     './marketplaceRenewListings.js': { runMarketplaceRenewListings: async () => { throw Error('não deve abrir'); } },
     './marketplaceRenewPlan.js': { shouldAutoRenewAfterPublish: async () => ({ shouldRun: false, reason: 'before_due_time' }), todaySaoPaulo: () => '2026-11-18' },
     './flowAlertFlags.js': {}, './provisionAudit.js': { append() {} },

@@ -88,6 +88,7 @@ async function withFixture(items, settings, exercise, url = SELLING) {
     const events = [];
     const run = overrides => pruneZeroClicks(page, {
       account: 'test_account', confirmed: true, random: () => 0, clock: () => Date.now() + offset,
+      accountManifest: { createdAt: Date.now() - 8 * DAY },
       config: { minItems: 2, maxItems: 6 },
       publishedHistoryStore: { read: async now => [{ title: normalizeTitle(fixtures.yesterday.title), publishedAt: now - 12 * 3600000 }] },
       // Full duration advances on the virtual clock; yield briefly for CDP.
@@ -97,6 +98,15 @@ async function withFixture(items, settings, exercise, url = SELLING) {
     await exercise({ run, events, page, actions: () => page.evaluate(() => window.fixtureEvents) });
   } finally { await page.close(); }
 }
+
+test('accounts younger than seven days never open a deletion menu', async () => {
+  await withFixture([fixtures.old], {}, async ({ run, actions }) => {
+    const result = await run({ accountManifest: { createdAt: Date.now() - 6 * DAY } });
+    assert.equal(result.reason, 'account_younger_than_7_days');
+    assert.equal(result.deleted, 0);
+    assert.deepEqual(await actions(), []);
+  });
+});
 
 test('date parser uses São Paulo civil days, resolves New Year, and rejects malformed counts', () => {
   const january = Date.parse('2027-01-02T02:59:00Z'); // 01/01 23:59 in São Paulo.
@@ -209,7 +219,7 @@ test('deadline expires before another click and aborts the rest of the session',
 test('the ten-minute window completes the upper draw at the paced intervals without opening a seventh card', async () => {
   const items = Array.from({ length: 7 }, (_, i) => ({ ...fixtures.old, id: 'candidate' + i, title: 'Candidato ' + i }));
   await withFixture(items, { survey: true }, async ({ run, actions }) => {
-    const draws = [.59, .999999];
+    const draws = [.34, .999999];
     const result = await run({ random: () => draws.shift() ?? 0 });
     assert.deepEqual(result, { deleted: 6, target: 6, reason: 'target_reached' });
     assert.equal((await actions()).filter(action => action.startsWith('confirm:')).length, 6);
@@ -221,6 +231,25 @@ test('blocks duplicate titles before opening a deletion menu', async () => {
   await withFixture([fixtures.old, { ...fixtures.second, title: fixtures.old.title }], {}, async ({ run, actions }) => {
     assert.equal((await run()).reason, 'ambiguous_listing_title');
     assert.deepEqual(await actions(), []);
+  });
+});
+
+test('the exact temporary-block warning stops before any deletion click', async () => {
+  await withFixture([fixtures.old], {}, async ({ run, page, actions }) => {
+    await page.evaluate(() => { const h = document.createElement('h1'); h.textContent = 'Você está bloqueado temporariamente'; document.body.prepend(h); });
+    const result = await run();
+    assert.equal(result.reason, 'rate_limited');
+    assert.equal(result.deleted, 0);
+    assert.deepEqual(await actions(), []);
+  });
+});
+
+test('temporary-block words inside a listing are not an interface block', async () => {
+  await withFixture([fixtures.old], { survey: true }, async ({ run, page }) => {
+    await page.evaluate(() => { const h = document.createElement('h2'); h.textContent = 'Você está temporariamente bloqueado'; document.querySelector('article').append(h); });
+    const result = await run();
+    assert.notEqual(result.reason, 'rate_limited');
+    assert.equal(result.deleted, 1);
   });
 });
 

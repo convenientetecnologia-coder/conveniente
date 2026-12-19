@@ -49,12 +49,14 @@ function trimHistory(entries, now) {
 
 async function renewEngaged(page, {
   account, confirmed = false, config, deadlineAt: sharedDeadline = Infinity,
-  clock = Date.now, random = Math.random, wait, signal, onEvent = () => {}, historyStore
+  clock = Date.now, random = Math.random, wait, signal, onEvent = () => {}, historyStore, accountManifest
 } = {}) {
   const skip = reason => ({ skipped: true, renewed: 0, reason });
   const options = settings('renewEngaged', config);
   if (!options.enabled) return skip('disabled');
   if (!confirmed) return skip('publication_unconfirmed');
+  const eligibilityCheck = await require('./marketplacePostSafety').accountEligibility(account, { manifest: accountManifest, now: clock() });
+  if (!eligibilityCheck.allowed) return skip(eligibilityCheck.reason);
   if (!sellingUrl(page?.isClosed?.() ? '' : page?.url?.())) return { ...skip('not_on_selling'), surface: sellerSurface(page?.url?.()) };
   if (signal?.aborted || running.has(account)) return skip('busy_or_canceled');
   if (random() * 100 >= options.chancePercent) return skip('not_selected');

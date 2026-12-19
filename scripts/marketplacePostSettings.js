@@ -1,8 +1,8 @@
 'use strict';
 
 const DEFAULTS = Object.freeze({
-  pruneZeroClicks: Object.freeze({ enabled: true, chancePercent: 65, minItems: 1, maxItems: 4 }),
-  renewEngaged: Object.freeze({ enabled: true, chancePercent: 65, minItems: 1, maxItems: 3 })
+  pruneZeroClicks: Object.freeze({ enabled: true, chancePercent: 35, minItems: 1, maxItems: 2 }),
+  renewEngaged: Object.freeze({ enabled: true, chancePercent: 35, minItems: 1, maxItems: 2 })
 });
 
 function settings(kind, value) {

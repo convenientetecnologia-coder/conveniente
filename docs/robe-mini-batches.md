@@ -2,6 +2,14 @@
 
 O modo V5 continua responsável pela distribuição estável de cidades. O lote é uma configuração da postagem, sem novo modo V6.
 
+## Proteção da pós-rotina
+
+Exclusão e renovação pós-Robe têm configuração independente, agora com padrão de 35% e 1 a 2 itens cada. O orçamento compartilhado continua em 10 minutos e a cadência 8x não muda. Ambas recusam contas com menos de sete dias completos de cadastro, usando a mesma data do manifesto/nome fixo que o painel utiliza. Data desconhecida ou indisponível não autoriza manutenção. A renovação automática legada e a ação de renovar no worker respeitam a mesma proteção.
+
+Um aviso visível de bloqueio temporário reconhece as duas ordens em português. O resultado `rate_limited` da pós-rotina e o código específico 1675004 da publicação persistem quarentena de quatro horas por conta. Novos anúncios e manutenção ficam impedidos durante esse prazo; Play não remove a quarentena. O Virtus mantém leitura e respostas, mas suas rotas auxiliares são puladas até expirar a marcação. Outros motivos de bloqueio mantêm suas regras próprias e um prazo independente mais longo não é encurtado. A quarentena aparece no painel e sobrevive à reinicialização.
+
+O primeiro insucesso de autocomplete por formulário registra diagnóstico limitado de campo, opções e lista, sem alterar a seleção nem bloquear a localização. Isso permite separar uma sugestão realmente ausente de mudança no DOM.
+
 ## Configuração
 
 Campos em `robe`, lidos e gravados por `/api/server-config`:

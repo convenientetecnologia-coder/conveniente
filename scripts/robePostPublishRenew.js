@@ -50,6 +50,11 @@ async function runRobeAutoRenew({
   let decision=null, batchFinished=false;
 
   try {
+    const eligibility = await require('./marketplacePostSafety').accountEligibility(profileName);
+    if (!eligibility.allowed) {
+      audit(profileName, 'skip', { reason: eligibility.reason });
+      return { ok: true, skipped: true, marked: false, reason: eligibility.reason, renewedCount: 0 };
+    }
     decision = decisionHint || await marketplaceRenewPlan.shouldAutoRenewAfterPublish(profileName);
     if (!decision || decision.shouldRun !== true) {
       audit(profileName, 'skip', {

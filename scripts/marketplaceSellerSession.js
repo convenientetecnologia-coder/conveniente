@@ -78,7 +78,7 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
   };
   const rateLimited = [...document.querySelectorAll('h1,h2,[role="heading"],[role="dialog"],[aria-modal="true"]')]
     .filter(el => visible(el) && !el.closest(cardSelector + ',article,[role="feed"],[role="grid"]'))
-    .some(el => /voce esta temporariamente bloqueado|you(?:'|’)re temporarily blocked|limite temporario|temporary limit|limitamos a frequencia|we limit how often/.test(normalized(el.innerText || el.textContent)));
+    .some(el => /voce esta (?:temporariamente bloqueado|bloqueado temporariamente)|you(?:'|’)re temporarily blocked|limite temporario|temporary limit|limitamos a frequencia|we limit how often/.test(normalized(el.innerText || el.textContent)));
   if (rateLimited) return { stop: 'rate_limited' };
   const pointFor = element => {
     if (!visible(element) || element.disabled || element.closest('[aria-disabled="true"],[aria-busy="true"]')) return false;

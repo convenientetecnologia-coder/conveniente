@@ -409,6 +409,11 @@ async function runRenewListingsForProfile(nome, { mode = 'manual', closeAfter = 
   // closeAfter ignorado de propósito: zero fused renew+close.
   void closeAfter;
   const n = String(nome || '').trim();
+  const maintenanceEligibility = await require('./marketplacePostSafety').accountEligibility(n);
+  if (!maintenanceEligibility.allowed) {
+    try { provisionAudit.append({ ts: Date.now(), event: 'renew_listings_skipped', nome: n, mode, reason: maintenanceEligibility.reason }); } catch {}
+    return { ok: true, skipped: true, reason: maintenanceEligibility.reason, renewedCount: 0 };
+  }
   const ctrl = controllers.get(n);
   if (!ctrl || !ctrl.browser || !ctrl.browser.isConnected?.()) {
     return { ok: false, error: 'browser_not_connected', renewedCount: 0 };
@@ -12816,6 +12821,13 @@ function recordDirectRouteOutcome(nome, result) {
 }
 
 async function runDirectVirtusNavigation(nome, browser, page, phase, action, timeoutMs = ROUTE_BUDGET_MS, signal = null) {
+  let rateLimitUntil;
+  try { rateLimitUntil = require('./robeRateLimit').until(await manifestStore.read(nome)); }
+  catch { return { ok: false, skipped: true, started: false, elapsedMs: 0, reason: 'navigation_state_unavailable' }; }
+  if (rateLimitUntil) {
+    try { provisionAudit.append({ ts: Date.now(), nome, event: 'direct_virtus_navigation_skipped', phase, reason: 'robe_rate_limit_quarantine', until: rateLimitUntil }); } catch {}
+    return { ok: false, skipped: true, started: false, elapsedMs: 0, reason: 'robe_rate_limit_quarantine' };
+  }
   const ctrl = controllers.get(nome);
   const ownsPage = () => controllers.get(nome) === ctrl && ctrl?.browser === browser && browser.isConnected?.() && !page.isClosed?.();
   const owned = () => !_shuttingDown && ownsPage() && !ctrl.configurando && !ctrl.humanControl && !isRobeBusy(nome) && !accountHost.workPending(nome);
@@ -18669,6 +18681,7 @@ perfis.push({
   marketplaceDocErrorReason,
   marketplaceDocErrorText,
   robePostError,
+  robeRateLimitedUntil: require('./robeRateLimit').until(man),
   robePostErrorAt,
   robePostErrorReason,
   robePostErrorText,

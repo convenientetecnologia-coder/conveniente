@@ -2,9 +2,10 @@
 const test = require('node:test'), assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs');
 const source = fs.readFileSync(require.resolve('./robe'), 'utf8'), policy = require('./robeBatchPolicy');
 const start = source.indexOf('async function startRobe('), end = source.indexOf('async function startRobeItem(', start);
-function fixture({ failAt = -1, throwAt = -1, window = false } = {}) {
+function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = false, quarantineAfter = -1 } = {}) {
   const events = [], calls = [], counters = { open: 0, close: 0, cooldown: 0, pause: 0 };
   const manifest = { fp: {}, cookies: [], accountFlags: {} }, browser = { isConnected: () => true }, page = { isClosed: () => false };
+  if (quarantined) manifest.robeRateLimitedUntil = Date.now() + require('./robeRateLimit').PAUSE_MS;
   const cfg = { postsPerBatchMin: 4, postsPerBatchMax: 4, postingWindow: { enabled: window } };
   const active = new Set();
   const rail = { browser, operationSnapshot: () => ({ healthy: true, batchSize: 4 }), beginPublication: i => events.push(['begin', i]), destroy: async () => { counters.close++; } };
@@ -16,9 +17,11 @@ function fixture({ failAt = -1, throwAt = -1, window = false } = {}) {
     startRobeItem: async (same, name, pause, names, deletion, batch) => {
       assert.equal(same, browser); batch.onPage(page); calls.push(batch);
       if (batch.index === throwAt) throw Error('test_throw');
+      if (batch.index === quarantineAfter) manifest.robeRateLimitedUntil = Date.now() + require('./robeRateLimit').PAUSE_MS;
       return batch.index === failAt ? { ok: false, published: false, error: 'publish_not_confirmed' } : { ok: true, published: true, city: 'Curitiba' };
     },
     require: name => {
+      if (name === './robeRateLimit') return require('./robeRateLimit');
       if (name === './mobilePublishProxy') return { readSettings: () => ({ enabled: true }) };
       if (name === './robeRail') return { openRobeRail: async options => { counters.open++; assert.equal(options.batchSize, 4); return rail; } };
       if (name === './marketplaceIdentityState') return { holdUntil: () => 0 };
@@ -52,4 +55,12 @@ test('exception releases the rail and active-account marker; closed window never
   assert.equal(f.counters.close, 1); assert.equal(f.active.size, 0);
   const closed = fixture({ window: true }), r = await closed.run();
   assert.equal(r.reason, 'posting_window_closed'); assert.equal(closed.counters.open, 0); assert.equal(closed.counters.cooldown, 0);
+});
+
+test('quarantine prevents proxy admission and stops the remaining batch without losing a confirmed item', async () => {
+  const held = fixture({ quarantined: true }), skipped = await held.run();
+  assert.equal(skipped.reason, 'rate_limited'); assert.equal(held.counters.open, 0);
+  const started = fixture({ quarantineAfter: 0 }), partial = await started.run();
+  assert.equal(partial.reason, 'rate_limited'); assert.equal(partial.publishedCount, 1);
+  assert.equal(started.calls.length, 1); assert.equal(started.counters.close, 1); assert.equal(started.active.size, 0);
 });

@@ -62,17 +62,26 @@ async function fixture(items, options, exercise) {
     page.on('request', request => (request.isNavigationRequest() && request.url() === URL
       ? request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body }) : request.abort()).catch(() => {}));
     await page.goto(URL, { waitUntil: 'domcontentloaded' });
-    const shared = { confirmed: true, random: () => 0, clock, wait: async ms => { offset += ms; await sleep(Math.min(ms, 30)); } };
+    const shared = { account: 'test_account', accountManifest: { createdAt: now - 8 * DAY }, confirmed: true, random: () => 0, clock, wait: async ms => { offset += ms; await sleep(Math.min(ms, 30)); } };
     const run = overrides => renewEngaged(page, { account: 'test_account', ...shared, historyStore,
       onEvent: event => events.push(event), ...overrides });
     await exercise({ page, run, entries, events, clock, shared, actions: () => page.evaluate(() => window.fixtureEvents) });
   } finally { await page.close(); }
 }
 
+test('accounts younger than seven days never open a renewal menu', async () => {
+  await fixture([old], {}, async ({ run, actions }) => {
+    const result = await run({ accountManifest: { createdAt: now - 6 * DAY } });
+    assert.equal(result.reason, 'account_younger_than_7_days');
+    assert.equal(result.renewed, 0);
+    assert.deepEqual(await actions(), []);
+  });
+});
+
 test('post settings defaults, independent switches, zero chance and API validation', () => {
   const normalized = config.buildNormalizedConfig({ robe: {} });
-  assert.deepEqual(normalized.robe.pruneZeroClicks, { enabled: true, chancePercent: 65, minItems: 1, maxItems: 4 });
-  assert.deepEqual(normalized.robe.renewEngaged, { enabled: true, chancePercent: 65, minItems: 1, maxItems: 3 });
+  assert.deepEqual(normalized.robe.pruneZeroClicks, { enabled: true, chancePercent: 35, minItems: 1, maxItems: 2 });
+  assert.deepEqual(normalized.robe.renewEngaged, { enabled: true, chancePercent: 35, minItems: 1, maxItems: 2 });
   const valid = config.validateServerConfigPayload({ robe: { pruneZeroClicks: { enabled: false, chancePercent: 0 }, renewEngaged: { minItems: 3, maxItems: 5 } } });
   assert.equal(valid.ok, true);
   assert.equal(valid.normalized.robe.pruneZeroClicks.enabled, false);
@@ -229,7 +238,7 @@ test('actual Robe configuration UI hydrates and saves both independent controls'
     });
     await page.goto('http://catalog-ui.test/', { waitUntil: 'domcontentloaded' });
     await page.evaluate(() => showServerConfigModal());
-    await page.waitForFunction(() => document.querySelector('#srvPruneChance')?.value === '65');
+    await page.waitForFunction(() => document.querySelector('#srvPruneChance')?.value === '35');
     await page.click('[data-srv-cfg-tab="robe"]');
     const defaults = await page.$eval('#srvPruneMin', element => element.value);
     assert.equal(defaults, '1');

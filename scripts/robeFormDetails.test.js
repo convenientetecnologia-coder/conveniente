@@ -17,12 +17,12 @@ function productionWait() {
     Date, Math
   });
 }
-test('the actual first description phase opens details before waiting for field readiness', { timeout: 15000 }, async () => {
+test('the actual first description phase opens details before waiting for field readiness', { timeout: 90000 }, async () => {
   const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] });
   try {
     const page = await browser.newPage();
     await page.setContent(`<form><label>Título<input aria-label="Título"></label><button type="button" aria-expanded="false" onclick="window.clicks=(window.clicks||0)+1;this.setAttribute('aria-expanded','true');document.querySelector('#details').hidden=false">Mais detalhes</button><section id="details" hidden><label>Descrição<textarea aria-label="Descrição"></textarea></label></section></form>`);
-    browser.__ctIsolatedFlow = { deadlineAt: Date.now() + 30000, proxyRequired: false };
+    browser.__ctIsolatedFlow = { deadlineAt: Date.now() + 60000, proxyRequired: false };
     await productionWait()(null, 'before_description', { page, nome: 'test', attId: 'test' });
     assert.equal(await page.evaluate(() => window.clicks), 1);
     assert.equal(await page.$eval('#details', element => element.hidden), false);

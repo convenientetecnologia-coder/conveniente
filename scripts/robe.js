@@ -76,7 +76,7 @@ async function attachLimitOverlaySentinel(page) {
         if (/(ha|h[áa])\s+um\s+limite\s+tempor/.test(t) && /(itens?|vender|publicar|marketplace)/.test(t)) return true;
         if (/(there('|’)?s|there\s+is)\s+a\s+temporar(?:y)?\s+limit/.test(t) && /(how\s+many\s+items\s+you\s+(can|may)\s+(list|sell)|marketplace)/.test(t)) return true;
         if (/you(?:'|’)?re\s+temporar(?:ily)?\s+(blocked|restricted).*(post|create|list)/.test(t)) return true;
-        if (/voce\s+esta\s+bloqueado\s+temporariamente/.test(t)) return true;
+        if (/voce\s+esta\s+(?:bloqueado\s+temporariamente|temporariamente\s+bloqueado)/.test(t)) return true;
         return false;
       }
 
@@ -190,7 +190,7 @@ async function fastDetectPostingLimit(page, { timeoutMs = 1800 } = {}) {
         if (/(ha|h[áa])\s+um\s+limite\s+tempor/.test(t) && /(itens?|vender|publicar|marketplace)/.test(t)) return true;
         if (/(there('|’)?s|there\s+is)\s+a\s+temporar(?:y)?\s+limit/.test(t) && /(how\s+many\s+items\s+you\s+(can|may)\s+(list|sell)|marketplace)/.test(t)) return true;
         if (/you(?:'|’)?re\s+temporar(?:ily)?\s+(blocked|restricted).*(post|create|list)/.test(t)) return true;
-        if (/voce\s+esta\s+bloqueado\s+temporariamente/.test(t)) return true;
+        if (/voce\s+esta\s+(?:bloqueado\s+temporariamente|temporariamente\s+bloqueado)/.test(t)) return true;
         return false;
       }
       function deepScanLimitOverlayInDocument(doc) {
@@ -391,6 +391,15 @@ function throwAbortLimitPosting() {
 }
 
 async function applyLimitPostingAndAbort({ page, nome, attId, where, overlaySnapshot }) {
+  const rateLimit = require('./robeRateLimit');
+  if (rateLimit.temporaryBlockText([overlaySnapshot?.h2, overlaySnapshot?.body, overlaySnapshot?.snippet].filter(Boolean).join(' '))) {
+    page.__ctRobeRateLimited = true;
+    require('./interactionBudget').setPageDeadline(page, Date.now());
+    await rateLimit.pause(nome, { source: where, onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row }) });
+    page.__ctRobeRateLimitedPersisted = true;
+    try { await safeClosePage(page); } catch {}
+    throw Object.assign(Error('robe_rate_limited'), { ROBE_RATE_LIMITED: true });
+  }
   logger.warn('[ROBE] Limit posting detectado - aplicando pausa 24h', { nome, attId, where, overlay: overlaySnapshot || null });
   // Snapshot do manifest antes
   // Logging stack trace no evento critical (limit_posting)
@@ -3284,6 +3293,7 @@ async function preencherLocalizacao(page, cidade, locationScope = null, { nome, 
   const visited = new Set();
   const scopeOptions = buildLocaisScopeOptions(locationScope);
   let history = null;
+  let locationDiagnosticCaptured = false;
   if (nome) {
     try { history = await listingHistory.store(nome).read(); }
     catch (error) { stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'listing_history_read_error', reason: String(error.code || error.message) }); }
@@ -3310,6 +3320,14 @@ async function preencherLocalizacao(page, cidade, locationScope = null, { nome, 
       }
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'location_candidate_skipped',
         city: cidade, location, source, candidateNumber: visited.size, reason: option.reason });
+      if (!locationDiagnosticCaptured) {
+        locationDiagnosticCaptured = true;
+        try {
+          const proof = await require('./robeFailureEvidence').read(page);
+          stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'location_autocomplete_diagnostic', city: cidade, query: location,
+            inputs: proof.locationInputs, options: proof.options, listboxes: proof.listboxes });
+        } catch (error) { stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'location_diagnostic_unavailable', reason: String(error.code || error.name) }); }
+      }
       locais.auditFailure?.(cidade, location, option.reason);
     } finally { await input.dispose(); }
     await cadence.pause(page, 120);
@@ -4472,6 +4490,8 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
   if (activeBatches.has(nome)) return { ok: false, skipped: true, reason: 'batch_already_active', published: false };
   const manifest = await manifestStore.read(nome);
   if (!manifest?.fp || !manifest?.cookies) return { ok: false, error: 'incomplete_manifest' };
+  const quarantine = require('./robeRateLimit').until(manifest);
+  if (quarantine) return { ok: false, skipped: true, reason: 'rate_limited', published: false, nextAt: quarantine };
   const hold = Math.max(Number(manifest.robeCooldownUntil) || 0, require('./marketplaceIdentityState').holdUntil(manifest));
   if (hold > Date.now() + 5000) return { ok: false, skipped: true, reason: 'cooldown', published: false };
   if (hold > Date.now()) await sleep(hold - Date.now() + 300);
@@ -4499,6 +4519,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         if (!browser.isConnected?.()) return 'browser_disconnected';
         if (Date.now() >= context.deadlineAt) return 'batch_watchdog';
         const current = await manifestStore.read(nome);
+        if (require('./robeRateLimit').until(current)) return 'rate_limited';
         const blocked = require('./accountSecurityGate').fromFlags(current?.accountFlags);
         if (blocked) return 'account_security:' + blocked;
         if (require('./marketplaceIdentityState').holdUntil(current || {}) > Date.now()) return 'identity_review_24h';
@@ -4542,6 +4563,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
 
 async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], photoDeletePolicy = 'after_all_working_posted', batch = null) {
   let limitPostingHit = false;
+  let rateLimitedHit = false;
   let page = null;
   let robeRailHandle = null;
   let accountBrowser = null;
@@ -5473,9 +5495,12 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
           });
           if (result.reason === 'rate_limited') {
             postManagementRateLimited = true;
+            rateLimitedHit = true;
+            await require('./robeRateLimit').pause(nome, { source: prefix, onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row }) });
             break;
           }
         } catch (error) {
+          if (postManagementRateLimited) throw error;
           stepLog.appendJSONL(nome, 'robe', {
             attempt: attId, step: `${prefix}_done`, reason: error.code || 'post_management_error'
           });
@@ -5530,6 +5555,11 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
   // - em falha/abort sem publicação, apenas liberamos a reserva para não travar o pool.
   // Isso evita "esgotar" fotos por retentativas/erros técnicos.
   } catch (e) {
+    if (page?.__ctRobeRateLimited || e?.ROBE_RATE_LIMITED === true || /marketplace_rate_limit_1675004|\b1675004\b/.test(String(e?.message || ''))) {
+      rateLimitedHit = true;
+      if (!page?.__ctRobeRateLimitedPersisted && e?.ROBE_RATE_LIMITED !== true) await require('./robeRateLimit').pause(nome, { source: 'publish_rate_limit', onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row }) });
+      return { ok: published, published, city: cidadePerfil, reason: 'rate_limited', batchStop: 'rate_limited', postPublishId: postPublishIdResult };
+    }
     if(!postFlowStarted&&e?.message==='proxy_runtime_recovery_priority'){
       abortedByRuntimeRecovery=true;
       return {ok:false,skipped:true,published:false,reason:'proxy_runtime_recovery_priority'};
@@ -5678,7 +5708,11 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
 
   } finally {
     clearTimeout(cycleTimer);
-    for (const work of workPages) require('./interactionBudget').clearPageDeadline(work);
+    for (const work of workPages) {
+      require('./interactionBudget').clearPageDeadline(work);
+      delete work.__ctRobeRateLimited;
+      delete work.__ctRobeRateLimitedPersisted;
+    }
     if (dialogHandler) for (const work of workPages) work.removeListener?.('dialog', dialogHandler);
     if (robeRailHandle && !batch) {
       try { await robeRailHandle.destroy(); } catch {}
@@ -5721,7 +5755,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
       // Cooldown padrão: Sempre após post (sucesso ou erro), aplica 25–50min. NUNCA penalidade/backoff especial.
       // Exceção: abortedByCooldown => não alterar (cooldown já estava ativo).
       try {
-        if (!batch && !abortedByCooldown && !abortedByClose && !cooldownApplied && !limitPostingHit) {
+        if (!batch && !abortedByCooldown && !abortedByClose && !cooldownApplied && !limitPostingHit && !rateLimitedHit) {
           const pause = robePauseMsSafe > 0 ? robePauseMsSafe : ((25 + Math.floor(Math.random() * 26)) * 60 * 1000);
           await manifestStore.update(nome, m => {
             m.robeCooldownUntil = Math.max(Date.now()+pause,require('./marketplaceIdentityState').holdUntil(m));
@@ -5756,7 +5790,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
   }
 
   return { ok: published, published, city: cidadePerfil, log: stepLogArr, postPublishId: postPublishIdResult,
-    batchStop: preserveCreatePageForHuman || postPublishIdResult?.humanRequired || postPublishIdResult?.marked || postPublishIdResult?.ok === false ? 'id_or_human_required' : null };
+    batchStop: rateLimitedHit ? 'rate_limited' : preserveCreatePageForHuman || postPublishIdResult?.humanRequired || postPublishIdResult?.marked || postPublishIdResult?.ok === false ? 'id_or_human_required' : null };
 }
 
 // --------------------------------------------------

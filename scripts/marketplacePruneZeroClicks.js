@@ -11,12 +11,14 @@ const cadence = require('./uiCadence');
 
 async function pruneZeroClicks(page, {
   account, confirmed = false, onEvent = () => {}, random = Math.random, clock = Date.now, wait = sleep, signal, config,
-  publishedHistoryStore, deadlineAt: sharedDeadline = Infinity
+  publishedHistoryStore, accountManifest, deadlineAt: sharedDeadline = Infinity
 } = {}) {
   const skipped = reason => ({ skipped: true, deleted: 0, reason });
   const options = settings('pruneZeroClicks', config);
   if (!options.enabled) return skipped('disabled');
   if (confirmed !== true) return skipped('publication_unconfirmed');
+  const eligibilityCheck = await require('./marketplacePostSafety').accountEligibility(account, { manifest: accountManifest, now: clock() });
+  if (!eligibilityCheck.allowed) return skipped(eligibilityCheck.reason);
   const url = page?.isClosed?.() ? '' : page?.url?.();
   if (!sellingUrl(url)) return { ...skipped('not_on_selling'), surface: sellerSurface(url) };
   if (running.has(page) || signal?.aborted) return skipped('busy_or_canceled');
