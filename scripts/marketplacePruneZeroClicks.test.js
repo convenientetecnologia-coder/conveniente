@@ -187,3 +187,14 @@ test('blocks duplicate titles before opening a deletion menu', async () => {
     assert.deepEqual(await actions(), []);
   });
 });
+
+test('accepts the production web.facebook.com alias, with the exact seller path only', async () => {
+  await withFixture([fixtures.today, fixtures.old], { survey: true }, async ({ run, events }) => {
+    assert.equal((await run()).deleted, 1);
+    assert.equal(events[1].proof, 'removed_and_survey');
+  }, 'https://web.facebook.com/marketplace/you/selling');
+  await withFixture([fixtures.old], {}, async ({ run, actions }) => {
+    assert.deepEqual(await run(), { skipped: true, deleted: 0, reason: 'not_on_selling', surface: 'seller_dashboard' });
+    assert.deepEqual(await actions(), []);
+  }, 'https://web.facebook.com/marketplace/you/dashboard');
+});

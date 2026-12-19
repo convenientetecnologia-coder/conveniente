@@ -5,6 +5,7 @@ const interactionBudget = require('./interactionBudget');
 const interactionLease = require('./interactionLease');
 
 const SELLING = '/marketplace/you/selling';
+const SELLER_ORIGINS = new Set(['https://www.facebook.com', 'https://web.facebook.com', 'https://facebook.com']);
 const SESSION_LIMIT_MS = 120_000;
 const DAY_MS = 86_400_000;
 const CARD_SELECTOR = '[aria-label*="Anunciado em "][aria-label*=" no classificado"]';
@@ -40,9 +41,21 @@ function parseListingLabel(label, now = Date.now()) {
 function sellingUrl(value) {
   try {
     const url = new URL(value);
-    return /^https:\/\/(?:www\.)?facebook\.com$/.test(url.origin) &&
+    return SELLER_ORIGINS.has(url.origin) && !url.username && !url.password &&
       url.pathname.replace(/\/$/, '') === SELLING;
   } catch { return false; }
+}
+
+function sellerSurface(value) {
+  try {
+    const url = new URL(value);
+    if (!SELLER_ORIGINS.has(url.origin)) return 'other_origin';
+    const route = url.pathname.replace(/\/$/, '');
+    if (route === '/marketplace/you/dashboard') return 'seller_dashboard';
+    if (route.startsWith('/marketplace/profile')) return 'marketplace_profile';
+    if (route.startsWith('/marketplace/create')) return 'composer';
+    return 'other_page';
+  } catch { return 'no_page'; }
 }
 
 // Every click is checked in the same document task that dispatches it. A
@@ -176,7 +189,8 @@ async function pruneZeroClicks(page, {
 } = {}) {
   const skipped = reason => ({ skipped: true, deleted: 0, reason });
   if (confirmed !== true) return skipped('publication_unconfirmed');
-  if (!page || typeof page.url !== 'function' || page.isClosed?.() || !sellingUrl(page.url())) return skipped('not_on_selling');
+  const url = page?.isClosed?.() ? '' : page?.url?.();
+  if (!sellingUrl(url)) return { ...skipped('not_on_selling'), surface: sellerSurface(url) };
   if (running.has(page) || signal?.aborted) return skipped('busy_or_canceled');
   if (random() >= 0.6) return skipped('not_selected');
 
@@ -184,7 +198,7 @@ async function pruneZeroClicks(page, {
   const initialBudget = interactionBudget.timeout(page, SESSION_LIMIT_MS, startedAt);
   if (initialBudget <= 0) return skipped('lease_budget');
   const deadlineAt = startedAt + initialBudget;
-  const origin = new URL(page.url()).origin;
+  const origin = new URL(url).origin;
   const draw = (min, max) => min + Math.floor(random() * (max - min + 1));
   const target = draw(2, 6);
   let deleted = 0, reason = 'time_budget', current = null, issued = false;

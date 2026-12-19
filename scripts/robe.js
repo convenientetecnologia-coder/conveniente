@@ -5354,7 +5354,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
           onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row })
         });
         if (result.skipped) stepLog.appendJSONL(nome, 'robe', {
-          attempt: attId, step: 'prune_zero_clicks_skipped', reason: result.reason
+          attempt: attId, step: 'prune_zero_clicks_skipped', reason: result.reason, surface: result.surface
         });
       } catch (error) {
         stepLog.appendJSONL(nome, 'robe', {
