@@ -47,7 +47,7 @@ function html(items, options) {
     function showConfirm() {
       events.push('option:'+current.id);button.setAttribute('aria-expanded','false');
       const title=settings.mismatch?'Classificado de outra conta':current.title;
-      overlay.innerHTML='<div role="dialog" aria-modal="true"><h2>Tem certeza de que você quer excluir esse classificado?</h2><span dir="auto">'+title+'</span><div aria-hidden="true"><div role="button" aria-label="Excluir" aria-disabled="true" onclick="hiddenClick()">Excluir</div></div><div role="button" aria-label="Cancelar" '+(settings.hiddenCancel?'aria-hidden="true"':'')+'>Cancelar</div><div role="button" aria-label="Excluir" id="confirm" '+(settings.disabled?'aria-disabled="true" ':'')+'onclick="removeCurrent()">Excluir</div></div>';
+      overlay.innerHTML='<div role="dialog" aria-modal="true"><h2>'+(settings.genericHeading?'Excluir classificado':'Tem certeza de que você quer excluir esse classificado?')+'</h2><span dir="auto">'+title+'</span><div aria-hidden="true"><div role="button" aria-label="Excluir" aria-disabled="true" onclick="hiddenClick()">Excluir</div></div><div role="button" aria-label="Cancelar" '+(settings.hiddenCancel?'aria-hidden="true"':'')+'>Cancelar</div><div role="button" aria-label="Excluir" id="confirm" '+(settings.disabled?'aria-disabled="true" ':'')+'onclick="removeCurrent()">Excluir</div></div>';
       if(settings.changed)document.querySelector('#'+current.id+' [aria-label]').setAttribute('aria-label',document.querySelector('#'+current.id+' [aria-label]').getAttribute('aria-label').replace('0 cliques','1 cliques'));
     }
     function removeCurrent() {
@@ -217,5 +217,13 @@ test('skips a disabled card menu and scrolls to a different eligible card', asyn
     assert.equal(events[1].step, 'prune_zero_clicks_item_skipped');
     assert.equal(events[1].detail, 'card_menu_disabled');
     assert.deepEqual(await actions(), ['menu:second','option:second','confirm:second','survey:second']);
+  });
+});
+
+
+test('confirms the same listing when the dialog uses a generic Excluir classificado heading', async () => {
+  await withFixture([fixtures.today, fixtures.old], { survey: true, genericHeading: true }, async ({ run, actions }) => {
+    assert.equal((await run()).deleted, 1);
+    assert.deepEqual(await actions(), ['menu:old','option:old','confirm:old','survey:old']);
   });
 });

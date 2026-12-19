@@ -172,29 +172,40 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
     return { point: pointFor(matches[0]), detail: 'delete_menuitem_not_clickable' };
   }
   if (action === 'confirm') {
-    if (confirmHeadings.length !== 1) return confirmHeadings.length
-      ? { stop: 'ambiguous_confirmation' } : { detail: 'confirmation_heading_missing' };
-    const heading = confirmHeadings[0];
-    const dialog = heading.closest('[role="dialog"],[aria-modal="true"]');
-    for (let root = heading.parentElement, depth = 0; root && root !== document.body && depth < 14; root = root.parentElement, depth++) {
-      if (root.contains(card)) break;
-      const buttons = [...root.querySelectorAll(confirmSelector)].filter(visible);
-      if (buttons.length > 1) return { stop: 'ambiguous_confirm_control' };
-      if (buttons.length === 1) {
-        const ownTitle = [...root.querySelectorAll('span[dir],h2,h3')].some(span => visible(span) && text(span.textContent) === title);
-        if (!ownTitle) {
-          const cancel = [...root.querySelectorAll('div[role="button"][aria-label="Cancelar"]')].some(visible);
-          if (root === dialog || cancel) return { stop: 'confirmation_title_mismatch' };
-          continue;
-        }
-        const index = cards.indexOf(card);
-        const neighbors = cards.slice(Math.max(0, index - 2), index + 3).filter(other => other !== card).map(label);
-        const scrollY = window.scrollY;
-        return { clicked: click(buttons[0]), neighbors, scrollY, detail: 'confirmation_button_not_clickable' };
+    // The question and its heading vary across Marketplace versions. Bind the
+    // newly opened confirmation to the exact listing title and Excluir control.
+    const scoped = dialogs.filter(dialog => !dialog.contains(card) &&
+      [...dialog.querySelectorAll(confirmSelector)].some(visible));
+    const roots = scoped.filter(root => !scoped.some(other => other !== root && root.contains(other)));
+    if (roots.length > 1) return { stop: 'ambiguous_confirmation' };
+    if (!roots.length && confirmHeadings.length === 1) {
+      for (let root = confirmHeadings[0].parentElement, depth = 0;
+        root && root !== document.body && !root.contains(card) && depth < 14; root = root.parentElement, depth++) {
+        if ([...root.querySelectorAll(confirmSelector)].some(visible)) { roots.push(root); break; }
       }
-      if (root === dialog) break;
     }
-    return { detail: 'scoped_confirmation_control_missing' };
+    if (roots.length === 1) {
+      let root = roots[0];
+      // A heading-only ancestor may precede its sibling title. Widen within
+      // the same confirmation, never into the original listing container.
+      for (let depth = 0; root && root !== document.body && !root.contains(card) && depth < 14; root = root.parentElement, depth++) {
+        const buttons = [...root.querySelectorAll(confirmSelector)].filter(visible);
+        if (buttons.length > 1) return { stop: 'ambiguous_confirm_control' };
+        const ownTitle = [...root.querySelectorAll('span[dir],h2,h3')].some(span => visible(span) && text(span.textContent) === title);
+        if (buttons.length === 1 && ownTitle) {
+          const index = cards.indexOf(card);
+          const neighbors = cards.slice(Math.max(0, index - 2), index + 3).filter(other => other !== card).map(label);
+          const scrollY = window.scrollY;
+          return { clicked: click(buttons[0]), neighbors, scrollY, detail: 'confirmation_button_not_clickable' };
+        }
+        if (root.matches('[role="dialog"],[aria-modal="true"]')) return { stop: 'confirmation_title_mismatch' };
+      }
+    }
+    return { detail: 'scoped_confirmation_control_missing', diagnostic: {
+      headings: [...document.querySelectorAll(headings)].filter(visible).slice(0, 8).map(el => text(el.textContent).slice(0, 150)),
+      dialogCount: dialogs.length, menuCount: menuItems.length,
+      deleteButtons: [...document.querySelectorAll(confirmSelector)].filter(visible).length
+    } };
   }
   return { stop: 'invalid_action' };
 }
@@ -216,7 +227,7 @@ async function pruneZeroClicks(page, {
   const origin = new URL(url).origin;
   const draw = (min, max) => min + Math.floor(random() * (max - min + 1));
   const target = draw(2, 6);
-  let deleted = 0, reason = 'time_budget', detail = null, current = null, issued = false;
+  let deleted = 0, reason = 'time_budget', detail = null, diagnostic = null, current = null, issued = false;
   let lastUnavailable = null;
   const unavailable = new Set();
   const emit = (step, data) => { try { onEvent({ step, target, deleted, ...data }); } catch {} };
@@ -269,7 +280,9 @@ async function pruneZeroClicks(page, {
       if (success(last)) return last;
       await delay(Math.min(200, Math.max(0, untilAt - clock())));
     }
-    throw stop(failure, last?.detail);
+    const error = stop(failure, last?.detail);
+    error.diagnostic = last?.diagnostic;
+    throw error;
   }
 
   running.add(page);
@@ -322,10 +335,11 @@ async function pruneZeroClicks(page, {
   } catch (error) {
     reason = error.pruneReason || error.code || 'prune_error';
     detail = error.detail || null;
+    diagnostic = error.diagnostic || null;
   } finally {
     running.delete(page);
     emit('prune_zero_clicks_done', {
-      elapsedMs: clock() - startedAt, reason, detail, possibleUnconfirmedDeletion: issued,
+      elapsedMs: clock() - startedAt, reason, detail, diagnostic, possibleUnconfirmedDeletion: issued,
       ...(current ? { title: current.title, date: current.data.date } : {})
     });
   }
