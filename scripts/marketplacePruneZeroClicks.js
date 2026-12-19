@@ -206,14 +206,17 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
       for (let depth = 0; root && root !== document.body && !root.contains(card) && depth < 14; root = root.parentElement, depth++) {
         const buttons = [...root.querySelectorAll(confirmSelector)].filter(visible);
         if (buttons.length > 1) return { stop: 'ambiguous_confirm_control' };
-        const ownTitle = [...root.querySelectorAll('span[dir],h2,h3')].some(span => visible(span) && text(span.textContent) === title);
+        const ownTitle = [...root.querySelectorAll('span,div,p,h2,h3,a,[aria-label]')].some(el => visible(el) &&
+          (text(el.textContent) === title || text(label(el)) === title));
         if (buttons.length === 1 && ownTitle) {
           const index = cards.indexOf(card);
           const neighbors = cards.slice(Math.max(0, index - 2), index + 3).filter(other => other !== card).map(label);
           const scrollY = window.scrollY;
           return { point: pointFor(buttons[0]), neighbors, scrollY, detail: 'confirmation_button_not_clickable' };
         }
-        if (root.matches('[role="dialog"],[aria-modal="true"]')) return { stop: 'confirmation_title_mismatch' };
+        if (root.matches('[role="dialog"],[aria-modal="true"]')) return { stop: 'confirmation_title_mismatch', diagnostic: {
+          selectedTitle: title, dialogText: text(root.innerText).slice(0, 850)
+        } };
       }
     }
     return { detail: 'scoped_confirmation_control_missing', diagnostic: {
@@ -288,7 +291,11 @@ async function pruneZeroClicks(page, {
         readAndAct(), new Promise((_, reject) => { timer = setTimeout(() => reject(stop('time_budget')), left); })
       ]);
       if (action === 'confirm') issued = data.clicked === true;
-      if (data.stop) throw stop(data.stop);
+      if (data.stop) {
+        const error = stop(data.stop);
+        error.diagnostic = data.diagnostic;
+        throw error;
+      }
       return data;
     } finally { clearTimeout(timer); }
   }
