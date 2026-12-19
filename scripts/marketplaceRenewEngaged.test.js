@@ -46,6 +46,7 @@ async function fixture(items, options, exercise) {
     const disabled=renewed||options.disabled;
     overlay.innerHTML=(options.menuDialog?'<div role="dialog">':'')+'<div role="menu"><div role="menuitem">Editar classificado</div><div role="menuitem" '+(disabled?'aria-disabled="true"':'')+' onclick="if(event.isTrusted)renew()">'+(disabled?'Renovar ('+(options.days||7)+' dias)':'Renovar classificado')+'</div></div>'+(options.menuDialog?'</div>':'');
     if(options.confirmation)overlay.innerHTML='<div role="dialog">Confirme para continuar</div>';
+    if(options.menuLoading){const menuHtml=overlay.innerHTML;overlay.innerHTML='<div role="dialog"></div>';setTimeout(()=>{overlay.innerHTML=menuHtml;},120);}
   }
   function renew(){
     events.push('renew:'+current.id);overlay.innerHTML='';control.setAttribute('aria-expanded','false');
@@ -70,8 +71,8 @@ async function fixture(items, options, exercise) {
 
 test('post settings defaults, independent switches, zero chance and API validation', () => {
   const normalized = config.buildNormalizedConfig({ robe: {} });
-  assert.deepEqual(normalized.robe.pruneZeroClicks, { enabled: true, chancePercent: 65, minItems: 2, maxItems: 6 });
-  assert.deepEqual(normalized.robe.renewEngaged, { enabled: true, chancePercent: 65, minItems: 1, maxItems: 4 });
+  assert.deepEqual(normalized.robe.pruneZeroClicks, { enabled: true, chancePercent: 65, minItems: 1, maxItems: 4 });
+  assert.deepEqual(normalized.robe.renewEngaged, { enabled: true, chancePercent: 65, minItems: 1, maxItems: 3 });
   const valid = config.validateServerConfigPayload({ robe: { pruneZeroClicks: { enabled: false, chancePercent: 0 }, renewEngaged: { minItems: 3, maxItems: 5 } } });
   assert.equal(valid.ok, true);
   assert.equal(valid.normalized.robe.pruneZeroClicks.enabled, false);
@@ -97,19 +98,37 @@ test('history is account isolated, atomic and expires only inactive entries olde
   } finally { await fs.rm(directory, { recursive: true, force: true }); }
 });
 
-test('enabled renewal confirms a real pointer click and persists seven day cooldown', async () => {
-  await fixture([old, { ...old, id: 'new', title: 'Novo', date: date(1) }, { ...old, id: 'zero', title: 'Sem cliques', clicks: 0 }], {}, async ({ run, entries, events, actions }) => {
+test('enabled renewal confirms a real pointer click and records its timing; platform disabled prevents another renewal', async () => {
+  await fixture([old, { ...old, id: 'zero', title: 'Sem cliques', clicks: 0 }], {}, async ({ run, entries, events, actions }) => {
     assert.deepEqual(await run(), { renewed: 1, target: 1, reason: 'target_reached' });
     assert.deepEqual(await actions(), ['menu:old', 'renew:old']);
     const entry = Object.values(entries)[0];
     assert.equal(entry.renewCount, 1); assert.equal(entry.nextEligibleAt - entry.lastRenewedAt, 7 * DAY);
     assert.equal(events.find(event => event.step === 'renew_engaged_item_ok').proof, 'renewed_notice');
     assert.equal((await run()).renewed, 0);
+    assert.deepEqual(await actions(), ['menu:old', 'renew:old', 'menu:old']);
+  });
+});
+
+test('a recent card with clicks can renew when Facebook enables it despite an advisory local cooldown', async () => {
+  const recent = { ...old, date: date(1) };
+  await fixture([recent], {}, async ({ run, entries, actions }) => {
+    const dateISO = require('./marketplaceSellerSession').parseListingLabel(label(recent), now).date;
+    entries[listingKey(recent.title, dateISO)] = { firstSeenAt: now, lastRenewedAt: now, renewCount: 12, nextEligibleAt: now + 7 * DAY };
+    assert.equal((await run()).renewed, 1);
+    assert.equal(Object.values(entries)[0].renewCount, 13);
     assert.deepEqual(await actions(), ['menu:old', 'renew:old']);
   });
 });
 
-test('disabled DOM option records remaining days and prevents reopening the menu', async () => {
+test('an empty dialog while the menu loads is awaited instead of aborting the session', async () => {
+  await fixture([old], { menuLoading: true }, async ({ run, events }) => {
+    assert.equal((await run()).renewed, 1);
+    assert.equal(events.some(event => event.step === 'renew_engaged_item_ok'), true);
+  });
+});
+
+test('disabled DOM option records remaining days and is checked again against the live platform', async () => {
   await fixture([old], { disabled: true, days: 3 }, async ({ run, entries, actions, clock }) => {
     assert.equal((await run()).renewed, 0);
     const entry = Object.values(entries)[0];
@@ -117,7 +136,7 @@ test('disabled DOM option records remaining days and prevents reopening the menu
     assert.ok(entry.nextEligibleAt > clock() + 2 * DAY);
     assert.ok(entry.nextEligibleAt <= clock() + 3 * DAY);
     assert.equal((await run()).renewed, 0);
-    assert.deepEqual(await actions(), ['menu:old']);
+    assert.deepEqual(await actions(), ['menu:old', 'menu:old']);
   });
 });
 
@@ -141,26 +160,27 @@ test('a menu wrapped in a dialog remains usable without accepting confirmation d
   });
 });
 
-test('uncertain submit never reports success or clicks again on the next session', async () => {
+test('uncertain submit never reports success and can retry in a later session only through a live enabled menu', async () => {
   await fixture([old], { unconfirmed: true }, async ({ run, entries, events, actions }) => {
     assert.equal((await run()).reason, 'renewal_unconfirmed');
     assert.equal(Object.values(entries)[0].renewCount, 0);
     assert.ok(Object.values(entries)[0].pendingAttemptAt);
     assert.equal(events.some(event => event.step === 'renew_engaged_item_ok'), false);
     assert.equal((await run()).renewed, 0);
-    assert.equal((await actions()).filter(event => event.startsWith('renew:')).length, 1);
+    assert.equal((await actions()).filter(event => event.startsWith('renew:')).length, 2);
   });
 });
 
-test('six renewals, disabled flag, zero chance and unconfirmed publication never click', async () => {
+test('disabled flag, zero chance and unconfirmed publication never click; past counters do not block an enabled menu', async () => {
   await fixture([old], {}, async ({ run, entries, actions }) => {
     for (const overrides of [{ config: { enabled: false } }, { config: { chancePercent: 0 } }, { confirmed: false }]) {
       assert.equal((await run(overrides)).skipped, true);
     }
     const dateISO = require('./marketplaceSellerSession').parseListingLabel(label(old), now).date;
     entries[listingKey(old.title, dateISO)] = { firstSeenAt: now, lastRenewedAt: 0, renewCount: 6, nextEligibleAt: 0 };
-    assert.equal((await run()).renewed, 0);
-    assert.deepEqual(await actions(), []);
+    assert.equal((await run()).renewed, 1);
+    assert.equal(Object.values(entries)[0].renewCount, 7);
+    assert.deepEqual(await actions(), ['menu:old', 'renew:old']);
   });
 });
 
@@ -212,7 +232,7 @@ test('actual Robe configuration UI hydrates and saves both independent controls'
     await page.waitForFunction(() => document.querySelector('#srvPruneChance')?.value === '65');
     await page.click('[data-srv-cfg-tab="robe"]');
     const defaults = await page.$eval('#srvPruneMin', element => element.value);
-    assert.equal(defaults, '2');
+    assert.equal(defaults, '1');
     await page.evaluate(() => {
       document.querySelector('#srvPruneEnabled').value = '0';
       document.querySelector('#srvPruneChance').value = '0';

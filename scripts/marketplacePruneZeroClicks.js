@@ -4,11 +4,13 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const interactionBudget = require('./interactionBudget');
 const interactionLease = require('./interactionLease');
 const { settings } = require('./marketplacePostSettings');
+const { createPublishedHistoryStore, pruneEligibility } = require('./publishedHistory');
 const { parseListingLabel, sellingUrl, sellerSurface, inspectSelling, SESSION_LIMIT_MS, SELLING, CARD_SELECTOR } = require('./marketplaceSellerSession');
 const running = new WeakSet();
 
 async function pruneZeroClicks(page, {
-  confirmed = false, onEvent = () => {}, random = Math.random, clock = Date.now, wait = sleep, signal, config, deadlineAt: sharedDeadline = Infinity
+  account, confirmed = false, onEvent = () => {}, random = Math.random, clock = Date.now, wait = sleep, signal, config,
+  publishedHistoryStore, deadlineAt: sharedDeadline = Infinity
 } = {}) {
   const skipped = reason => ({ skipped: true, deleted: 0, reason });
   const options = settings('pruneZeroClicks', config);
@@ -26,9 +28,8 @@ async function pruneZeroClicks(page, {
   const origin = new URL(url).origin;
   const draw = (min, max) => min + Math.floor(random() * (max - min + 1));
   const target = draw(options.minItems, options.maxItems);
-  let yesterdayEngagedCount = 0, yesterdayPruneEnabled = false, yesterdayDate = null;
-  const eligible = data => data?.clicks === 0 && (data.ageDays >= 2 ||
-    data.ageDays === 1 && yesterdayPruneEnabled && data.date === yesterdayDate);
+  let publicationHistory = [];
+  const eligibility = (data, title) => pruneEligibility(data, title, publicationHistory, clock());
   let deleted = 0, reason = 'time_budget', detail = null, diagnostic = null, current = null, issued = false;
   let lastUnavailable = null;
   const unavailable = new Set();
@@ -98,22 +99,31 @@ async function pruneZeroClicks(page, {
 
   running.add(page);
   try {
-    const initial = await read('scan');
-    const yesterday = [...new Set(initial.labels)].map(label => parseListingLabel(label, clock()))
-      .filter(data => data?.ageDays === 1);
-    yesterdayDate = yesterday[0]?.date || null;
-    yesterdayEngagedCount = yesterday.filter(data => data.clicks >= 1).length;
-    yesterdayPruneEnabled = yesterdayEngagedCount >= 3;
-    emit('prune_zero_clicks_start', { budgetMs: initialBudget, yesterdayEngagedCount, yesterdayPruneEnabled, yesterdayDate });
+    let historyTimer;
+    try {
+      const store = publishedHistoryStore || createPublishedHistoryStore(account);
+      publicationHistory = await Promise.race([store.read(clock()), new Promise((_, reject) => {
+        historyTimer = setTimeout(() => reject(stop('time_budget')), remaining());
+      })]);
+      assertReady();
+    } finally { clearTimeout(historyTimer); }
+    emit('prune_zero_clicks_start', { budgetMs: initialBudget, minAgeHours: 18, legacyAfterHour: 12,
+      timeZone: 'America/Sao_Paulo', publicationHistoryEntries: publicationHistory.length });
     while (deleted < target) {
       const { labels } = await read('scan');
       const next = labels.map(label => ({ label, data: parseListingLabel(label, clock()) }))
-        .find(candidate => !unavailable.has(candidate.label) && eligible(candidate.data) &&
+        .find(candidate => !unavailable.has(candidate.label) && candidate.data?.clicks === 0 && candidate.data.ageDays >= 1 &&
           labels.indexOf(candidate.label) === labels.lastIndexOf(candidate.label));
       if (!next) { reason = lastUnavailable || 'no_eligible_card'; break; }
       current = next;
       try {
         current = { ...next, ...(await read('scroll', next)) };
+        const decision = eligibility(current.data, current.title);
+        if (!decision.eligible) {
+          unavailable.add(current.label);
+          emit('prune_zero_clicks_item_protected', { title: current.title, date: current.data.date, ...decision });
+          continue;
+        }
         await delay(draw(800, 2200));
         await read('hover', current);
         await delay(draw(800, 2200));
@@ -133,7 +143,7 @@ async function pruneZeroClicks(page, {
       await until('menu_delete', current, null, r => r.clicked, 7000, 'delete_option_not_ready');
       await delay(draw(800, 2200));
       const fresh = parseListingLabel(current.label, clock());
-      if (!eligible(fresh) || fresh.date !== current.data.date) throw stop('eligibility_changed');
+      if (!eligibility(fresh, current.title).eligible || fresh.date !== current.data.date) throw stop('eligibility_changed');
       // After any uncertain submit we end the session. No repeat click after
       // a timeout or a lost browser response.
       const receipt = await until('confirm', current, null, r => r.clicked, 30_000, 'confirm_not_ready');
@@ -147,7 +157,8 @@ async function pruneZeroClicks(page, {
       issued = false;
       deleted++;
       unavailable.add(current.label);
-      emit('prune_zero_clicks_item_deleted', { title: current.title, date: current.data.date, clicks: 0, proof: result.proof });
+      emit('prune_zero_clicks_item_deleted', { title: current.title, date: current.data.date, clicks: 0,
+        eligibility: eligibility(fresh, current.title), proof: result.proof });
       await delay(draw(800, 2200));
       await until('dismiss', current, receipt, r => r.closed, 3500, 'survey_close_unconfirmed');
       if (deleted === target) { reason = 'target_reached'; break; }

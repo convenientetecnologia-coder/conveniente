@@ -5,6 +5,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { before, after, test } = require('node:test');
 const puppeteer = require('puppeteer');
 const { pruneZeroClicks, parseListingLabel } = require('./marketplacePruneZeroClicks');
+const { normalizeTitle } = require('./publishedHistory');
 
 const SELLING = 'https://www.facebook.com/marketplace/you/selling';
 const DAY = 86_400_000;
@@ -86,7 +87,9 @@ async function withFixture(items, settings, exercise, url = SELLING) {
     let offset = 0;
     const events = [];
     const run = overrides => pruneZeroClicks(page, {
-      confirmed: true, random: () => 0, clock: () => Date.now() + offset,
+      account: 'test_account', confirmed: true, random: () => 0, clock: () => Date.now() + offset,
+      config: { minItems: 2, maxItems: 6 },
+      publishedHistoryStore: { read: async now => [{ title: normalizeTitle(fixtures.yesterday.title), publishedAt: now - 12 * 3600000 }] },
       wait: async ms => { offset += ms; await sleep(Math.min(ms, 45)); },
       onEvent: row => events.push(row), ...overrides
     });
@@ -124,7 +127,7 @@ test('only eligible cards are deleted, caps the target and closes the survey', a
   await withFixture(listings, { survey: true }, async ({ run, events, actions }) => {
     assert.deepEqual(await run(), { deleted: 2, target: 2, reason: 'target_reached' });
     assert.deepEqual(await actions(), ['menu:old','option:old','confirm:old','survey:old','menu:second','option:second','confirm:second','survey:second']);
-    assert.deepEqual(events.map(event => event.step), ['prune_zero_clicks_start', 'prune_zero_clicks_item_deleted', 'prune_zero_clicks_item_deleted', 'prune_zero_clicks_done']);
+    assert.deepEqual(events.map(event => event.step), ['prune_zero_clicks_start', 'prune_zero_clicks_item_deleted', 'prune_zero_clicks_item_protected', 'prune_zero_clicks_item_deleted', 'prune_zero_clicks_done']);
     assert.equal(events[0].budgetMs, 120000);
     assert.equal(events[1].clicks, 0);
     assert.equal(events[1].title, fixtures.old.title);
@@ -133,25 +136,31 @@ test('only eligible cards are deleted, caps the target and closes the survey', a
   });
 });
 
-test('D-1 remains protected below three engaged listings and D-2+ remains eligible', async () => {
-  const engagedYesterday = [1, 2].map(n => ({ id: `engaged${n}`, title: `Ontem com clique ${n}`, date: localDate(1), clicks: '1' }));
+test('D-1 under 18 hours stays protected even with three engaged listings; D-2 remains eligible', async () => {
+  const engagedYesterday = [1, 2, 3].map(n => ({ id: `engaged${n}`, title: `Ontem com clique ${n}`, date: localDate(1), clicks: '1' }));
   await withFixture([fixtures.today, fixtures.yesterday, ...engagedYesterday, fixtures.old, fixtures.second], {}, async ({ run, events, actions }) => {
-    const result = await run();
-    assert.equal(result.deleted, 2);
-    assert.equal(events[0].yesterdayEngagedCount, 2);
-    assert.equal(events[0].yesterdayPruneEnabled, false);
+    assert.equal((await run()).deleted, 2);
+    assert.equal(events[0].minAgeHours, 18);
+    const protectedItem = events.find(event => event.step === 'prune_zero_clicks_item_protected');
+    assert.equal(protectedItem.reason, 'D1_under_18h');
     assert.equal((await actions()).some(action => action.includes(':yesterday') || action.includes(':today')), false);
   });
 });
 
-test('three engaged D-1 listings unlock only zero-click D-1 and never today', async () => {
-  const engagedYesterday = [1, 2, 3].map(n => ({ id: `engaged${n}`, title: `Ontem com clique ${n}`, date: localDate(1), clicks: String(n) }));
-  await withFixture([fixtures.today, fixtures.yesterday, ...engagedYesterday, fixtures.second], {}, async ({ run, events, actions }) => {
-    assert.equal((await run()).deleted, 2);
-    assert.equal(events[0].yesterdayEngagedCount, 3);
-    assert.equal(events[0].yesterdayPruneEnabled, true);
+test('D-1 at 18 hours is eligible without requiring engaged listings and today stays protected', async () => {
+  await withFixture([fixtures.today, fixtures.yesterday, fixtures.second], {}, async ({ run, events, actions }) => {
+    assert.equal((await run({ publishedHistoryStore: { read: async now => [{ title: normalizeTitle(fixtures.yesterday.title), publishedAt: now - 18 * 3600000 }] } })).deleted, 2);
     assert.deepEqual(events.filter(event => event.step === 'prune_zero_clicks_item_deleted').map(event => event.title), [fixtures.yesterday.title, fixtures.second.title]);
-    assert.equal((await actions()).some(action => action.includes(':today') || action.includes(':engaged')), false);
+    assert.equal((await actions()).some(action => action.includes(':today')), false);
+  });
+});
+
+test('damaged publication history blocks deletion before opening any menu', async () => {
+  await withFixture([fixtures.yesterday, fixtures.old], {}, async ({ run, actions }) => {
+    const result = await run({ publishedHistoryStore: { read: async () => { throw new Error('bad history'); } } });
+    assert.equal(result.deleted, 0);
+    assert.equal(result.reason, 'prune_error');
+    assert.deepEqual(await actions(), []);
   });
 });
 

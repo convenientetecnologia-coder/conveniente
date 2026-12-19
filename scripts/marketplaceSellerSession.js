@@ -219,6 +219,9 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
     // Some Marketplace menus use a dialog as their outer portal. Only a
     // dialog containing the visible menu items may be treated as that menu.
     const blockingDialogs = dialogs.filter(dialog => !menuItems.some(item => dialog.contains(item)));
+    if (blockingDialogs.length && !confirmHeadings.length && blockingDialogs.every(dialog => !text(dialog.innerText))) {
+      return { detail: 'renew_menu_loading' };
+    }
     if (blockingDialogs.length || confirmHeadings.length) return { stop: 'unexpected_confirmation', diagnostic: {
       dialogs: blockingDialogs.map(dialog => text(dialog.innerText).slice(0, 600)), menuCount: menuItems.length
     } };

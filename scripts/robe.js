@@ -20,6 +20,7 @@ const robePostPublishId = require('./robePostPublishId.js');
 const robePostPublishRenew = require('./robePostPublishRenew.js');
 const { pruneZeroClicks } = require('./marketplacePruneZeroClicks.js');
 const { renewEngaged } = require('./marketplaceRenewEngaged.js');
+const { createPublishedHistoryStore } = require('./publishedHistory.js');
 const robeNavigationFlow = require('./robeNavigationFlow.js');
 const anuncioFlow = require('./anuncioFlow.js');
 const flowAlertFlags = require('./flowAlertFlags.js');
@@ -5248,7 +5249,16 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       throw new Error('publish_not_confirmed');
     }
 
-    stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'publish_ok' });
+    const publishedAt = Date.now();
+    stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'publish_ok', publishedAt });
+    let publicationHistorySaved = false;
+    try {
+      const recorded = await createPublishedHistoryStore(nome).record(titulo, publishedAt);
+      publicationHistorySaved = true;
+      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'published_history_saved', ...recorded });
+    } catch (error) {
+      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'published_history_error', reason: error.code || 'history_write_failed' });
+    }
     try { await require('./manifestStore').update(nome, m => require('./loginFlowState').authenticated(m)); } catch {}
 
     try { await flowAlertFlags.clearRobePostError(nome); } catch {}
@@ -5356,6 +5366,10 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         ['renewEngaged', renewEngaged, 'renew_engaged']
       ]) {
         try {
+          if (kind === 'pruneZeroClicks' && !publicationHistorySaved) {
+            stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'prune_zero_clicks_skipped', reason: 'publication_history_unavailable' });
+            continue;
+          }
           const result = await run(page, {
             account: nome, confirmed: true, config: postConfig[kind], deadlineAt,
             onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row })

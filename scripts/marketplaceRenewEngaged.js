@@ -79,7 +79,7 @@ async function renewEngaged(page, {
     await until('more', candidate, result => result.clicked, 10_000, 'card_menu_not_ready');
     await delay(draw(900, 2200));
     stage = 'renew_option';
-    return until('renew_option', candidate, result => result.enabled || result.disabled, 7000, 'renew_option_not_ready');
+    return until('renew_option', candidate, result => result.enabled || result.disabled, 20_000, 'renew_option_not_ready');
   };
   running.add(account);
   emit('renew_engaged_start', { budgetMs: Math.min(deadlineAt - startedAt, session.remaining()) });
@@ -90,7 +90,7 @@ async function renewEngaged(page, {
     while (renewed < target) {
       const { labels } = await read('scan');
       const candidates = labels.map(label => ({ label, data: parseListingLabel(label, clock()) }))
-        .filter(item => item.data?.clicks >= 1 && item.data.ageDays >= 7 && !unavailable.has(item.label) &&
+        .filter(item => item.data?.clicks >= 1 && !unavailable.has(item.label) &&
           labels.indexOf(item.label) === labels.lastIndexOf(item.label));
       let next;
       for (const candidate of candidates) {
@@ -105,7 +105,6 @@ async function renewEngaged(page, {
         const candidateKey = listingKey(info.title, candidate.data.date);
         const entry = entries[candidateKey] || { firstSeenAt: clock(), lastRenewedAt: 0, renewCount: 0, nextEligibleAt: 0 };
         entries[candidateKey] = { ...entry, lastSeenAt: clock() };
-        if (entry.renewCount >= 6 || clock() < entry.nextEligibleAt) { unavailable.add(candidate.label); continue; }
         next = { ...candidate, title: info.title, key: candidateKey }; break;
       }
       if (!next) {
@@ -134,11 +133,11 @@ async function renewEngaged(page, {
         emit('renew_engaged_item_deferred', { title: current.title, date: current.data.date, daysRemaining: menu.daysRemaining, nextEligibleAt: entries[key].nextEligibleAt });
         continue;
       }
-      // Persist a reservation before the pointer event. A timeout/restart after
-      // submit must not cause another renewal click on the next Robe session.
+      // Keep the attempt on disk before the pointer event. These timestamps
+      // are advisory; future sessions always consult Facebook's live menu.
       const before = await read('renew_outcome', current);
       const fresh = before.labels.length === 1 ? parseListingLabel(before.labels[0], clock()) : null;
-      if (!fresh || fresh.clicks < 1 || fresh.ageDays < 7 || fresh.date !== current.data.date) throw fail('eligibility_changed');
+      if (!fresh || fresh.clicks < 1 || fresh.date !== current.data.date) throw fail('eligibility_changed');
       entries[key].nextEligibleAt = clock() + 7 * DAY;
       entries[key].pendingAttemptAt = clock();
       await save(); guard();
@@ -170,7 +169,7 @@ async function renewEngaged(page, {
     }
   } catch (error) {
     reason = error.reason || error.code || 'renew_error';
-    diagnostic = error.diagnostic || null;
+    diagnostic = error.diagnostic || { name: String(error.name || 'Error'), message: String(error.message || '').slice(0, 240) };
   } finally {
     running.delete(account);
     emit('renew_engaged_done', { elapsedMs: clock() - startedAt, reason, stage, diagnostic,

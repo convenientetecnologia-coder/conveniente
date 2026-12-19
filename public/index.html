@@ -1555,10 +1555,10 @@
             <select id="srvPruneEnabled"><option value="1">Ativado</option><option value="0">Desativado</option></select>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-top:8px;">
               <label>Chance (%)<input type="number" id="srvPruneChance" min="0" max="100" step="any" value="65" /></label>
-              <label>Mínimo de itens<input type="number" id="srvPruneMin" min="1" step="1" value="2" /></label>
-              <label>Máximo de itens<input type="number" id="srvPruneMax" min="1" step="1" value="6" /></label>
+              <label>Mínimo de itens<input type="number" id="srvPruneMin" min="1" step="1" value="1" /></label>
+              <label>Máximo de itens<input type="number" id="srvPruneMax" min="1" step="1" value="4" /></label>
             </div>
-            <div class="muted" style="margin-top:6px;">Somente zero cliques: anteontem ou mais antigos; ontem apenas se houver pelo menos 3 anúncios de ontem com cliques. Nunca exclui anúncios de hoje. As duas rotinas juntas usam no máximo 120 segundos após uma postagem confirmada. A renovação em massa abaixo mantém sua configuração própria.</div>
+            <div class="muted" style="margin-top:6px;">Somente zero cliques: nunca exclui os de hoje. Ontem exige pelo menos 18 horas desde a publicação registrada; sem histórico, apenas após 12h de São Paulo. Anteontem ou mais antigos são elegíveis. As duas rotinas juntas usam no máximo 120 segundos após uma postagem confirmada. A renovação em massa abaixo mantém sua configuração própria.</div>
           </div>
           <div class="form-row">
             <label>Renovar classificados com cliques (Pós-Robe)</label>
@@ -1566,9 +1566,9 @@
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-top:8px;">
               <label>Chance (%)<input type="number" id="srvEngagedChance" min="0" max="100" step="any" value="65" /></label>
               <label>Mínimo de itens<input type="number" id="srvEngagedMin" min="1" step="1" value="1" /></label>
-              <label>Máximo de itens<input type="number" id="srvEngagedMax" min="1" step="1" value="4" /></label>
+              <label>Máximo de itens<input type="number" id="srvEngagedMax" min="1" step="1" value="3" /></label>
             </div>
-            <div class="muted" style="margin-top:6px;">Somente anúncios com cliques e pelo menos 7 dias. Intervalo mínimo de 7 dias e até 6 renovações por anúncio. As duas rotinas juntas usam no máximo 120 segundos após uma postagem confirmada. A renovação em massa abaixo mantém sua configuração própria.</div>
+            <div class="muted" style="margin-top:6px;">Somente anúncios com pelo menos 1 clique, quando o Facebook liberar Renovar no menu. A data do card e o contador local não impedem uma renovação liberada pela plataforma. As duas rotinas juntas usam no máximo 120 segundos após uma postagem confirmada. A renovação em massa abaixo mantém sua configuração própria.</div>
           </div>
           <div class="form-row">
             <label>Renovação de classificados</label>
@@ -2009,7 +2009,7 @@
         photoPolicyEl.value = String(robe.photoDeletePolicy || 'after_all_working_posted');
         if (publishWithProxyEl) publishWithProxyEl.value = robe.publishWithProxy === true ? '1' : '0';
         for (const [kind, fields] of Object.entries(postManagementFields)) {
-          const defaults = kind === 'pruneZeroClicks' ? { minItems: 2, maxItems: 6 } : { minItems: 1, maxItems: 4 };
+          const defaults = kind === 'pruneZeroClicks' ? { minItems: 1, maxItems: 4 } : { minItems: 1, maxItems: 3 };
           const value = { enabled: true, chancePercent: 65, ...defaults, ...robe[kind] };
           fields.enabled.value = value.enabled ? '1' : '0';
           fields.chance.value = value.chancePercent;
