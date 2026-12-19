@@ -5,6 +5,7 @@
 const lease = require('./interactionLease');
 const budget = require('./interactionBudget');
 const readiness = require('./interactionReadiness');
+const cadence = require('./uiCadence');
 const { AsyncLocalStorage } = require('node:async_hooks');
 
 const FLOW_WEIGHTS = Object.freeze([18, 18, 15, 12, 8, 10, 5, 6, 4, 4]);
@@ -13,6 +14,7 @@ const SEARCH_ITEMS = Object.freeze(['sofa', 'geladeira', 'bicicleta', 'mesa', 'c
 const CREATE_PATH = '/marketplace/create/item';
 const ROUTE_CONTROL_TIMEOUT_MS = 30000;
 const INPUT_CONTROL_TIMEOUT_MS = 18000;
+const ROUTE_BUDGET_MS = 480_000;
 
 // Route selection, an open path and a usable form are three different facts.
 function formEvidence(route, ready, recovery = false) {
@@ -37,8 +39,10 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     if (scope?.deadlineAt <= clock()) throw failure('navigation_budget_exhausted');
   }
   function navigationTimeLeft(page, ms) {
-    const deadline = scopes.getStore()?.deadlineAt ?? Infinity;
-    return Math.max(0, Math.min(budget.timeout(page, ms), deadline - clock()));
+    const scope = scopes.getStore();
+    const now = clock();
+    return Math.max(0, Math.min(ms, budget.timeout(page, Infinity) - (scope?.reserveMs || 0),
+      (scope?.deadlineAt ?? Infinity) - now));
   }
   async function scoped(page, options, action) {
     const inherited = scopes.getStore();
@@ -56,7 +60,8 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
         if (signal.aborted) onAbort();
         if (Number.isFinite(deadlineAt)) timer = setTimeout(() => controller.abort(failure('navigation_budget_exhausted')), Math.max(0, deadlineAt - clock()));
       });
-      return await scopes.run({ signal, deadlineAt, allowed: options.allowed || inherited?.allowed, onEvent: options.onEvent || inherited?.onEvent },
+      return await scopes.run({ signal, deadlineAt, reserveMs: options.reserveMs ?? inherited?.reserveMs,
+        allowed: options.allowed || inherited?.allowed, onEvent: options.onEvent || inherited?.onEvent },
         () => Promise.race([canceled, Promise.resolve().then(() => { checkScope(); return action(); })]));
     } finally {
       clearTimeout(timer);
@@ -81,12 +86,16 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     checkScope();
     lease.assert(page);
   }
-  async function pause(page, min, max) {
-    const ms = integer(min, max);
+  async function pause(page, min, max, paced = true) {
+    const bounds = paced ? cadence.range(min, max) : { min, max };
+    const available = navigationTimeLeft(page, Infinity);
+    if (available < bounds.min) throw failure('ui_cadence_budget_insufficient');
+    const ms = integer(bounds.min, Math.min(bounds.max, available));
+    if (navigationTimeLeft(page, ms) < ms) throw failure('ui_cadence_budget_insufficient');
     let remaining = ms;
     while (remaining > 0) {
       await guard(page);
-      const chunk = Math.min(remaining, 500, navigationTimeLeft(page, remaining));
+      const chunk = Math.min(remaining, 250, navigationTimeLeft(page, remaining));
       if (chunk <= 0) throw failure('navigation_budget_exhausted');
       await sleep(chunk);
       remaining -= chunk;
@@ -116,7 +125,11 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     const total = Math.max(1, Math.min(4, Math.floor(count)));
     const moves = [];
     for (let i = 0; i < total; i++) {
-      if (i) await pause(page, 1500, 5500);
+      if (i) {
+        const left = navigationTimeLeft(page, Infinity);
+        if (left < cadence.range(1500, 5500).min + 1000) break;
+        await pause(page, 1500, 5500);
+      }
       await guard(page);
       const deltaY = integer(0, 99) < 30 ? -integer(90, 220) : integer(180, 620);
       await page.mouse.wheel({ deltaY });
@@ -125,16 +138,18 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     return moves;
   }
   async function scrollFor(page, minMs, maxMs) {
-    const duration = integer(minMs, maxMs), until = clock() + duration;
+    const bounds = cadence.range(minMs, maxMs);
+    const duration = integer(bounds.min, bounds.max), until = clock() + duration;
     const count = integer(1, 4);
     for (let i = 0; i < count && clock() < until; i++) {
       await scrollPage(page, { count: 1 });
       const remaining = until - clock();
-      if (i < count - 1 && remaining >= 1500) await pause(page, 1500, Math.min(5500, remaining));
+      const gap = cadence.range(1500, 5500);
+      if (i < count - 1 && remaining >= gap.min) await pause(page, gap.min, Math.min(gap.max, remaining), false);
       else break;
     }
     const remaining = until - clock();
-    if (remaining > 0) await pause(page, remaining, remaining);
+    if (remaining > 0) await pause(page, remaining, remaining, false);
     return duration;
   }
   async function typeText(page, selector, text, { valueMatches = (actual, expected) => actual === expected } = {}) {
@@ -172,6 +187,7 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     await page.goto(new URL(pathname, origin).href, { waitUntil: 'domcontentloaded', timeout: Math.max(1, navigationTimeLeft(page, 120000)) });
     await guard(page);
     await page.waitForFunction(() => document.readyState !== 'loading' && !!document.body, { timeout: Math.max(1, navigationTimeLeft(page, 120000)) });
+    await pause(page, 1000, 2000);
   }
   // Only fixed tags go to logs. No URLs, search parameters, profile or listing ids.
   function routeState(page) {
@@ -221,7 +237,7 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
       if (routeState(page) === 'item') return 'item';
       if (await mountedForm(page, timeout - (clock() - started))) return 'embedded';
       const left = timeout - (clock() - started);
-      if (left > 0) await pause(page, Math.min(250, left), Math.min(250, left));
+      if (left > 0) await pause(page, Math.min(250, left), Math.min(250, left), false);
     }
     const error = failure('navigation_form_transition_unconfirmed');
     error.navigationTarget = CREATE_PATH;
@@ -282,14 +298,14 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
         if (/Execution context was destroyed|Cannot find context with specified id/i.test(error.message)) return null;
         throw error;
       });
-      if (!handle) { await pause(page, 100, 100); continue; }
+      if (!handle) { await pause(page, 800, 800, false); continue; }
       try {
         const element = handle.asElement();
         if (element) {
           const ready = await readiness.waitElement(page, element, { timeoutMs: Math.min(600, Math.max(0, timeout - (clock() - started))), stableMs: 120, pollMs: 60 });
           if (ready.ok) {
+            await pause(page, 250, 700);
             await guard(page);
-            if (clock() - started >= timeout) break;
             requireUnrestricted(page);
             if (acceptOpenItem && typeof element.evaluate === 'function') {
               // Follow the verified item link as a document in this work tab.
@@ -315,7 +331,7 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
         }
       } finally { await handle.dispose().catch(() => {}); }
       const remaining = timeout - (clock() - started);
-      if (remaining > 0) await pause(page, Math.min(100, remaining), Math.min(100, remaining));
+      if (remaining > 0) await pause(page, Math.min(800, remaining), Math.min(800, remaining), false);
     }
     if (acceptOpenItem && routeState(page) === 'item') return 'already_open';
     if (optional) return false;
@@ -338,7 +354,7 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     const at = await waitItemDestination(page);
     return at === 'embedded' ? at : ['already_open','chooser_document'].includes(step) ? step : 'chooser';
   }
-  const fatal = error => /^(?:navigation_restricted|interaction_without_healthy_proxy_turn|navigation_page_closed|navigation_budget_exhausted|navigation_scope_lost|navigation_canceled)$/.test(error?.code || '') || /Target closed|Session closed|detached Frame|browser has disconnected/i.test(error?.message || '');
+  const fatal = error => /^(?:navigation_restricted|interaction_without_healthy_proxy_turn|navigation_page_closed|navigation_budget_exhausted|navigation_scope_lost|navigation_canceled|robe_cycle_watchdog)$/.test(error?.code || '') || /Target closed|Session closed|detached Frame|browser has disconnected/i.test(error?.message || '');
   async function runOrganicEngagement(page, flow, state) {
     const trace = (action, outcome) => emit({onEvent:scopes.getStore()?.onEvent}, 'organic_engagement', {action,outcome,confirmed:false});
     try {
@@ -522,10 +538,17 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     const flow = chooseFlow();
     emit(options, 'navigation_flow', { flow });
     try {
-      if (flow === 7) { await goto(page, CREATE_PATH); return { flow, fallback: false }; }
-      await browseFlow(page, flow, options);
-      if ([1, 5, 6, 8, 9].includes(flow)) await marketplace(page);
-      const via = await createItem(page);
+      if (flow === 7) {
+        await scoped(page, { timeoutMs: ROUTE_BUDGET_MS, ...options }, () => goto(page, CREATE_PATH));
+        return { flow, fallback: false };
+      }
+      // Optional browsing cannot consume the time reserved for the real form,
+      // typing and publication confirmation. The authority deadline is intact.
+      const via = await scoped(page, { timeoutMs: ROUTE_BUDGET_MS, ...options, reserveMs: 150000 }, async () => {
+        await browseFlow(page, flow, options);
+        if ([1, 5, 6, 8, 9].includes(flow)) await marketplace(page);
+        return createItem(page);
+      });
       emit(options, 'item_route_reached', { flow, via, formConfirmed: false });
       return { flow, fallback: false };
     } catch (error) {
@@ -536,12 +559,12 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
         return { flow, fallback: false };
       }
       emit(options, 'navigation_warning', { flow, reason: 'pre_publish_fallback', atPage: routeState(page), target: error.navigationTarget || null, cause: String(error.code || error.name || 'navigation_failed').slice(0, 80) });
-      await goto(page, CREATE_PATH);
+      await scoped(page, { timeoutMs: ROUTE_BUDGET_MS, signal: options.signal, allowed: options.allowed }, () => goto(page, CREATE_PATH));
       return { flow, fallback: true };
     }
   }
   async function runStandaloneRoute(page, options = {}) {
-    return scoped(page, { timeoutMs: options.extended === true ? 180000 : 120000, ...options }, async () => {
+    return scoped(page, { timeoutMs: ROUTE_BUDGET_MS, ...options }, async () => {
       const flow = chooseFlow();
       const started = clock(), targetMs = options.extended === true ? integer(45000, 180000) : null;
       const organicState = { likes: 0, shares: 0, friends: 0 };
@@ -565,7 +588,9 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
           if (left <= 0) break;
           const low = [6, 9].includes(flow) ? 8000 : 1500;
           const high = [6, 9].includes(flow) ? 15000 : 5500;
-          await pause(page, Math.min(low, left), Math.min(high, left));
+          const gap = cadence.range(low, high);
+          if (left < gap.min) { await pause(page, left, left, false); break; }
+          await pause(page, gap.min, Math.min(gap.max, left), false);
         }
       } else await pause(page, 1500, 3500);
       await guard(page);
@@ -617,4 +642,4 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
   return { waitRandom, scrollPage, typeText, chooseFlow, shuffleFields, fillFields, prePublish, postPublish, beforeRenewal, runStandaloneRoute };
 }
 
-module.exports = { formEvidence, FLOW_WEIGHTS, FIELDS, SEARCH_ITEMS, createNavigationFlow, ...createNavigationFlow() };
+module.exports = { formEvidence, FLOW_WEIGHTS, FIELDS, SEARCH_ITEMS, ROUTE_BUDGET_MS, createNavigationFlow, ...createNavigationFlow() };

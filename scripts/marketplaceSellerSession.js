@@ -3,10 +3,11 @@
 const { setTimeout: sleep } = require('node:timers/promises');
 const interactionBudget = require('./interactionBudget');
 const interactionLease = require('./interactionLease');
+const cadence = require('./uiCadence');
 
 const SELLING = '/marketplace/you/selling';
 const SELLER_ORIGINS = new Set(['https://www.facebook.com', 'https://web.facebook.com', 'https://facebook.com']);
-const SESSION_LIMIT_MS = 120_000;
+const SESSION_LIMIT_MS = 600_000;
 const DAY_MS = 86_400_000;
 const CARD_SELECTOR = '[aria-label*="Anunciado em "][aria-label*=" no classificado"]';
 const calendar = new Intl.DateTimeFormat('en-GB', {
@@ -75,6 +76,10 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
     const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
     return rect.width > 1 && rect.height > 1 && style.display !== 'none' && style.visibility === 'visible' && Number(style.opacity) > 0;
   };
+  const rateLimited = [...document.querySelectorAll('h1,h2,[role="heading"],[role="dialog"],[aria-modal="true"]')]
+    .filter(el => visible(el) && !el.closest(cardSelector + ',article,[role="feed"],[role="grid"]'))
+    .some(el => /voce esta temporariamente bloqueado|you(?:'|’)re temporarily blocked|limite temporario|temporary limit|limitamos a frequencia|we limit how often/.test(normalized(el.innerText || el.textContent)));
+  if (rateLimited) return { stop: 'rate_limited' };
   const pointFor = element => {
     if (!visible(element) || element.disabled || element.closest('[aria-disabled="true"],[aria-busy="true"]')) return false;
     const rect = element.getBoundingClientRect();
@@ -305,11 +310,13 @@ function createSellerSession(page, { clock = Date.now, wait = sleep, signal, dea
       })]);
     } finally { clearTimeout(timer); }
   }
-  async function delay(ms) {
-    await bounded(() => wait(Math.min(ms, remaining())));
+  async function delay(ms, poll = false) {
+    const duration = poll ? ms : cadence.range(ms).min;
+    await bounded(() => cadence.wait(page, duration, { clock, sleep: wait, signal, guard, deadlineAt }));
     guard();
   }
   async function read(action, candidate) {
+    if (action === 'scroll' || action === 'browse') await delay(250);
     return bounded(async () => {
       const data = await page.evaluate(inspectSelling, {
         action, candidate, origin, path: SELLING, cardSelector: CARD_SELECTOR, deadlineAt
@@ -330,11 +337,12 @@ function createSellerSession(page, { clock = Date.now, wait = sleep, signal, dea
     while (clock() < untilAt) {
       const result = await read(action, candidate);
       if (accept(result)) return result;
-      await delay(Math.min(200, untilAt - clock()));
+      await delay(Math.min(1600, Math.max(0, untilAt - clock())), true);
     }
     throw fail(reason);
   }
   async function escape() {
+    await delay(250);
     await bounded(() => page.keyboard.press('Escape'));
   }
   return { read, delay, until, escape, bounded, remaining, guard, fail };

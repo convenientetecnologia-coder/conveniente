@@ -89,7 +89,7 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
     }catch(error){deferCheck();onEvent({nome,event:'direct_virtus_check_failed',error:String(error.message||error)});}
     finally{s.busy=false;}
    };
-   s.timer=setTimer(()=>s.tick().catch(()=>{}),5000);s.timer.unref?.();return {tick:s.tick,stop:()=>detach(nome,browser),snapshot:()=>p.snapshot()};
+   s.timer=setTimer(()=>s.tick().catch(()=>{}),40000);s.timer.unref?.();return {tick:s.tick,stop:()=>detach(nome,browser),snapshot:()=>p.snapshot()};
   }
  };return api;
 }

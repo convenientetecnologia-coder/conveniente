@@ -1,4 +1,4 @@
-﻿// scripts/worker.js
+// scripts/worker.js
 require('./v8HeapGuard.js').assertEnterpriseHeap();
 const path = require('path');
 const fs = require('fs');
@@ -224,6 +224,7 @@ const {
 const facebookNavHosts = require('./facebookNavHosts.js');
 const robePostPublishId = require('./robePostPublishId.js');
 const anuncioFlow = require('./anuncioFlow.js');
+const { ROUTE_BUDGET_MS } = require('./robeNavigationFlow');
 const flowAlertFlags = require('./flowAlertFlags.js');
 const marketplaceRenewListings = require('./marketplaceRenewListings.js');
 const marketplaceRenewPlan = require('./marketplaceRenewPlan.js');
@@ -1156,11 +1157,6 @@ function startVirtusByEngine(browser, nome, autoMode, cfg = {}) {
       const started = (async () => {
         if (directScheduleEnabled() && !browser.__ctVirtusProxy && browser.__ctNetworkPurpose === 'virtus') {
           directVirtusScheduler.register({nome,browser});
-          const plan = directVirtusRoutePlan(nome, browser);
-          if (['entry_then_runtime', 'entry_runtime_exit'].includes(plan.mode) && !plan.entryDone) {
-            const entryResult = await runDirectVirtusEntryNavigation(nome, browser);
-            if (directRouteConsumed(entryResult)) plan.entryDone = true;
-          }
         }
         return deltaVirtus.startVirtusDeltaRuntime(browser, nome, baseCfg);
       })();
@@ -12685,11 +12681,16 @@ async function installDirectVirtusSchedule(nome,browser,runner){
         pending:()=>require('./virtusDirectScheduler').inboxPending(page)
       });
       const observed=await read();
-      if(plan.mode==='runtime_mid_resume'&&!plan.midDone&&observed.ready===true&&observed.pending===false&&
-          directRouteIdle(nome,browser,runner,{queued:true})){
+      const entry = ['entry_then_runtime', 'entry_runtime_exit'].includes(plan.mode) && !plan.entryDone;
+      const mid = plan.mode === 'runtime_mid_resume' && !plan.midDone;
+      // The Messenger runtime must already be listening when an optional
+      // entry route starts so an inbound message can interrupt it.
+      if ((entry || mid) && observed.ready === true && observed.pending === false &&
+          directRouteIdle(nome,browser,runner,{queued:true})) {
         const navigation=require('./robeNavigationFlow');
-        const midResult=await runDirectVirtusNavigation(nome,browser,page,'mid',options=>navigation.runStandaloneRoute(page,{...options,extended:true}),180000);
-        if(directRouteConsumed(midResult))plan.midDone=true;
+        const result = await runDirectVirtusNavigation(nome, browser, page, entry ? 'entry' : 'mid',
+          options => navigation.runStandaloneRoute(page, { ...options, extended: true }));
+        if (directRouteConsumed(result)) plan[entry ? 'entryDone' : 'midDone'] = true;
         if(!available())return {ready:false,reason:'owner_busy'};
         // Re-read after returning; the observation before the route is stale.
         return read();
@@ -12753,7 +12754,7 @@ async function queueDirectVirtusRoute(nome,browser,runner,phase) {
       const page=runner.page||controllers.get(nome)?.mainPage;
       if(!page||page.isClosed?.())return {ok:false,skipped:true,reason:'route_page_unavailable'};
       const navigation=require('./robeNavigationFlow');
-      const result=await runDirectVirtusNavigation(nome,browser,page,phase,options=>navigation.runStandaloneRoute(page,{...options,extended:true}),180000);
+      const result=await runDirectVirtusNavigation(nome,browser,page,phase,options=>navigation.runStandaloneRoute(page,{...options,extended:true}));
       return result;
     });
   }finally{plan.queued=false;}
@@ -12808,7 +12809,7 @@ function recordDirectRouteOutcome(nome, result) {
   }
 }
 
-async function runDirectVirtusNavigation(nome, browser, page, phase, action, timeoutMs = 20000, signal = null) {
+async function runDirectVirtusNavigation(nome, browser, page, phase, action, timeoutMs = ROUTE_BUDGET_MS, signal = null) {
   const ctrl = controllers.get(nome);
   const ownsPage = () => controllers.get(nome) === ctrl && ctrl?.browser === browser && browser.isConnected?.() && !page.isClosed?.();
   const owned = () => !_shuttingDown && ownsPage() && !ctrl.configurando && !ctrl.humanControl && !isRobeBusy(nome) && !accountHost.workPending(nome);
@@ -12893,24 +12894,6 @@ async function runDirectVirtusNavigation(nome, browser, page, phase, action, tim
   }
 }
 
-async function runDirectVirtusEntryNavigation(nome, browser) {
-  const robeNavigationFlow = require('./robeNavigationFlow');
-  const deadline = Date.now() + 28000;
-  let pageTimer;
-  try {
-    const page = controllers.get(nome)?.mainPage || (await Promise.race([
-      browser.pages(), new Promise(resolve => { pageTimer = setTimeout(() => resolve([]), 28000); })
-    ]))[0];
-    clearTimeout(pageTimer);
-    if (!page || Date.now() >= deadline) return {ok:false,skipped:true,started:false,elapsedMs:0,reason:'entry_page_unavailable'};
-    return await runDirectVirtusNavigation(nome, browser, page, 'entry', options =>
-      robeNavigationFlow.runStandaloneRoute(page, { ...options, extended: true }),Math.max(1,deadline-Date.now()));
-  } catch (error) {
-    try { provisionAudit.append({ ts: Date.now(), nome, event: 'direct_virtus_entry_navigation_failed', reason: String(error.message || error) }); } catch {}
-    return {ok:false,skipped:true,started:false,elapsedMs:0,reason:'entry_page_unavailable'};
-  } finally { clearTimeout(pageTimer); }
-}
-
 const directTaskWakes=new Map();
 async function wakeDirectForTask(nome){
   if(!directScheduleEnabled()||controllers.get(nome)?.browser?.isConnected?.()||accountHost.workPending(nome))return;
@@ -12984,7 +12967,7 @@ async function closeDirectVirtusForRest(nome,browser,decision){
   const routePlan=directVirtusRoutePlan(nome,browser);
   if(['runtime_then_exit','entry_runtime_exit'].includes(routePlan.mode)&&!routePlan.exitDone){
   let exitNavigationTimer;
-  const exitNavigation = new AbortController(), exitDeadline = Date.now() + 30000;
+  const exitNavigation = new AbortController(), exitDeadline = Date.now() + ROUTE_BUDGET_MS;
   try {
     const exitResult = await Promise.race([
       (async () => {
@@ -12994,7 +12977,7 @@ async function closeDirectVirtusForRest(nome,browser,decision){
         return runner.enqueueScheduleCheck(() => {
           if (exitNavigation.signal.aborted || Date.now() >= exitDeadline) return { ok: false, skipped: true };
           return runDirectVirtusNavigation(nome, browser, page, 'exit', options =>
-            robeNavigationFlow.runStandaloneRoute(page, { ...options, extended: true }), Math.min(30000, Math.max(1, exitDeadline - Date.now())), exitNavigation.signal);
+            robeNavigationFlow.runStandaloneRoute(page, { ...options, extended: true }), Math.max(1, exitDeadline - Date.now()), exitNavigation.signal);
         });
       })(),
       new Promise(resolve => { exitNavigationTimer = setTimeout(() => {
@@ -13668,7 +13651,7 @@ async function executarColetaAnuncio({ coletaId, conta, url }) {
 }
 
 const handlers = {
-  async ['run-standalone-route']({ nome, timeoutMs = 120000 }) {
+  async ['run-standalone-route']({ nome, timeoutMs = ROUTE_BUDGET_MS }) {
     const n = String(nome || '').trim();
     if (!/^[a-z0-9_-]+$/i.test(n)) return { ok: false, error: 'invalid_account' };
     if (isProfileHumanHeld(n) || isAccountProvisioningPending(n) || isRobeBusy(n) || accountHost.workPending(n)) return { ok: false, error: 'account_busy' };
@@ -13683,7 +13666,7 @@ const handlers = {
     if ((runner && !runner.enqueueScheduleCheck) || runner?.hasReplyPending?.()) return { ok: false, error: 'route_runtime_busy' };
     const page = runner?.page || ctrl.mainPage || (await browser.pages())[0];
     if (!page) return { ok: false, error: 'route_page_unavailable' };
-    const duration = Math.max(1000, Math.min(180000, Number(timeoutMs) || 120000));
+    const duration = Math.max(1000, Math.min(ROUTE_BUDGET_MS, Number(timeoutMs) || ROUTE_BUDGET_MS));
     const execute = async () => {
       if (controllers.get(n) !== ctrl || ctrl.browser !== browser || !browser.isConnected?.()) return { ok: false, error: 'route_owner_changed' };
       const robeNavigationFlow = require('./robeNavigationFlow');

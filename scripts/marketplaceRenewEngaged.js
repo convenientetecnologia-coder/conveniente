@@ -61,6 +61,7 @@ async function renewEngaged(page, {
   const startedAt = clock(), deadlineAt = Math.min(sharedDeadline, startedAt + SESSION_LIMIT_MS);
   if (deadlineAt <= startedAt) return skip('time_budget');
   const session = createSellerSession(page, { clock, wait, signal, deadlineAt });
+  if (session.remaining() < 40000) return skip('insufficient_item_budget');
   const { read, delay, until, escape, bounded, guard, fail } = session;
   const draw = (min, max) => min + Math.floor(random() * (max - min + 1));
   const target = draw(options.minItems, options.maxItems);
@@ -88,6 +89,7 @@ async function renewEngaged(page, {
     entries = trimHistory(await bounded(() => store.read()), clock());
     await save();
     while (renewed < target) {
+      if (session.remaining() < 40000) { reason = 'insufficient_item_budget'; break; }
       const { labels } = await read('scan');
       const candidates = labels.map(label => ({ label, data: parseListingLabel(label, clock()) }))
         .filter(item => item.data?.clicks >= 1 && !unavailable.has(item.label) &&
@@ -138,6 +140,7 @@ async function renewEngaged(page, {
       const before = await read('renew_outcome', current);
       const fresh = before.labels.length === 1 ? parseListingLabel(before.labels[0], clock()) : null;
       if (!fresh || fresh.clicks < 1 || fresh.date !== current.data.date) throw fail('eligibility_changed');
+      if (session.remaining() < 45000) throw fail('insufficient_confirmation_budget');
       entries[key].nextEligibleAt = clock() + 7 * DAY;
       entries[key].pendingAttemptAt = clock();
       await save(); guard();

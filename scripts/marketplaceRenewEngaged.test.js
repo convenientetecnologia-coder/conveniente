@@ -184,12 +184,12 @@ test('disabled flag, zero chance and unconfirmed publication never click; past c
   });
 });
 
-test('prune and renewal share one absolute deadline and do not multiply the 120s budget', async () => {
+test('prune and renewal share one absolute deadline and do not multiply the ten-minute budget', async () => {
   await fixture([old], {}, async ({ page, run, shared, clock, events, actions }) => {
     const deadlineAt = clock() + 1000;
-    assert.equal((await run({ deadlineAt })).reason, 'time_budget');
+    assert.equal((await run({ deadlineAt })).reason, 'insufficient_item_budget');
     const deleted = await pruneZeroClicks(page, { ...shared, deadlineAt });
-    assert.equal(deleted.skipped, true);
+    assert.equal(deleted.reason, 'insufficient_item_budget');
     assert.equal(deleted.deleted, 0);
     assert.equal(events.some(event => event.step === 'renew_engaged_item_ok'), false);
     assert.deepEqual(await actions(), []);

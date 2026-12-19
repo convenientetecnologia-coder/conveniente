@@ -585,7 +585,7 @@ const DELTA_MARKETPLACE_ENFORCER_ENABLED =
   String(process.env.VIRTUS_DELTA_MARKETPLACE_ENFORCER || (DELTA_MARKETPLACE_AUTOFILTER_ENABLED ? "1" : "0")).trim() === "1";
 const DELTA_MARKETPLACE_ENFORCER_INTERVAL_MS = Math.max(
   6000,
-  Number(process.env.VIRTUS_DELTA_MARKETPLACE_ENFORCER_INTERVAL_MS || 12000) || 12000
+  Number(process.env.VIRTUS_DELTA_MARKETPLACE_ENFORCER_INTERVAL_MS || 96000) || 96000
 );
 const DELTA_MARKETPLACE_RETURN_TO_MESSAGES_MS = Math.max(
   12000,
@@ -668,20 +668,34 @@ function randomRangeMs(rangeObj, fallbackMin = 0, fallbackMax = 0) {
   return randomBetween(min, max);
 }
 
-async function humanPause(bucket, label) {
+async function humanPause(bucket, label, page = null) {
   const b = HUMAN_TIMINGS[bucket];
   if (!b) return 0;
-  const ms = randomBetween(b.min, b.max);
+  const bounds = require('./uiCadence').range(b.min, b.max);
+  const ms = randomBetween(bounds.min, bounds.max);
   if (label) logInfo(`[virtusDelta][human_pause] ${label} ms=${ms}`);
-  await sleep(ms);
+  await require('./uiCadence').wait(page, ms, { signal: page?.browser?.()?.__ctVirtusCadenceController?.signal, guard: () => {
+    if (page?.__virtusDeltaHumanHold === true) throw Error('virtus_human_hold');
+    require('./interactionLease').assert(page);
+  } });
   return ms;
 }
 
-async function humanReactionDelay(fromNetworkLead) {
-  const ms = await humanPause("actionDispatch", fromNetworkLead ? "action_dispatch_new_lead" : "action_dispatch_dashboard");
+async function humanReactionDelay(fromNetworkLead, page = null) {
+  const ms = await humanPause("actionDispatch", fromNetworkLead ? "action_dispatch_new_lead" : "action_dispatch_dashboard", page);
   if (fromNetworkLead) {
     logDelta("QUEUE", `⏳ Movido para a fila humana. Aguardando delay de segurança...`, { ms });
   }
+}
+
+async function cadencedUiPause(page, min, max = min) {
+  return require('./uiCadence').pause(page, min, max, {
+    signal: page?.browser?.()?.__ctVirtusCadenceController?.signal,
+    guard: () => {
+      if (page?.__virtusDeltaHumanHold === true) throw Error('virtus_human_hold');
+      require('./interactionLease').assert(page);
+    }
+  });
 }
 
 function logHumanTimingsBoot() {
@@ -1333,7 +1347,7 @@ async function waitForMarketplaceUiStable(page, label = "marketplace_ui_stable")
   const maxRounds = Math.max(3, MARKETPLACE_STABILITY_ROUNDS + 2);
 
   for (let i = 0; i < maxRounds; i++) {
-    if (i > 0) await humanPause("domSettle", null);
+    if (i > 0) await humanPause("domSettle", null, page);
     let ok = false;
     let sig = "";
     try {
@@ -1395,9 +1409,9 @@ async function waitForMarketplaceUiStable(page, label = "marketplace_ui_stable")
 
   // Só respiro curto se ainda não estabilizou nas primeiras rodadas.
   if (stableRounds < MARKETPLACE_STABILITY_ROUNDS) {
-    await humanPause("marketplaceLoad", `${label}_final_load`);
+    await humanPause("marketplaceLoad", `${label}_final_load`, page);
   } else {
-    await humanPause("domSettle", `${label}_ready`);
+    await humanPause("domSettle", `${label}_ready`, page);
   }
 }
 
@@ -1407,7 +1421,7 @@ async function waitForMessagesBootStable(page, label = "messages_boot_stable") {
   const maxRounds = Math.max(MESSAGES_BOOT_STABILITY_ROUNDS + 2, 3);
 
   for (let i = 0; i < maxRounds; i++) {
-    if (i > 0) await humanPause("domSettle", `${label}_dom_settle`);
+    if (i > 0) await humanPause("domSettle", `${label}_dom_settle`, page);
     let ok = false;
     let sig = "";
     try {
@@ -1692,7 +1706,7 @@ async function clickAcceptMessageRequestIfPresent(page, ctx = {}) {
     return { ok: false, clicked: false, reason: "accept_button_not_found" };
   }
 
-  await humanPause("postThreadOpen", "post_accept_message_request");
+  await humanPause("postThreadOpen", "post_accept_message_request", page);
   try {
     await page.waitForSelector(
       'div[contenteditable="true"][role="textbox"][data-lexical-editor="true"]',
@@ -1812,7 +1826,7 @@ async function ensureMarketplaceFilterActiveCore(page) {
   // Nao repetir 5 rounds de Messages boot aqui (ja rodou no worker boot).
   await waitForMarketplaceUiStable(page, "marketplace_pre_click").catch(() => false);
   if (remainingMs() > 4000) {
-    await humanPause("preMarketplace", "pre_marketplace_click");
+    await humanPause("preMarketplace", "pre_marketplace_click", page);
   }
   const click = await clickMarketplaceFilterIfPresent(page);
   const clickTrusted = __marketplaceClickTrusted(click);
@@ -1824,7 +1838,7 @@ async function ensureMarketplaceFilterActiveCore(page) {
     };
   } catch (_) {}
   if (remainingMs() > 3500) {
-    await humanPause("postMarketplace", "post_marketplace_click");
+    await humanPause("postMarketplace", "post_marketplace_click", page);
   }
 
   let activeAfter = false;
@@ -2030,7 +2044,7 @@ function startMarketplacePresenceEnforcer(page, { scope = "worker" } = {}) {
             await page.goto("https://www.facebook.com/messages", { waitUntil: "domcontentloaded", timeout: 45000 });
           });
         } catch (_) {}
-        await humanPause("domSettle", "marketplace_enforcer_return_messages");
+        await humanPause("domSettle", "marketplace_enforcer_return_messages", page);
       } else {
         try {
           page.__virtusDeltaMarketplaceGuard = {
@@ -2169,7 +2183,7 @@ async function forceSidebarRefreshByMessagesRoot(page) {
         });
         if (!isNewOnly) continue;
         await el.click({ delay: clickDelayMs() }).catch(() => {});
-        await humanPause("domSettle", "messages_root_click");
+        await humanPause("domSettle", "messages_root_click", page);
         const after = await page
           .evaluate(() => {
             const hrefs = Array.from(document.querySelectorAll('a[href*="/messages"]'))
@@ -2236,7 +2250,7 @@ async function prepareDomForNetworkLead(page, threadKey, { fastMarketplace = fal
   if (!cardVisible) {
     const root = await forceSidebarRefreshByMessagesRoot(page);
     logInfo(`[virtusDelta][dom_force] messages_root result=${JSON.stringify(root)}`);
-    await humanPause("domSettle", "dom_prep_root_settle");
+    await humanPause("domSettle", "dom_prep_root_settle", page);
     if (DELTA_MARKETPLACE_AUTOFILTER_ENABLED && !(await isMarketplaceFilterActive(page))) {
       await __raceMarketplaceActivate(page, { timeoutMs: 12_000, reason: "dom_prep_retry" }).catch(() => null);
       await waitForMarketplaceFeedReady(page, { timeoutMs: 6_000, minThreadLinks: 1 }).catch(() => null);
@@ -2391,7 +2405,7 @@ async function clickMarketplaceFilterIfPresent(page) {
           }).catch(() => false);
         } catch (_) {}
       }
-      await humanPause("domSettle", "marketplace_conversation_row_click");
+      await humanPause("domSettle", "marketplace_conversation_row_click", page);
       const after = await getSig();
       const activeAfter = await isMarketplaceFilterActive(page);
       if (selectedAfterClick || selectedAfterKeyboard || selectedAfterDoubleClick || (after && after !== before) || activeAfter) {
@@ -2462,7 +2476,7 @@ async function clickMarketplaceFilterIfPresent(page) {
       });
       if (ok) {
         await a.click({ delay: clickDelayMs() }).catch(() => {});
-        await humanPause("domSettle", "marketplace_anchor_click");
+        await humanPause("domSettle", "marketplace_anchor_click", page);
         const after = await getSig();
         const activeAfter = await isMarketplaceFilterActive(page);
         if ((after && after !== before) || activeAfter) return { ok: true, changed: true, strategy: "anchor_label" };
@@ -2488,7 +2502,7 @@ async function clickMarketplaceFilterIfPresent(page) {
       });
       if (ok) {
         await b.click({ delay: clickDelayMs() }).catch(() => {});
-        await humanPause("domSettle", "marketplace_button_click");
+        await humanPause("domSettle", "marketplace_button_click", page);
         const after = await getSig();
         const activeAfter = await isMarketplaceFilterActive(page);
         if ((after && after !== before) || activeAfter) return { ok: true, changed: true, strategy: "button_label" };
@@ -2514,7 +2528,7 @@ async function clickMarketplaceFilterIfPresent(page) {
       const selected = await isSelectedHandle(b);
       if (selected) return { ok: true, changed: false, strategy: "svg_already_selected" };
       await b.click({ delay: clickDelayMs() }).catch(() => {});
-      await humanPause("domSettle", "marketplace_svg_fallback");
+      await humanPause("domSettle", "marketplace_svg_fallback", page);
       const after = await getSig();
       const activeAfter = await isMarketplaceFilterActive(page);
       if ((after && after !== before) || activeAfter) return { ok: true, changed: true, strategy: "svg_icon_fallback" };
@@ -2631,6 +2645,8 @@ async function waitForMarketplaceListingBanner(page, { timeoutMs = 8000 } = {}) 
         timeout: Math.min(1100, Math.max(120, remain)),
       });
     } catch (_) {}
+    // Read-only DOM probing keeps the original overall readiness deadline.
+    // This is not a click or navigation and does not trigger a network request.
     await sleep(randomBetween(320, 720));
   }
   if (last && last.soft_ready) {
@@ -2812,9 +2828,9 @@ async function extractMarketplaceItemLinkWithRetry(
     } catch (_) {}
     // VM sob pressão: se banner ainda não veio, dá um settle extra antes do loop.
     if (!ready || !ready.ok) {
-      await sleep(randomBetween(700, 1400));
+      await cadencedUiPause(page, 700, 1400);
     } else if (ready.quality === "soft") {
-      await sleep(randomBetween(400, 900));
+      await cadencedUiPause(page, 400, 900);
     }
   }
 
@@ -2861,7 +2877,7 @@ async function extractMarketplaceItemLinkWithRetry(
           timeout: Math.min(3600, 1000 + attempt * 450),
         });
       } catch (_) {}
-      await sleep(randomBetween(450, 980));
+      await cadencedUiPause(page, 450, 980);
     }
   }
   return "";
@@ -3053,9 +3069,9 @@ async function ensureComposerFocused(page, ctx = {}) {
         thread_key: forensicThreadKey,
       }).catch(() => null);
       if (acc && acc.clicked) {
-        await humanPause("domSettle", `post_accept_try_${acceptTry}`);
+        await humanPause("domSettle", `post_accept_try_${acceptTry}`, page);
       } else {
-        await sleep(1200);
+        await cadencedUiPause(page, 1200);
       }
       for (const sel of sels) {
         handle = await page.$(sel).catch(() => null);
@@ -3103,7 +3119,7 @@ async function ensureComposerFocused(page, ctx = {}) {
   } catch (_) {}
 
   await handle.click({ delay: clickDelayMs() }).catch(() => {});
-  await humanPause("preComposer", "composer_focus");
+  await humanPause("preComposer", "composer_focus", page);
 
   const existing = await readComposerText(page);
   try {
@@ -3161,7 +3177,7 @@ async function typeHumanized(page, textoResposta) {
           await page.keyboard.press("Enter");
           await page.keyboard.up("Shift");
         } catch (_) {}
-        await humanPause("lineBreak", "shift_enter_fallback");
+        await humanPause("lineBreak", "shift_enter_fallback", page);
         continue;
       }
       try {
@@ -3708,9 +3724,7 @@ async function __deltaTryOpenThreadByDirectGoto(page, threadKey, { forensicAccou
     const gotoUrl = String(gotoCandidates[i] || "").trim();
     if (!gotoUrl) continue;
     if (i > 0) {
-      try { await humanPause("domSettle", "fallback_goto_between_urls"); } catch (_) {
-        try { await sleep(randomBetween(1200, 2200)); } catch (_) {}
-      }
+      await humanPause("domSettle", "fallback_goto_between_urls", page);
     }
     try {
       __deltaLogTriagemDom({
@@ -3770,7 +3784,7 @@ async function __deltaTryOpenThreadByDirectGoto(page, threadKey, { forensicAccou
           await page.goto("https://www.facebook.com/messages/", { waitUntil: "domcontentloaded", timeout: 45000 });
         });
       } catch (_) {}
-      try { await humanPause("domSettle", "fallback_goto_login_recover_messages"); } catch (_) {}
+      try { await humanPause("domSettle", "fallback_goto_login_recover_messages", page); } catch (_) {}
       return {
         ok: false,
         error: "thread_login_redirect",
@@ -3853,7 +3867,7 @@ async function __deltaTryOpenThreadByDirectGoto(page, threadKey, { forensicAccou
           await page.goto("https://www.facebook.com/messages/", { waitUntil: "domcontentloaded", timeout: 45000 });
         });
       } catch (_) {}
-      try { await humanPause("domSettle", "fallback_goto_messages_bootstrap"); } catch (_) {}
+      try { await humanPause("domSettle", "fallback_goto_messages_bootstrap", page); } catch (_) {}
       return {
         ok: false,
         error: "thread_content_unavailable",
@@ -3898,7 +3912,7 @@ async function __deltaTryOpenThreadByDirectGoto(page, threadKey, { forensicAccou
         break;
       } catch (_) {
         if (h < 1) {
-          try { await humanPause("domSettle", "fallback_goto_hydration_retry"); } catch (_) {}
+          try { await humanPause("domSettle", "fallback_goto_hydration_retry", page); } catch (_) {}
         }
       }
     }
@@ -4320,7 +4334,10 @@ async function waitForThreadSwitch(page, target) {
   const previous = lastOpenedThread.get(page);
   if (!__deltaIsThreadKeyPathMatch(url, target) &&
       (__isMessengerThreadUrl(url) || (previous && previous !== target))) {
-    await sleep(randomBetween(1800, 4800));
+    await require('./uiCadence').pause(page, 1800, 4800, { signal: page.browser?.()?.__ctVirtusCadenceController?.signal, guard: () => {
+      if (page.__virtusDeltaHumanHold === true) throw Error('virtus_human_hold');
+      require('./interactionLease').assert(page);
+    } });
   }
   if (page.isClosed?.() || page.__virtusDeltaHumanHold === true) return false;
   require('./interactionLease').assert(page);
@@ -4530,7 +4547,7 @@ async function openThreadByClickCore(page, threadKey, { maxScrollSteps: _maxScro
     }
 
     // Wait-until composer — não sleep fixo de 6–12s.
-    await humanPause("domSettle", "post_thread_card_click");
+    await humanPause("domSettle", "post_thread_card_click", page);
     // Pedido de mensagem: Aceitar libera o composer.
     await clickAcceptMessageRequestIfPresent(page, {
       account_login: forensicAccountLogin,
@@ -4601,7 +4618,7 @@ async function openThreadByClickCore(page, threadKey, { maxScrollSteps: _maxScro
     });
   } catch (_) {}
   try {
-    await humanPause("domSettle", "open_thread_patient_retry_settle");
+    await humanPause("domSettle", "open_thread_patient_retry_settle", page);
   } catch (_) {
     try { await page.waitForTimeout(3200); } catch (_) {}
   }
@@ -4609,7 +4626,7 @@ async function openThreadByClickCore(page, threadKey, { maxScrollSteps: _maxScro
     await page.keyboard.press("Home").catch(() => {});
   } catch (_) {}
   try {
-    await humanPause("domSettle", "open_thread_patient_retry_scroll_top");
+    await humanPause("domSettle", "open_thread_patient_retry_scroll_top", page);
   } catch (_) {}
 
   const patientCard = await page.$(primaryCardSelector).catch(() => null);
@@ -4640,7 +4657,7 @@ async function openThreadByClickCore(page, threadKey, { maxScrollSteps: _maxScro
             t,
             __DELTA_THREAD_PATH_PREFIX_RE
           );
-          await humanPause("postThreadOpen", "patient_retry_post_click");
+          await humanPause("postThreadOpen", "patient_retry_post_click", page);
           await clickAcceptMessageRequestIfPresent(page, {
             account_login: forensicAccountLogin,
             thread_key: t,
@@ -4738,7 +4755,7 @@ async function sendReplyFlow({ page, threadKey, textoResposta, clientMessageId =
   try { if (page) page.__virtusDeltaReplyInFlight = true; } catch (_) {}
   try {
     if (!skipActionDispatch) {
-      await humanReactionDelay(fromNetworkLead);
+      await humanReactionDelay(fromNetworkLead, page);
     }
 
     // Proteção anti-freeze: expurga seleção residual do mouse antes de qualquer automação.
@@ -4934,7 +4951,7 @@ async function sendReplyFlow({ page, threadKey, textoResposta, clientMessageId =
           account_login: forensicAccountLogin,
           thread_key: t,
         }).catch(() => null);
-        await humanPause("domSettle", "composer_missing_accept_retry");
+        await humanPause("domSettle", "composer_missing_accept_retry", page);
         try {
           const again = await __deltaProbeBadThreadPageSignals(page);
           if (again && (again.continuar_gate || again.login_redirect)) {
@@ -4966,7 +4983,7 @@ async function sendReplyFlow({ page, threadKey, textoResposta, clientMessageId =
       requireComposer: true
     });
     if (!typingGuard.ok) return typingGuard;
-    await humanPause("preTyping", "pre_typing");
+    await humanPause("preTyping", "pre_typing", page);
     if (process.env.VIRTUS_DELTA_DUMP_DOM === "1") {
       try {
         const dom = await captureDomForense(page);
@@ -4987,9 +5004,9 @@ async function sendReplyFlow({ page, threadKey, textoResposta, clientMessageId =
     // Se não convergir, mantém best-effort operacional (não abandona envio).
     if (!composerIntegrityOk) {
       logInfo(`[virtusDelta][composer] integrity_retry thread_key=${t}`);
-      await humanPause("domSettle", "composer_integrity_retry_settle");
+      await humanPause("domSettle", "composer_integrity_retry_settle", page);
       await ensureComposerFocused(page, { thread_key: t, account_login: forensicAccountLogin });
-      await humanPause("preTyping", "pre_typing_integrity_retry");
+      await humanPause("preTyping", "pre_typing_integrity_retry", page);
       const retryTypeOut = await typeHumanized(page, textoResposta);
       composed = await readComposerText(page);
       composedNorm = normalizeComposerPayload(composed);
@@ -5033,7 +5050,7 @@ async function sendReplyFlow({ page, threadKey, textoResposta, clientMessageId =
     await new Promise((resolve) => setTimeout(resolve, 300));
     logInfo(`[virtusDelta][typing_flush_guard] thread_key=${t} wait_ms=300`);
 
-    await humanPause("preSend", "pre_enter_send");
+    await humanPause("preSend", "pre_enter_send", page);
     // Estratégia enterprise operacional:
     // 1) Enter para enviar
     // 2) Se não confirmar, tentar botão de envio
@@ -5088,8 +5105,6 @@ async function sendReplyFlow({ page, threadKey, textoResposta, clientMessageId =
       const emptyAfterFallback = await waitLexicalComposerEmpty(page, { timeoutMs: 1800, pollMs: 80 });
       after = String(emptyAfterFallback && emptyAfterFallback.text_preview || "").trim();
     }
-    await humanPause("postSend", "post_enter_send");
-
     if (after && after.trim()) {
       // Composer ainda tem texto: envio NÃO confirmado — falha explícita (sem balão azul falso).
       try {
@@ -5127,6 +5142,9 @@ async function sendReplyFlow({ page, threadKey, textoResposta, clientMessageId =
         ? Math.max(600, Number(process.env.VIRTUS_DELTA_LINK_READY_MS || 1500) || 1500)
         : Math.max(1000, Number(process.env.VIRTUS_DELTA_LINK_READY_MS || 4000) || 4000);
       try {
+        // Pace optional metadata after checking delivery, so an interrupted
+        // pause cannot convert a confirmed send into a failed reply.
+        await humanPause("postSend", "post_enter_send", page);
         itemLink = await extractMarketplaceItemLinkWithRetry(page, {
           attempts: itemLinkAttempts,
           readinessTimeoutMs: readyMs,
@@ -5172,7 +5190,7 @@ async function openThreadAndExtractItemLink(
   }
 
   try {
-    await humanPause("postThreadOpen", "post_open_link_recovery");
+    await humanPause("postThreadOpen", "post_open_link_recovery", page);
   } catch (_) {}
 
   const itemLinkAttempts = Math.max(4, Number(process.env.VIRTUS_DELTA_ITEM_LINK_ATTEMPTS || 8) || 8);
@@ -5563,6 +5581,8 @@ async function startVirtusDeltaStandaloneRuntime({
 }
 
 async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
+  const cadenceController = new AbortController();
+  browser.__ctVirtusCadenceController = cadenceController;
   const requiredEpoch = Number(cfg && cfg.epoch != null ? cfg.epoch : 0) || 0;
   const restrictTab = (cfg && cfg.restrictTab != null) ? (Number(cfg.restrictTab) || 0) : 0;
   const slowMode = !!(cfg && cfg.slowMode);
@@ -8440,7 +8460,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
             }
           } catch (_) {}
           try {
-            await humanPause("postThreadOpen", `force_link_retry_${i + 1}`);
+            await humanPause("postThreadOpen", `force_link_retry_${i + 1}`, page);
           } catch (_) {}
         }
       }
@@ -8820,7 +8840,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
         if (!opened || opened.ok !== true) {
           return { ok: false, error: String((opened && opened.error) || "open_failed").slice(0, 180) };
         }
-        try { await humanPause("domSettle", "waiting_read_after_open"); } catch (_) {}
+        try { await humanPause("domSettle", "waiting_read_after_open", page); } catch (_) {}
         const read = await readLastConversationMessage(page, tk);
         if (!read || read.ok !== true) {
           return { ok: false, error: String((read && read.error) || "read_failed").slice(0, 180) };
@@ -8844,6 +8864,8 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
     enqueueDeltaGreetingFlow,
     enqueueForceCollectLinkAndCity,
     stop: async () => {
+      cadenceController.abort(Error('virtus_runtime_stopped'));
+      if (browser.__ctVirtusCadenceController === cadenceController) delete browser.__ctVirtusCadenceController;
       running = false;
       if(proxySession&&proxyObserverVersion!==undefined)proxySession.stopObserver(proxyObserverVersion);
       cityCollectSettledHandler = null;

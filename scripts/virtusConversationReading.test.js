@@ -22,8 +22,12 @@ test('one bounded pause for a different thread, no extra delay for first or alre
   const delays=[];
   const page={url:()=>url,evaluate:async()=>true};
   let url='https://example.test/messages/';
-  const h=reader({randomBetween:(a,b)=>{assert.equal(a,1800);assert.equal(b,4800);return delays.length?b:a;},
-    sleep:async ms=>{delays.push(ms);if(delays.length===2)page.__virtusDeltaHumanHold=true;}});
+  const h=reader({require: name => name === './uiCadence' ? { pause: async (_page, a, b, options) => {
+    assert.equal(a,1800);assert.equal(b,4800);
+    const bounds=require('./uiCadence').range(a,b);delays.push(delays.length?bounds.max:bounds.min);
+    if(delays.length===2)page.__virtusDeltaHumanHold=true;
+    options.guard();
+  } } : require(name)});
   assert.ok(await h.waitForThreadSwitch(page,'100'));
   url+='t/100/';
   await h.alignOpenThread(page,'100');
@@ -31,8 +35,8 @@ test('one bounded pause for a different thread, no extra delay for first or alre
   assert.deepEqual(delays,[]);
   assert.ok(await h.waitForThreadSwitch(page,'101'));
   url='https://example.test/messages/';
-  assert.equal(await h.waitForThreadSwitch(page,'102'),false);
-  assert.deepEqual(delays,[1800,4800]);
+  await assert.rejects(h.waitForThreadSwitch(page,'102'), /virtus_human_hold/);
+  assert.deepEqual(delays,[14400,38400]);
 });
 
 test('post-open positioning runs only on successful, matching conversations and never after losing the connection',async()=>{

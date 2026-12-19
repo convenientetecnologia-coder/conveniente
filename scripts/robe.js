@@ -20,6 +20,8 @@ const robePostPublishId = require('./robePostPublishId.js');
 const robePostPublishRenew = require('./robePostPublishRenew.js');
 const { pruneZeroClicks } = require('./marketplacePruneZeroClicks.js');
 const { renewEngaged } = require('./marketplaceRenewEngaged.js');
+const { SESSION_LIMIT_MS } = require('./marketplaceSellerSession');
+const BUDGET_TOTAL_MS = 1_200_000;
 const { createPublishedHistoryStore } = require('./publishedHistory.js');
 const robeNavigationFlow = require('./robeNavigationFlow.js');
 const anuncioFlow = require('./anuncioFlow.js');
@@ -253,7 +255,7 @@ const jitter = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
 const ROBE_POST_HUMANIZE_ENABLED = String(process.env.ROBE_POST_HUMANIZE_ENABLED || '1').trim() !== '0';
 const ROBE_POST_COMPOSE_MIN_MS = Math.max(8_000, parseInt(process.env.ROBE_POST_COMPOSE_MIN_MS || '30000', 10) || 30000);
 const ROBE_POST_COMPOSE_MAX_MS = Math.max(ROBE_POST_COMPOSE_MIN_MS, parseInt(process.env.ROBE_POST_COMPOSE_MAX_MS || '90000', 10) || 90000);
-const ROBE_POST_PHASE_MIN_MS = Math.max(0, parseInt(process.env.ROBE_POST_PHASE_MIN_MS || '500', 10) || 500);
+const ROBE_POST_PHASE_MIN_MS = Math.max(4000, parseInt(process.env.ROBE_POST_PHASE_MIN_MS || '4000', 10) || 4000);
 const ROBE_TITLE_TYPE_DELAY_MIN_MS = Math.max(20, parseInt(process.env.ROBE_TITLE_TYPE_DELAY_MIN_MS || '45', 10) || 45);
 const ROBE_TITLE_TYPE_DELAY_MAX_MS = Math.max(ROBE_TITLE_TYPE_DELAY_MIN_MS, parseInt(process.env.ROBE_TITLE_TYPE_DELAY_MAX_MS || '125', 10) || 125);
 const ROBE_PRICE_TYPE_DELAY_MIN_MS = Math.max(12, parseInt(process.env.ROBE_PRICE_TYPE_DELAY_MIN_MS || '35', 10) || 35);
@@ -341,19 +343,20 @@ async function waitBeforeComposeAction(plan, phase, { nome = '', attId = '', pag
       }
     }
   }
-  if (!plan || !plan.enabled) return;
-  const plannedMs = Math.max(0, Number((plan.slots && plan.slots[phase]) || 0));
-  // Optional pacing must leave room for up to 480 typed characters and the
-  // publication checks. Never extend the connection authority's deadline.
-  const reserveMs = 150000;
+  if (!plan || !plan.enabled) {
+    await require('./uiCadence').pause(page, 250, 700);
+    return;
+  }
+  const plannedMs = Math.max(4000, Number((plan.slots && plan.slots[phase]) || 0));
+  // Mandatory pacing keeps a reserve for typing and publication checks.
+  // Never extend the connection authority's deadline or skip the pause.
+  const reserveMs = phase === 'before_publish' ? 40000 : 90000;
   const availableMs = page ? require('./interactionBudget').timeout(page, plannedMs + reserveMs) : plannedMs + reserveMs;
   const waitMs = Math.min(plannedMs, Math.max(0, availableMs - reserveMs));
-  if (waitMs <= 0) {
-    if (plannedMs > 0) {
-      try { stepLog.appendJSONL(nome || 'system', 'robe', { attempt: attId || undefined,
-        step: 'compose_pacing_skipped', phase, plannedMs, reason: 'preserve_operation_budget' }); } catch {}
-    }
-    return;
+  if (waitMs < 4000) {
+    try { stepLog.appendJSONL(nome || 'system', 'robe', { attempt: attId || undefined,
+      step: 'compose_pacing_budget', phase, plannedMs, reserveMs, reason: 'insufficient_paced_action_budget' }); } catch {}
+    throw Object.assign(Error('ui_cadence_budget_insufficient'), { code: 'ui_cadence_budget_insufficient' });
   }
   const elapsedBeforeMs = plan.startedAt ? Math.max(0, Date.now() - plan.startedAt) : null;
   try {
@@ -367,7 +370,7 @@ async function waitBeforeComposeAction(plan, phase, { nome = '', attId = '', pag
       totalTargetMs: Number(plan.totalTargetMs || 0)
     });
   } catch {}
-  await sleep(waitMs);
+  await require('./uiCadence').wait(page, waitMs, { reserveMs });
 }
 
 // PATCH MILITAR — Constantes de limit_posting
@@ -2553,6 +2556,7 @@ async function forensicScreenshot(page, nome, label) {
 
 // Helpers de clique exato e fluxo de botão (Avançar/Publicar)
 async function clickExactCenter(page, handle) {
+  await require('./uiCadence').pause(page, 250, 700);
   try { await handle.focus?.(); } catch {}
   const box = await handle.boundingBox().catch(()=>null);
   if (box && box.width > 0 && box.height > 0) {
@@ -2567,9 +2571,10 @@ async function clickExactCenter(page, handle) {
   }
 }
 
-async function clickOnce(page, handle, expectedKind = null) {
+async function clickOnce(page, handle, expectedKind = null, paced = false) {
   const ready = await require('./interactionReadiness').waitElement(page,handle,{timeoutMs:60000});
   if (!ready.ok) throw Error('compose_control_not_ready:'+ready.reason);
+  if (!paced) await require('./uiCadence').pause(page, 250, 700);
   require('./interactionLease').assert(page);
   return page.evaluate((el, expected) => {
     const canon = raw => {
@@ -2671,13 +2676,15 @@ async function clickFlowExactRetry(page, nome, { maxSteps = 24, publishMaxRetrie
         if (publishClicked && prior?.pending) { await sleep(500); continue; }
       }
       await sleep(600);
+      // Pace before arming the side-effect journal, never while marked sent.
+      await require('./uiCadence').pause(page, 250, 700);
       if (typeof onPublishClick === 'function') {
         const latest = await onPublishClick();
         if (publishClicked && latest?.confirmed) break;
         if (publishClicked && latest?.pending) { await sleep(500); continue; }
       }
       const beforeUrl = page.url();
-      const clicked = await clickOnce(page, action.handle, 'publicar');
+      const clicked = await clickOnce(page, action.handle, 'publicar', true);
       if (clicked?.clicked === false) {
         stepLog.appendJSONL(nome, 'robe', {step:'composer_action_changed', expected:'publicar', actual:clicked.actualKind});
         try { await action.handle.dispose(); } catch {}
@@ -2716,7 +2723,7 @@ async function clickFlowExactRetry(page, nome, { maxSteps = 24, publishMaxRetrie
         continue;
       }
       sequence.push('avancar');
-      await sleep(Math.max(1500, Number(waitAfterAdvanceMs) || 0));
+      await require('./uiCadence').pause(page, Math.max(1500, Number(waitAfterAdvanceMs) || 0));
       continue;
     }
     await sleep(200);
@@ -3167,9 +3174,9 @@ async function preencherTitulo(page, titulo) {
   const inp = await findInputByLabel(page, 'Título', 7000);
   if (!inp) throw new Error('Campo Título não localizado.');
   await inp.click({ clickCount: 3 });
-  await sleep(jitter(120, 220));
+  await require('./uiCadence').pause(page, 120, 220);
   await robeNavigationFlow.typeText(page, inp, titulo);
-  await sleep(jitter(120, 200));
+  await require('./uiCadence').pause(page, 120, 200);
   const val = await page.evaluate(el => el.value, inp);
   if (String(val || '').trim() !== String(titulo).trim()) throw new Error('Falha ao conferir Título (value diferente).');
 }
@@ -3179,15 +3186,15 @@ async function preencherPreco(page) {
   const inp = await findInputByLabel(page, 'Preço', 7000);
   if (!inp) throw new Error('Campo Preço não localizado.');
   await inp.click({ clickCount: 3 });
-  await sleep(jitter(120, 220));
+  await require('./uiCadence').pause(page, 120, 220);
   await robeNavigationFlow.typeText(page, inp, '0', {
     valueMatches: value => {
       const digits = String(value || '').replace(/\D/g, '');
       return !!digits && !/[1-9]/.test(digits);
     }
   });
-  await sleep(jitter(100, 180));
-  await sleep(jitter(200, 320));
+  await require('./uiCadence').pause(page, 100, 180);
+  await require('./uiCadence').pause(page, 200, 320);
   const val = await page.evaluate(el => el.value, inp);
   const txt = String(val || '').trim();
   const onlyDigits = txt.replace(/\D/g, '');
@@ -3205,13 +3212,13 @@ async function preencherDescricaoItem(page, expectedDescription = null) {
   }
 
   try { await el.click({ clickCount: 1 }); } catch {}
-  await sleep(jitter(100, 180));
+  await require('./uiCadence').pause(page, 100, 180);
   // limpar
   try { await page.keyboard.down('Control'); await page.keyboard.press('A'); await page.keyboard.up('Control'); } catch {}
   try { await page.keyboard.press('Backspace'); } catch {}
-  await sleep(50);
+  await require('./uiCadence').pause(page, 50);
   await robeNavigationFlow.typeText(page, el, descricao);
-  await sleep(jitter(120, 220));
+  await require('./uiCadence').pause(page, 120, 220);
 
   // Confirm the complete selected description, not merely a nonempty textarea.
   const got = await page.evaluate(e => String(e.value ?? e.textContent ?? '').trim(), el).catch(()=> '');
@@ -3334,7 +3341,7 @@ async function preencherLocalizacao(page, cidade, locationScope = null) {
     visited.add(cand);
 
     await locationReadiness.replaceQuery(page, inp, cand);
-    await sleep(jitter(600, 900));
+    await require('./uiCadence').pause(page, 600, 900);
 
     {
       // Mobile latency can exceed a fixed sleep. Select a real server suggestion.
@@ -3374,7 +3381,7 @@ async function preencherLocalizacao(page, cidade, locationScope = null) {
       if (scopeOptions) await locais.reportInvalidForScope(cidade, cand, 'not_valid_on_fb', scopeOptions);
       else await locais.reportInvalid(cidade, cand, 'not_valid_on_fb');
     } catch {}
-    await sleep(120);
+    await require('./uiCadence').pause(page, 120);
 
     // Anti-loop: se tentamos todas localizações do ciclo, aborta!
     if (visited.size >= allLocs.length) {
@@ -3790,6 +3797,7 @@ async function openCreateItemPageRobust(browser, nome, coords, baseAttId, eviden
   return await connectLane.withHeavyNav({ kind: 'robe_create', nome }, async () => {
   let lastError = null;
   for (let attempt = 1; attempt <= 3; attempt++) {
+    if (Date.now() >= (evidence.cycleDeadline || Infinity)) throw Error('robe_cycle_watchdog');
     let p = null;
     let gatewayResolved = null;
     try {
@@ -3797,13 +3805,14 @@ async function openCreateItemPageRobust(browser, nome, coords, baseAttId, eviden
       try { provisionAudit.append({ ts: Date.now(), event: 'dbg_robe_open_create_attempt', nome: String(nome || ''), attempt: Number(attempt || 0), baseAttId: String(baseAttId || '') }); } catch {}
       // #endregion
       // Protect the bounded navigation from the blank-page reaper.
-      armBlankSuppress(browser, nome, 150_000);
+      armBlankSuppress(browser, nome, robeNavigationFlow.ROUTE_BUDGET_MS);
 
       if (browser && browser.__ctRobeRail) {
         p = await require('./robeRail').soleCreatePage(browser, nome);
       } else {
         p = await newPageDaConta(browser, nome, { source: 'robe_create' });
       }
+      evidence.watchWorkPage?.(p);
       await ensureXPathPolyfill(p);
       try {
         const manifest = await manifestStore.read(nome);
@@ -4532,6 +4541,8 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
   let cidadePerfil = null; // ADEQUAÇÃO: tornar visível no catch
   let localUsada = null;   // ADEQUAÇÃO: tornar visível no catch
   let postingLocationScope = null;
+  let cycleTimer, currentWorkPage;
+  const workPages = new Set();
 
   // V2: cooldown preferencial vem do worker (sessão/lote) em robePauseMs.
   // Fallback legado permanece para segurança em caso de ausência do plano.
@@ -4716,6 +4727,21 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
 
     postFlowStarted = true;
     const routeEvidence = { preNavigation };
+    const cycleDeadline = Date.now() + BUDGET_TOTAL_MS;
+    const interactionBudget = require('./interactionBudget');
+    routeEvidence.cycleDeadline = cycleDeadline;
+    routeEvidence.watchWorkPage = work => {
+      interactionBudget.setPageDeadline(work, cycleDeadline);
+      workPages.add(work);
+      currentWorkPage = work;
+    };
+    cycleTimer = setTimeout(() => {
+      try { stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'robe_cycle_watchdog', published }); } catch {}
+      if (currentWorkPage && !currentWorkPage.isClosed?.() && !isPrimaryWorkPage(currentWorkPage)) {
+        safeClosePage(currentWorkPage, { nome, reason: 'robe_cycle_watchdog' }).catch(() => {});
+      }
+    }, BUDGET_TOTAL_MS);
+    cycleTimer.unref?.();
     page = await openCreateItemPageRobust(browser, nome, coords, attId, routeEvidence);
     // Native requests/cache: do not replace composer GraphQL responses with stubs.
     installCreatePageForensics(page, nome, attId);
@@ -4853,7 +4879,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'create_ready_fastlane', ok: readyFast });
 
     // Micro settle (2 frames + 100–220 ms); substituído por sleep apenas (alteração)
-    await sleep(jitter(100, 220));
+    await require('./uiCadence').pause(page, 100, 220);
     stepLogArr.push(`[${nome}] Tela de criar item pronta (fast-lane)`);
 
     // PASSO 2 — Segunda checagem (racing severo) logo após readiness:
@@ -5034,7 +5060,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'photo_upload_result', ...photoResult });
         if (!photoResult?.ok) throw new Error('photo_upload_unconfirmed:' + String(photoResult?.reason || 'unknown'));
         fotoUploaded = true;
-        await sleep(jitter(250, 450));
+        await require('./uiCadence').pause(page, 250, 450);
         completedFields.add('photos');
       },
       title: async () => {
@@ -5042,7 +5068,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         await waitBeforeComposeAction(composePlan, 'before_title', { nome, attId, page });
         await preencherTitulo(page, titulo);
         stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'title_ok', value: titulo });
-        await sleep(jitter(120, 220));
+        await require('./uiCadence').pause(page, 120, 220);
         completedFields.add('title');
       },
       price: async () => {
@@ -5357,9 +5383,10 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_anuncio', skipped: true, reason: 'page_gone' });
     }
 
+    let postManagementRateLimited = false;
     if (published && page && page !== postPublishSource && !preserveCreatePageForHuman &&
         postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
-      const deadlineAt = Date.now() + 120_000;
+      const deadlineAt = Math.min(cycleDeadline, Date.now() + SESSION_LIMIT_MS);
       const postConfig = serverConfig.readServerConfigEffective().robe;
       for (const [kind, run, prefix] of [
         ['pruneZeroClicks', pruneZeroClicks, 'prune_zero_clicks'],
@@ -5377,6 +5404,10 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
           if (result.skipped) stepLog.appendJSONL(nome, 'robe', {
             attempt: attId, step: `${prefix}_skipped`, reason: result.reason, surface: result.surface
           });
+          if (result.reason === 'rate_limited') {
+            postManagementRateLimited = true;
+            break;
+          }
         } catch (error) {
           stepLog.appendJSONL(nome, 'robe', {
             attempt: attId, step: `${prefix}_done`, reason: error.code || 'post_management_error'
@@ -5386,7 +5417,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     }
 
     // Finish the optional work-tab tail before checkVirtus makes Aba 1 offline.
-    if (postNavigation && !preserveCreatePageForHuman && published && page && page !== postPublishSource && postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
+    if (postNavigation && !postManagementRateLimited && !preserveCreatePageForHuman && published && page && page !== postPublishSource && postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
       try {
         await robeNavigationFlow.runStandaloneRoute(page, {
           onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row })
@@ -5586,6 +5617,8 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     return { ok: false, error: errMsg, retryable: isMarketplaceRateLimit, errorCode: isMarketplaceRateLimit ? MARKETPLACE_RATE_LIMIT_ERR : null, chromeSick: (e && e.CHROME_SICK === true) || isChromeProtocolSickError(errMsg), log: stepLogArr };
 
   } finally {
+    clearTimeout(cycleTimer);
+    for (const work of workPages) require('./interactionBudget').clearPageDeadline(work);
     if (robeRailHandle) {
       try { await robeRailHandle.destroy(); } catch {}
       robeRailHandle = null;
@@ -5684,6 +5717,7 @@ async function syncRobeV5Assignments({force=false}={}){
  })();try{return await v5SyncPromise}finally{v5SyncPromise=null}
 }
 module.exports = {
+  BUDGET_TOTAL_MS,
   syncRobeV5Assignments,
   startRobe,
   robeQueueFilter,

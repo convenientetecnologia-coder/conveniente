@@ -1,6 +1,9 @@
 'use strict';
 // Local check only: no network requests and no new chair acquisition here.
 function assert(page){
+ if(require('./interactionBudget').pageDeadline(page)<=Date.now()){
+  const error=Error('robe_cycle_watchdog');error.code='robe_cycle_watchdog';throw error;
+ }
  const browser=typeof page?.browser==='function'?page.browser():null;
  const cadastro=browser?.__ctCadastroProxy;
  if(cadastro&&cadastro.snapshot()?.healthy!==true)throw failure('cadastro');

@@ -90,7 +90,8 @@ async function withFixture(items, settings, exercise, url = SELLING) {
       account: 'test_account', confirmed: true, random: () => 0, clock: () => Date.now() + offset,
       config: { minItems: 2, maxItems: 6 },
       publishedHistoryStore: { read: async now => [{ title: normalizeTitle(fixtures.yesterday.title), publishedAt: now - 12 * 3600000 }] },
-      wait: async ms => { offset += ms; await sleep(Math.min(ms, 45)); },
+      // Full duration advances on the virtual clock; yield briefly for CDP.
+      wait: async ms => { offset += ms; await sleep(Math.min(ms, 5)); },
       onEvent: row => events.push(row), ...overrides
     });
     await exercise({ run, events, page, actions: () => page.evaluate(() => window.fixtureEvents) });
@@ -128,7 +129,7 @@ test('only eligible cards are deleted, caps the target and closes the survey', a
     assert.deepEqual(await run(), { deleted: 2, target: 2, reason: 'target_reached' });
     assert.deepEqual(await actions(), ['menu:old','option:old','confirm:old','survey:old','menu:second','option:second','confirm:second','survey:second']);
     assert.deepEqual(events.map(event => event.step), ['prune_zero_clicks_start', 'prune_zero_clicks_item_deleted', 'prune_zero_clicks_item_protected', 'prune_zero_clicks_item_deleted', 'prune_zero_clicks_done']);
-    assert.equal(events[0].budgetMs, 120000);
+    assert.equal(events[0].budgetMs, 600000);
     assert.equal(events[1].clicks, 0);
     assert.equal(events[1].title, fixtures.old.title);
     assert.equal(events[1].proof, 'removed_and_survey');
@@ -199,13 +200,13 @@ test('an unanswered delete counts as unconfirmed and is never replayed', async (
 test('deadline expires before another click and aborts the rest of the session', async () => {
   await withFixture([fixtures.old, fixtures.second], {}, async ({ run, events, actions }) => {
     let current = Date.now();
-    assert.equal((await run({ clock: () => current, wait: async () => { current += 120_000; } })).reason, 'time_budget');
+    assert.equal((await run({ clock: () => current, wait: async () => { current += 600_000; } })).reason, 'time_budget');
     assert.deepEqual(await actions(), []);
-    assert.equal(events.at(-1).elapsedMs, 120_000);
+    assert.equal(events.at(-1).elapsedMs, 600_000);
   });
 });
 
-test('the upper draw stops at six and never opens the seventh card menu', async () => {
+test('the ten-minute window completes the upper draw at the paced intervals without opening a seventh card', async () => {
   const items = Array.from({ length: 7 }, (_, i) => ({ ...fixtures.old, id: 'candidate' + i, title: 'Candidato ' + i }));
   await withFixture(items, { survey: true }, async ({ run, actions }) => {
     const draws = [.59, .999999];
@@ -220,6 +221,16 @@ test('blocks duplicate titles before opening a deletion menu', async () => {
   await withFixture([fixtures.old, { ...fixtures.second, title: fixtures.old.title }], {}, async ({ run, actions }) => {
     assert.equal((await run()).reason, 'ambiguous_listing_title');
     assert.deepEqual(await actions(), []);
+  });
+});
+
+test('an explicit visible rate limit stops before opening a listing menu', async () => {
+  await withFixture([fixtures.old], {}, async ({ run, page, actions }) => {
+    await page.evaluate(() => { const h=document.createElement('h1');h.textContent='Limitamos a frequência com que você pode usar este recurso';document.body.prepend(h); });
+    const result=await run();
+    assert.equal(result.reason,'rate_limited');
+    assert.equal(result.deleted,0);
+    assert.deepEqual(await actions(),[]);
   });
 });
 

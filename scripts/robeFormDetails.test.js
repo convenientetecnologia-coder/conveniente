@@ -22,7 +22,7 @@ test('the actual first description phase opens details before waiting for field 
   try {
     const page = await browser.newPage();
     await page.setContent(`<form><label>Título<input aria-label="Título"></label><button type="button" aria-expanded="false" onclick="window.clicks=(window.clicks||0)+1;this.setAttribute('aria-expanded','true');document.querySelector('#details').hidden=false">Mais detalhes</button><section id="details" hidden><label>Descrição<textarea aria-label="Descrição"></textarea></label></section></form>`);
-    browser.__ctIsolatedFlow = { deadlineAt: Date.now() + 2500, proxyRequired: false };
+    browser.__ctIsolatedFlow = { deadlineAt: Date.now() + 30000, proxyRequired: false };
     await productionWait()(null, 'before_description', { page, nome: 'test', attId: 'test' });
     assert.equal(await page.evaluate(() => window.clicks), 1);
     assert.equal(await page.$eval('#details', element => element.hidden), false);
@@ -46,7 +46,7 @@ for (const field of ['Descrição', 'Localização']) {
     assert.equal(await page.evaluate(() => !!window.wrong), false);
   }));
   test(field + ' behind delayed details is opened exactly once', () => fixture(`<form>${title}<button type="button" aria-expanded="false" onclick="window.clicks=(window.clicks||0)+1;this.setAttribute('aria-expanded','true');setTimeout(()=>document.querySelector('#more').hidden=false,850)">Mais detalhes</button><section id="more" hidden><label>${field}${input}</label></section><button type="button" onclick="window.wrong=true">Avançar</button></form>`, async page => {
-    const result = await details.ensureField(page, field, { timeoutMs: 5000, allowNext: field === 'Localização' });
+    const result = await details.ensureField(page, field, { timeoutMs: 20000, allowNext: field === 'Localização' });
     assert.equal(result.expandClicks, 1); assert.equal(result.nextClicks, 0);
     assert.equal(await page.evaluate(() => window.clicks), 1);
     assert.equal(await page.evaluate(() => !!window.wrong), false);
@@ -57,7 +57,7 @@ test('description with details already expanded waits for the field without coll
   assert.equal(result.expandClicks, 0); assert.equal(await page.evaluate(() => !!window.wrong), false);
 }));
 test('Ver mais without aria-expanded is clicked once and never toggled repeatedly while loading', () => fixture(`<form>${title}<div role="button" tabindex="0" onclick="window.clicks=(window.clicks||0)+1;setTimeout(()=>document.querySelector('#later').innerHTML='<textarea aria-label=Descrição></textarea>',850)"><span>Ver mais</span></div><div id="later"></div></form>`, async page => {
-  const result = await details.ensureField(page, 'Descrição', { timeoutMs: 5000 });
+  const result = await details.ensureField(page, 'Descrição', { timeoutMs: 20000 });
   assert.equal(result.expandClicks, 1); assert.equal(await page.evaluate(() => window.clicks), 1);
 }));
 test('location on the next screen is reached before the actual location readiness gate', () => fixture(`<form>${title}<button type="button" onclick="window.nexts=(window.nexts||0)+1;document.querySelector('form').innerHTML='<label>Localização<input aria-label=Localização></label><button type=button onclick=window.published=true>Publicar</button>'">Avançar</button></form>`, async page => {
@@ -72,7 +72,7 @@ test('location behind details on the next screen expands the new section without
     document.querySelector('form').innerHTML = '<button id="details" type="button" aria-expanded="false">Mais detalhes</button><section id="more" hidden><input aria-label="Localização"></section><button type="button" onclick="window.published=true">Publicar</button>';
     document.querySelector('#details').addEventListener('click', event => { window.expands = (window.expands || 0) + 1; event.target.setAttribute('aria-expanded', 'true'); document.querySelector('#more').hidden = false; });
   }));
-  const result = await details.ensureField(page, 'Localização', { timeoutMs: 6000, allowNext: true });
+  const result = await details.ensureField(page, 'Localização', { timeoutMs: 25000, allowNext: true });
   assert.equal(result.nextClicks, 1); assert.equal(result.expandClicks, 1);
   assert.equal(await page.evaluate(() => window.nexts), 1); assert.equal(await page.evaluate(() => window.expands), 1);
   assert.equal(await page.evaluate(() => !!window.published), false);
@@ -83,7 +83,7 @@ test('location can pass two distinct steps, without re-clicking the same unchang
     document.querySelector('form').innerHTML = '<h2>Detalhes do item</h2><input aria-label="Marca"><button id="second" type="button">Avançar</button>';
     document.querySelector('#second').addEventListener('click', () => { window.nexts++; document.querySelector('form').innerHTML = '<input aria-label="Localização">'; });
   }));
-  const result = await details.ensureField(page, 'Localização', { timeoutMs: 8000, allowNext: true });
+  const result = await details.ensureField(page, 'Localização', { timeoutMs: 25000, allowNext: true });
   assert.equal(result.nextClicks, 2); assert.equal(await page.evaluate(() => window.nexts), 2);
 }));
 test('description never advances, and an unrelated textarea is never accepted as the description', () => fixture(`<form>${title}<textarea aria-label="Mensagem"></textarea><button type="button" onclick="window.wrong=true">Avançar</button></form>`, async (page, browser) => {
@@ -105,20 +105,24 @@ test('an unhealthy proxy lease stops before any DOM interaction', async () => {
   await assert.rejects(details.ensureField(page, 'Descrição'), /interaction_without_healthy_proxy_turn/);
   assert.equal(touched, false);
 });
-test('optional pacing preserves normal delays but yields to the actual connection deadline', async () => {
+test('mandatory pacing rejects a short deadline instead of skipping the wait', async () => {
   const filename = path.join(__dirname, 'robe.js'), source = fs.readFileSync(filename, 'utf8');
   const a = source.indexOf('async function waitBeforeComposeAction('), b = source.indexOf('// PATCH MILITAR', a);
-  for (const remaining of [100000, 500000]) {
+  for (const remaining of [92000, 110000]) {
     const waits = [], rows = [];
     const fn = vm.runInNewContext(source.slice(a, b) + ';waitBeforeComposeAction', {
-      require: name => name === './robeComposeReady' ? { ensure: async () => ({ ready: true }) } : createRequire(filename)(name),
+      require: name => name === './robeComposeReady' ? { ensure: async () => ({ ready: true }) }
+        : name === './uiCadence' ? { wait: async (_page, ms) => waits.push(ms) } : createRequire(filename)(name),
       stepLog: { appendJSONL: (_name, _kind, row) => rows.push(row) }, sleep: async ms => waits.push(ms), Date, Math
     });
-    await fn({ enabled: true, slots: { before_price: 7000 }, startedAt: Date.now(), totalTargetMs: 30000 }, 'before_price', {
+    const pending = fn({ enabled: true, slots: { before_price: 7000 }, startedAt: Date.now(), totalTargetMs: 30000 }, 'before_price', {
       page: { browser: () => ({ __ctIsolatedFlow: { deadlineAt: Date.now() + remaining } }) }, nome: 'test', attId: 'test'
     });
-    assert.deepEqual(waits, remaining < 150000 ? [] : [7000]);
-    if (remaining < 150000) assert.ok(rows.some(row => row.step === 'compose_pacing_skipped'));
+    if (remaining === 92000) {
+      await assert.rejects(pending, /ui_cadence_budget_insufficient/);
+      assert.deepEqual(waits, []);
+      assert.ok(rows.some(row => row.step === 'compose_pacing_budget'));
+    } else { await pending; assert.deepEqual(waits, [7000]); }
   }
 });
 test('all six shuffled fields, including description, can occupy every order position', async () => {
@@ -156,6 +160,8 @@ test('actual shuffled composer verifies the same selected description after cate
     stepLog: { appendJSONL: (_name, _flow, row) => rows.push(row) },
     require: name => {
       if (name === './photoUpload') return { watchPhotoUpload: () => ({ wait: async () => ({ ok: true }), cancel() {} }) };
+      if (name === './robePhotoProcessor') return { withPreparedPhoto: async (file, action) => action({ absPath: file }) };
+      if (name === './uiCadence') return { pause: async () => {} };
       if (name === './robeCategory') return { conditionApplied: async () => true }; throw Error(name);
     } };
   await vm.runInNewContext('(async()=>{' + source.slice(a, b) + '})()', context);
@@ -176,7 +182,8 @@ test('480 characters at the actual maximum typing delay survive beyond the 18-se
       typingCalls++;
       if (typingCalls === 1) return slow.typeText(target, handle, text);
       return handle.type(text);
-    } }, sleep: async () => {}, jitter: () => 0
+    } }, sleep: async () => {}, jitter: () => 0,
+    require: name => name === './uiCadence' ? { pause: async () => {} } : createRequire(path.join(__dirname, 'robe.js'))(name)
   });
   const started = Date.now(), result = await run(page);
   const elapsed = Date.now() - started;

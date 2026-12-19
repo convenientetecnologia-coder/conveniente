@@ -71,7 +71,10 @@ async function select(page,{findCombo,applied,search=true,field='category',candi
  let combo,input;const options={clock,pause,field};
  if(!await wait(page,async()=>{input=search?await page.$('input[aria-label="Categoria"][role="combobox"][type="search"]'):null;combo=input||await findCombo();return !!combo},{...options,timeoutMs:120000}))throw Error(`robe_${field}_control_not_ready`);
  require('./interactionLease').assert(page);
- if (field!=='condition' || await combo.evaluate(el=>el.getAttribute('aria-expanded')!=='true')) await combo.click();
+ if (field!=='condition' || await combo.evaluate(el=>el.getAttribute('aria-expanded')!=='true')) {
+  await require('./uiCadence').pause(page,250,700,{clock,sleep:pause});
+  await combo.click();
+ }
  let labels=input?['Diversos']:[...candidates];
  if(!input)for(let i=labels.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[labels[i],labels[j]]=[labels[j],labels[i]]}
  if(input){await input.focus();const focused=await page.evaluate(()=>document.activeElement?.getAttribute('aria-label')==='Categoria'&&document.activeElement?.getAttribute('type')==='search');if(!focused)throw Error('robe_category_focus_unconfirmed');await page.keyboard.down('Control');await page.keyboard.press('A');await page.keyboard.up('Control');await page.keyboard.press('Backspace');await input.type('Diversos',{delay:60})}
@@ -84,6 +87,7 @@ async function select(page,{findCombo,applied,search=true,field='category',candi
   if(!input&&canTry){
     const fresh=await findCombo();
     if(fresh&&await fresh.evaluate(e=>e.getAttribute('aria-expanded')==='false')){
+      await require('./uiCadence').pause(page,250,700,{clock,sleep:pause});
       reopened=true;
       combo=fresh;
       if (field==='condition') {
@@ -101,6 +105,7 @@ async function select(page,{findCombo,applied,search=true,field='category',candi
  const normalize = s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s*[-\u2010-\u2014]\s*/g,' - ').replace(/\s+/g,' ').trim();
  const value = labels.find(x=>[display.label,display.text].some(y=>normalize(y)===normalize(x)));
  if (!value) { await target.dispose(); throw Error(`robe_${field}_option_changed`); }
+ await require('./uiCadence').pause(page,250,700,{clock,sleep:pause});
  require('./interactionLease').assert(page);
  await target.click();await target.dispose();
  if(!await wait(page,async()=>{

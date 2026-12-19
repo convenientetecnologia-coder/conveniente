@@ -11,3 +11,15 @@ test('isolated flow and human chair never wait past the real connection deadline
  assert.equal(timeout({browser:()=>({__ctVirtusProxy:{turn:{lease:{snapshot:()=>({absoluteDeadline:100})}}}})},120000,1000),96000);
  assert.equal(timeout({browser:()=>({__ctIsolatedFlow:{rail}})},120000,100000),0);
 });
+test('the publication cycle deadline is scoped to its work page and cannot extend a proxy grant',()=>{
+ const {setPageDeadline,clearPageDeadline}=require('./interactionBudget');
+ const page={browser:()=>({__ctIsolatedFlow:{rail:{operationSnapshot:()=>({absoluteDeadline:900})}}})};
+ const otherPage={browser:()=>({})};
+ setPageDeadline(page,1200000);
+ assert.equal(timeout(page,1200000,0),897000);
+ assert.equal(timeout(otherPage,1200000,0),1200000);
+ setPageDeadline(page,Date.now()-1);
+ assert.throws(()=>require('./interactionLease').assert(page),error=>error.code==='robe_cycle_watchdog');
+ clearPageDeadline(page);
+ assert.equal(timeout(page,1200000,0),897000);
+});

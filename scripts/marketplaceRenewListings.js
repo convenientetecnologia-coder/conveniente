@@ -10,10 +10,11 @@
 const SELLING_URL = 'https://www.facebook.com/marketplace/you/selling';
 const SCROLL_STOP_AGE_DAYS = 46;
 const SCROLL_STEP_PX = 380;
-const SCROLL_INTERVAL_MS = 900;
+const SCROLL_INTERVAL_MS = 7200;
 const SCROLL_STUCK_TICKS_LIMIT = 180;
-const RENEW_SCREEN_WAIT_MS = 180000;
-const ACTIONS_MENU_WAIT_MS = 120000;
+const SCROLL_TOTAL_BUDGET_MS = 480_000;
+const RENEW_SCREEN_WAIT_MS = 480_000;
+const ACTIONS_MENU_WAIT_MS = 480_000;
 const SELECT_ALL_WAIT_MS = 120000;
 const NAV_TIMEOUT_MS = 120000;
 const SETTLE_MS = 8000;
@@ -56,8 +57,8 @@ function randInt(min, max) {
 }
 
 /** Pausa humana aleatória entre ações (anti-atropelo). */
-async function humanPause(minMs, maxMs) {
-  await sleep(randInt(minMs, maxMs));
+async function humanPause(minMs, maxMs, page) {
+  await require('./uiCadence').pause(page, minMs, maxMs);
 }
 
 function postRenewProcessTimeoutMs(expectedCount) {
@@ -253,6 +254,8 @@ async function ensureSelling(page, { onProgress, onAudit } = {}) {
 }
 
 async function scrollToAgeThreshold(page, { onProgress, scrollStopAgeDays = SCROLL_STOP_AGE_DAYS, deadlineAt=0, isAborted=null, requireManageMode=false } = {}) {
+  const scrollUntil = Math.min(now() + require('./interactionBudget').timeout(page, SCROLL_TOTAL_BUDGET_MS),
+    deadlineAt ? require('./carrierV2/clock').effective(deadlineAt) : Infinity);
   const ageDays = Math.max(1, Math.min(120, Math.floor(Number(scrollStopAgeDays) || SCROLL_STOP_AGE_DAYS) || SCROLL_STOP_AGE_DAYS));
   await progress(page, onProgress, 'scroll_down', `Rolando classificados até ${ageDays} dia(s)...`);
   const targetIso = (() => {
@@ -268,10 +271,11 @@ async function scrollToAgeThreshold(page, { onProgress, scrollStopAgeDays = SCRO
   let stuckTicks = 0;
   let lastTop = -1;
   for (let tick = 0; tick < SCROLL_STUCK_TICKS_LIMIT + 40; tick++) {
+    if (now() >= scrollUntil) return { ok: false, reason: 'listing_scroll_budget_exhausted' };
     if((isAborted&&isAborted())||(deadlineAt&&now()>=require('./carrierV2/clock').effective(deadlineAt)))return {ok:false,reason:'scroll_budget_exhausted'};
     if (requireManageMode && !await labelPresent(page, ['Selecionar tudo', 'Select all'], {exactOnly:true})) {
       const restored = await waitForLabel(page, ['Selecionar tudo', 'Select all'], {
-        exactOnly:true, timeoutMs:require('./interactionBudget').timeout(page,30000)
+        exactOnly:true, timeoutMs:require('./interactionBudget').timeout(page,Math.min(30000, Math.max(0, scrollUntil-now())))
       });
       if (!restored) return {ok:false,reason:'renew_manage_mode_lost'};
     }
@@ -391,7 +395,7 @@ async function scrollToAgeThreshold(page, { onProgress, scrollStopAgeDays = SCRO
       { step: SCROLL_STEP_PX, targetIso, SCROLL_STOP_AGE_DAYS }
     );
 
-    if(!snap||snap.loading){await sleep(SCROLL_INTERVAL_MS);continue;}
+    if(!snap||snap.loading){await require('./uiCadence').wait(page, SCROLL_INTERVAL_MS, { deadlineAt: scrollUntil });continue;}
     if (snap && snap.ageHit) {
       await progress(page, onProgress, 'scroll_done', 'Scroll concluído (data alvo alcançada).');
       return { ok: true, reason: 'age_threshold_reached' };
@@ -414,14 +418,14 @@ async function scrollToAgeThreshold(page, { onProgress, scrollStopAgeDays = SCRO
         `Rolando classificados... (tick ${tick}, top ${lastTop})`
       );
     }
-    await sleep(SCROLL_INTERVAL_MS);
+    await require('./uiCadence').wait(page, SCROLL_INTERVAL_MS, { deadlineAt: scrollUntil });
   }
   return { ok: false, reason: 'listing_scroll_budget_exhausted' };
 }
 
 async function scrollToTop(page) {
-  const t0 = now();
-  while (now() - t0 < 20000) {
+  const deadlineAt = now() + require('./interactionBudget').timeout(page, 20000);
+  while (deadlineAt - now() >= 6400) {
     const top = await safeEvaluate(page, () => {
       try {
         window.scrollTo(0, 0);
@@ -433,32 +437,34 @@ async function scrollToTop(page) {
         if (main && typeof main.scrollTo === 'function') main.scrollTo(0, 0);
         if (main) main.scrollTop = 0;
         const se = document.scrollingElement || document.documentElement;
-        return Math.min(
+        return Math.max(
           Number((main && main.scrollTop) || 0),
           Number((se && se.scrollTop) || 0),
           Number(window.scrollY || 0)
         );
       } catch {
-        return 0;
+        return null;
       }
     });
-    if (Number(top || 0) <= 5) {
-      await sleep(800);
-      return { ok: true, top: Number(top || 0) };
+    if (Number.isFinite(top) && top <= 5 && deadlineAt - now() >= 6400) {
+      await require('./uiCadence').wait(page, 6400, { deadlineAt });
+      return { ok: true, top };
     }
-    await sleep(500);
+    if (deadlineAt - now() < 4000) break;
+    await require('./uiCadence').wait(page, 4000, { deadlineAt });
   }
-  await sleep(1000);
-  return { ok: true, top: null, reason: 'scroll_top_budget' };
+  return { ok: false, top: null, reason: 'scroll_top_budget' };
 }
 
 /** Aguarda a tela de renovação e o botão final disponível, sem depender de contagem. */
-async function waitRenewScreenStable(page, { onProgress, timeoutMs = RENEW_SCREEN_WAIT_MS } = {}) {
+async function waitRenewScreenStable(page, { onProgress, timeoutMs = RENEW_SCREEN_WAIT_MS, deadlineAt = Infinity, isAborted = null } = {}) {
   await progress(page, onProgress, 'renew_screen', 'Aguardando botão Renovar...');
   const t0 = now();
+  const until = Math.min(deadlineAt, t0 + require('./interactionBudget').timeout(page, timeoutMs, t0));
   let readySince = null, signature=null, unavailableSince=null, unavailableSignature=null;
   let lastSnapshot = null;
-  while (now() - t0 < timeoutMs) {
+  while (now() < until) {
+    if (isAborted?.() || page.isClosed?.()) return { ok:false, reason:'renew_screen_canceled', snapshot:lastSnapshot };
     const snap = await safeEvaluate(page, () => {
       const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
       const visible=el=>{const r=el.getBoundingClientRect(),s=getComputedStyle(el);return r.width>2&&r.height>2&&s.display!=='none'&&s.visibility!=='hidden'&&!el.closest('[aria-hidden="true"]')};
@@ -494,7 +500,8 @@ async function waitRenewScreenStable(page, { onProgress, timeoutMs = RENEW_SCREE
         return { ok: true, reason: 'ready', snapshot: snap };
       }
     } else readySince = null;
-    await sleep(1000);
+    const remaining = until - now();
+    if (remaining > 0) await sleep(Math.min(1000, remaining));
   }
   return { ok: false, reason: 'renew_button_unavailable_timeout', snapshot: lastSnapshot };
 }
@@ -843,7 +850,7 @@ async function clickRenewConfirm(page, { onProgress, onAudit, isStale = null, ex
 
     // Control readiness scrolls only the selected target into view.
     // A rejected confirmation must not scroll the Selling page behind the dialog.
-    await humanPause(800, 1400);
+  await humanPause(800, 1400, page);
   }
 
   if (clicked) {
@@ -994,13 +1001,13 @@ async function runMarketplaceRenewListings({
 
     // Ritmo humano pós-scroll: sobe → seleciona → ações → renovar (sem atropelo).
     await progress(page, onProgress, 'human_pace', 'Pausa humana antes de subir ao topo...');
-    await humanPause(2500, 4500);
+    await humanPause(2500, 4500, page);
 
     await progress(page, onProgress, 'scroll_top', 'Subindo ao topo...');
-    await scrollToTop(page);
-    await humanPause(1200, 2200);
-    await scrollToTop(page);
-    await humanPause(2000, 3800);
+    if (!(await scrollToTop(page)).ok) throw Error('scroll_top_budget');
+    await humanPause(1200, 2200, page);
+    if (!(await scrollToTop(page)).ok) throw Error('scroll_top_budget');
+    await humanPause(2000, 3800, page);
 
     await progress(page, onProgress, 'select_all', 'Selecionando tudo...');
     const selectAll = await clickByLabels(page, ['Selecionar tudo', 'Select all'], {
@@ -1012,9 +1019,9 @@ async function runMarketplaceRenewListings({
       audit('renew_listings_fail', { stage: 'select_all', reason: 'select_all_not_found' });
       return { ok: false, error: 'select_all_not_found', renewedCount: 0 };
     }
-    await humanPause(2200, 4000);
+    await humanPause(2200, 4000, page);
     await progress(page,onProgress,'actions_menu','Abrindo Ações e verificando a opção de renovação...');
-    const choice=await require('./renewActionsMenu').openAndChoose(page,{timeoutMs:ACTIONS_MENU_WAIT_MS,deadlineAt:deadlineAt?require('./carrierV2/clock').effective(deadlineAt):0,onAudit:audit});
+    const choice=await require('./renewActionsMenu').openAndChoose(page,{timeoutMs:ACTIONS_MENU_WAIT_MS,deadlineAt:deadlineAt?require('./carrierV2/clock').effective(deadlineAt):0,onAudit:audit,isAborted});
     if(!choice.ok){
       audit('renew_listings_fail',{stage:'actions_menu',reason:choice.error,menu:choice.menu});
       return {ok:false,error:choice.error,renewedCount:0};
@@ -1040,7 +1047,8 @@ async function runMarketplaceRenewListings({
     if (!renewHeader) await sleep(SETTLE_MS);
     if (aborted()) return abortResult();
 
-    const stable = await waitRenewScreenStable(page, { onProgress, timeoutMs: RENEW_SCREEN_WAIT_MS });
+    const stable = await waitRenewScreenStable(page, { onProgress, timeoutMs: RENEW_SCREEN_WAIT_MS,
+      deadlineAt: deadlineAt ? require('./carrierV2/clock').effective(deadlineAt) : Infinity, isAborted });
     if (!stable || stable.ok !== true) {
       const lease=isolated?.rail?.operationSnapshot?.();
       if(stable?.reason==='renew_button_unavailable_timeout'){
@@ -1058,7 +1066,7 @@ async function runMarketplaceRenewListings({
     } catch {}
 
     // Pausa humana antes do clique final Renovar (rodapé).
-    await humanPause(2000, 4000);
+    await humanPause(2000, 4000, page);
 
     // Fase confirm: achar+clicar Renovar real; espera tela mudar (pode travar muito); hold 15–30s no Selling.
     const clicked = await clickRenewConfirm(page, {

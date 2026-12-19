@@ -14,13 +14,23 @@ function fixture(random = () => 0) {
     evaluateHandle: async () => ({ asElement: () => null, dispose: async () => {} })
   };
   const flow = createNavigationFlow({ random, clock: () => time, sleep: async ms => { time += ms; pauses.push(ms); } });
-  return { flow, page, moves, navigations, pauses, events, onEvent: row => events.push(row), time: () => time };
+  return { flow, page, moves, navigations, pauses, events, onEvent: row => events.push(row), time: () => time, advance: ms => { time += ms; } };
 }
 
-test('the 100 weighted tickets give exactly 25/25/20/15/5/5/5 outcomes', () => {
-  const counts = Array(7).fill(0);
+test('a slow route continues beyond the old timeout and finishes before the eight-minute stage limit', async () => {
+  const f = fixture();
+  f.page.goto = async () => f.advance(75000);
+  f.page.waitForFunction = async () => f.advance(75000);
+  const result = await f.flow.runStandaloneRoute(f.page, { light: true });
+  assert.equal(result.ok,true);
+  assert.ok(result.elapsedMs > 120000 && result.elapsedMs < 480000);
+  assert.equal(result.posted,false);
+});
+
+test('the 100 weighted tickets preserve the ten published route weights', () => {
+  const counts = Array(10).fill(0);
   for (let ticket = 0; ticket < 100; ticket++) counts[createNavigationFlow({ random: () => ticket / 100 }).chooseFlow() - 1]++;
-  assert.deepEqual(counts, [25, 25, 20, 15, 5, 5, 5]);
+  assert.deepEqual(counts, [18, 18, 15, 12, 8, 10, 5, 6, 4, 4]);
 });
 
 test('waitRandom covers both interval endpoints and rejects invalid ranges', async () => {
@@ -36,7 +46,7 @@ test('scroll uses 1–4 wheel events with upward and downward bounds', async () 
   await high.flow.scrollPage(high.page);
   assert.deepEqual(low.moves, [-90]);
   assert.deepEqual(high.moves, [620, 620, 620, 620]);
-  assert.equal(high.time(), 3 * 5500);
+  assert.equal(high.time(), 3 * 5500 * 8);
 });
 
 test('the upward direction is selected by exactly 30 of 100 tickets', async () => {
@@ -50,13 +60,13 @@ test('the upward direction is selected by exactly 30 of 100 tickets', async () =
   assert.equal(up, 30);
 });
 
-test('a missing menu gets 18 seconds, then produces one warning and falls back once', async () => {
+test('a missing menu gets its 30-second search budget, paced page views and one bounded fallback', async () => {
   const f = fixture(() => 0.3);
   const result = await f.flow.prePublish(f.page, { onEvent: f.onEvent });
   assert.deepEqual(result, { flow: 2, fallback: true });
   assert.equal(f.navigations.at(-1), '/marketplace/create/item');
   assert.equal(f.events.filter(row => row.step === 'navigation_warning').length, 1);
-  assert.equal(f.time(), 2700 + 18000);
+  assert.ok(f.time() >= 58000 && f.time() < 120000);
 });
 
 test('two late controls get independent deadlines and do not cause a duplicate navigation', async () => {
@@ -76,7 +86,7 @@ test('two late controls get independent deadlines and do not cause a duplicate n
 });
 
 test('the direct route never probes a menu or scrolls', async () => {
-  const f = fixture(() => 0.99);
+  const f = fixture(() => 0.82);
   f.page.evaluateHandle = () => assert.fail('menu lookup');
   assert.deepEqual(await f.flow.prePublish(f.page), { flow: 7, fallback: false });
   assert.deepEqual(f.navigations, ['/marketplace/create/item']);
@@ -125,7 +135,7 @@ test('post-publication A waits 8–15 seconds, without navigating or closing a t
   assert.deepEqual(f.navigations, []);
 });
 
-for (const [rng, choice, destination, duration] of [[0.5, 'B', '/marketplace/you/selling', 16000], [0.99, 'C', '/', 17940]]) {
+for (const [rng, choice, destination, duration] of [[0.5, 'B', '/marketplace/you/selling', 28000], [0.99, 'C', '/', 33860]]) {
   test('post-publication ' + choice + ' stays inside its timed scroll window', async () => {
     const f = fixture(() => rng);
     assert.deepEqual(await f.flow.postPublish(f.page, { confirmed: true }), { ok: true, choice });

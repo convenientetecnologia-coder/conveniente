@@ -3,6 +3,7 @@
 const lease = require('./interactionLease');
 const budget = require('./interactionBudget');
 const readiness = require('./interactionReadiness');
+const cadence = require('./uiCadence');
 
 // Runs in the existing work page. No navigation, browser/profile changes,
 // publication, or chair acquisition is performed by this helper.
@@ -83,6 +84,7 @@ async function ensureField(page, field, { timeoutMs = 60000, allowNext = false, 
       if (!element) return false;
       const stable = await readiness.waitElement(page, element, { timeoutMs: Math.min(15000, remaining()), stableMs: 200, pollMs: 80 });
       if (!stable.ok) return false;
+      await cadence.pause(page, 250, 700, { clock, sleep: pause, deadlineAt: until });
       lease.assert(page);
       const current = await page.evaluate(inspect, field);
       if (current.fieldCount || current.busy || mode === 'expander' && current.expanded === 'open') return false;
@@ -128,7 +130,7 @@ async function ensureField(page, field, { timeoutMs = 60000, allowNext = false, 
         emit('optional_field_next_step', { nextClicks });
       }
     }
-    await pause(Math.min(250, remaining()));
+    await pause(Math.min(1000, remaining()));
   }
   const error = Error('robe_optional_field_unavailable:' + field);
   error.fieldEvidence = { field, reason: last?.reason || 'budget_exhausted', expanded: last?.expanded || 'unknown',

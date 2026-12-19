@@ -18,26 +18,33 @@ async function inspect(page){
   return {target,menu};
  },names);
 }
-async function openAndChoose(page,{timeoutMs=120000,deadlineAt=0,onAudit=()=>{},sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
- const until=Math.min(Date.now()+timeoutMs,Number(deadlineAt)||Infinity),remaining=()=>Math.max(1,until-Date.now());
+async function openAndChoose(page,{timeoutMs=480000,deadlineAt=0,onAudit=()=>{},sleep=ms=>new Promise(r=>setTimeout(r,ms)),clock=Date.now,random=Math.random,isAborted=null}={}){
+ const started=clock();
+ const until=Math.min(started+require('./interactionBudget').timeout(page,timeoutMs,started),Number(deadlineAt)||Infinity),remaining=()=>Math.max(1,until-clock());
+ const guard=()=>{if(isAborted?.()||page.isClosed?.())throw Error('renew_menu_canceled');require('./interactionLease').assert(page)};
+ guard();
+ if(clock()>=until)return {ok:false,error:'renew_menu_budget_exhausted',menu:[]};
  const controls=require('./interactionReadiness');
  let snapshot=await inspect(page);
  if(!snapshot.target){
+  await require('./uiCadence').pause(page,250,700,{deadlineAt:until,sleep,clock,random,guard});
   const opened=await controls.clickControl(page,['Ações','Actions'],{exact:true,timeoutMs:remaining()});
   if(!opened.ok)return {ok:false,error:'actions_not_clickable',menu:snapshot.menu};
  }
 
- while(Date.now()<until){
+ while(clock()<until){
+  guard();
   snapshot=await inspect(page);const target=snapshot.target;
   if(target){
    if(target.enabled){
+    await require('./uiCadence').pause(page,250,700,{deadlineAt:until,sleep,clock,random,guard});
     const clicked=await controls.clickControl(page,[target.label],{exact:true,equivalentReplacements:true,withinSelector:target.inMenu?'[role="menu"],[role="menuitem"]':null,timeoutMs:remaining()});
     const clickEvidence={reason:clicked.reason||null,detail:clicked.detail||null,error:clicked.error||null,waitedMs:clicked.waitedMs||null};
     onAudit('renew_option_click',{label:target.label,ok:clicked.ok===true,menu:snapshot.menu,...clickEvidence});
     return clicked.ok?{ok:true,menu:snapshot.menu}:{ok:false,error:'renew_option_not_clickable',menu:snapshot.menu,clickEvidence};
    }
   }
-  await sleep(250);
+  await sleep(Math.min(2000,remaining()));
  }
  return {ok:false,error:snapshot.target&&!snapshot.target.enabled?'renew_option_disabled':'renew_menu_unconfirmed',menu:snapshot.menu};
 }

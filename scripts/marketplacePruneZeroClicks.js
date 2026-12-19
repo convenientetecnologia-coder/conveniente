@@ -7,6 +7,7 @@ const { settings } = require('./marketplacePostSettings');
 const { createPublishedHistoryStore, pruneEligibility } = require('./publishedHistory');
 const { parseListingLabel, sellingUrl, sellerSurface, inspectSelling, SESSION_LIMIT_MS, SELLING, CARD_SELECTOR } = require('./marketplaceSellerSession');
 const running = new WeakSet();
+const cadence = require('./uiCadence');
 
 async function pruneZeroClicks(page, {
   account, confirmed = false, onEvent = () => {}, random = Math.random, clock = Date.now, wait = sleep, signal, config,
@@ -24,6 +25,7 @@ async function pruneZeroClicks(page, {
   const startedAt = clock();
   const initialBudget = Math.min(SESSION_LIMIT_MS, sharedDeadline - startedAt, interactionBudget.timeout(page, SESSION_LIMIT_MS, startedAt));
   if (initialBudget <= 0) return skipped('lease_budget');
+  if (initialBudget < 45000) return skipped('insufficient_item_budget');
   const deadlineAt = startedAt + initialBudget;
   const origin = new URL(url).origin;
   const draw = (min, max) => min + Math.floor(random() * (max - min + 1));
@@ -42,9 +44,10 @@ async function pruneZeroClicks(page, {
     if (remaining() <= 0) throw stop('time_budget');
     interactionLease.assert(page);
   };
-  async function delay(ms) {
+  async function delay(ms, poll = false) {
     assertReady();
-    await wait(Math.min(ms, remaining()));
+    const duration = poll ? ms : cadence.range(ms).min;
+    await cadence.wait(page, duration, { clock, sleep: wait, signal, guard: assertReady, deadlineAt });
     assertReady();
   }
   async function read(action, candidate, receipt) {
@@ -90,7 +93,7 @@ async function pruneZeroClicks(page, {
     while (clock() < untilAt) {
       last = await read(action, candidate, receipt);
       if (success(last)) return last;
-      await delay(Math.min(200, Math.max(0, untilAt - clock())));
+      await delay(Math.min(1600, Math.max(0, untilAt - clock())), true);
     }
     const error = stop(failure, last?.detail);
     error.diagnostic = last?.diagnostic;
@@ -115,8 +118,10 @@ async function pruneZeroClicks(page, {
         .find(candidate => !unavailable.has(candidate.label) && candidate.data?.clicks === 0 && candidate.data.ageDays >= 1 &&
           labels.indexOf(candidate.label) === labels.lastIndexOf(candidate.label));
       if (!next) { reason = lastUnavailable || 'no_eligible_card'; break; }
+      if (remaining() < 45000) { reason = 'insufficient_item_budget'; break; }
       current = next;
       try {
+        await delay(250);
         current = { ...next, ...(await read('scroll', next)) };
         const decision = eligibility(current.data, current.title);
         if (!decision.eligible) {
@@ -144,6 +149,7 @@ async function pruneZeroClicks(page, {
       await delay(draw(800, 2200));
       const fresh = parseListingLabel(current.label, clock());
       if (!eligibility(fresh, current.title).eligible || fresh.date !== current.data.date) throw stop('eligibility_changed');
+      if (remaining() < 32000) throw stop('insufficient_confirmation_budget');
       // After any uncertain submit we end the session. No repeat click after
       // a timeout or a lost browser response.
       const receipt = await until('confirm', current, null, r => r.clicked, 30_000, 'confirm_not_ready');

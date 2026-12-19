@@ -11,3 +11,13 @@ test('proxy absence requires synchronization and rechecks a folder that appeared
  const g=fixture({visible:false});let found=false;g.opts.visible=async()=>found;g.opts.absenceSettled=async()=>{found=true;return {ready:true,freshNetwork:true}};
  assert.equal((await visit(g.opts)).state,'marketplace_ready');assert.equal(g.clicks(),1);
 });
+test('the default two-second polling does not run past a short activation budget',async()=>{
+ let now=0;
+ const delays=[];
+ await assert.rejects(visit({ready:async()=>{},active:async()=>false,visible:async()=>true,
+  click:async()=>{},settled:async()=>{},clock:()=>now,activationMs:4500,
+  sleep:async ms=>{delays.push(ms);now+=ms}
+ }),/activation_unconfirmed/);
+ assert.deepEqual(delays,[2000,2000,500]);
+ assert.equal(now,4500);
+});
