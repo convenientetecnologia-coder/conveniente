@@ -1,6 +1,57 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
-const {replaceQuery, assertQuery, waitSelection, probe} = require('./robeLocationReadiness');
+const {replaceQuery, assertQuery, selectSuggestion, waitSelection, probe} = require('./robeLocationReadiness');
+
+test('a nested duplicate is one suggestion while identical separate rows stay ambiguous', async () => {
+  const browser = await require('puppeteer').launch({ headless: true, args: ['--no-sandbox', '--disable-background-networking'] });
+  try {
+    const page = await browser.newPage();
+    const originalWait = page.waitForFunction.bind(page);
+    page.waitForFunction = (fn, options, ...args) => originalWait(fn, { ...options, timeout: 1500, polling: 50 }, ...args);
+    const query = 'jardim alice, inda';
+    const option = '<div role="option">Jardim Alice, Indaiatuba<br>Jardim Alice, SP · 1.562 número</div>';
+    const render = rows => page.setContent(`<input aria-label="Localização" role="combobox" aria-controls="places" aria-expanded="true" value="${query}"><div role="listbox" id="places" onclick="window.clicked=(window.clicked||0)+1">${rows}</div>`);
+    await render(`<div role="option">${option}</div>`);
+    let input = await page.$('input');
+    assert.equal((await selectSuggestion(page, input, query, 'Indaiatuba')).ok, true);
+    assert.equal(await page.evaluate(() => window.clicked), 1);
+    await input.dispose();
+    await render(option + option);
+    await page.evaluate(() => { window.clicked = 0; });
+    input = await page.$('input');
+    assert.deepEqual(await selectSuggestion(page, input, query, 'Indaiatuba'), { ok: false, reason: 'autocomplete_no_matching_option' });
+    assert.equal(await page.evaluate(() => window.clicked || 0), 0);
+    await input.dispose();
+  } finally { await browser.close(); }
+});
+
+test('keyboard commits only the verified highlighted row, with exact-row click if ArrowDown highlights another', async () => {
+  const browser = await require('puppeteer').launch({ headless: true, args: ['--no-sandbox', '--disable-background-networking'] });
+  try {
+    const page = await browser.newPage();
+    const query = 'Parque Alto Taquaral';
+    for (const highlighted of ['correct', 'wrong']) {
+      await page.setContent(`<input role="combobox" aria-label="Localização" aria-controls="places" aria-expanded="true" value="${query}">
+        <div id="places" role="listbox"><div id="wrong" role="option">Jardim da Serra</div><div id="correct" role="option">Parque Alto Taquaral<br>Rua Sylvio Cotomacci · Parque Alto Taquaral, SP</div></div>`);
+      await page.evaluate(id => {
+        const input = document.querySelector('input');
+        window.steps = [];
+        input.addEventListener('keydown', event => {
+          if (event.key === 'ArrowDown') { window.steps.push('down'); input.setAttribute('aria-activedescendant', id); }
+          if (event.key === 'Enter') window.steps.push('enter:' + input.getAttribute('aria-activedescendant'));
+        });
+        for (const row of document.querySelectorAll('[role="option"]')) row.addEventListener('click', () => window.steps.push('click:' + row.id));
+        input.focus();
+      }, highlighted);
+      const input = await page.$('input');
+      const selected = await selectSuggestion(page, input, query, 'Campinas');
+      assert.equal(selected.ok, true);
+      assert.equal(selected.method, highlighted === 'correct' ? 'keyboard' : 'click');
+      assert.deepEqual(await page.evaluate(() => window.steps), ['down', highlighted === 'correct' ? 'enter:correct' : 'click:correct']);
+      await input.dispose();
+    }
+  } finally { await browser.close(); }
+});
 
 test('location replacement sends the new query without appending to a restored city', async () => {
   const browser = await require('puppeteer').launch({headless: true, args: ['--no-sandbox']});

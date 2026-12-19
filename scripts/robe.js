@@ -3291,6 +3291,7 @@ async function preencherLocalizacao(page, cidade, locationScope = null, { nome, 
   if (!okMaisDetalhes) throw new Error('Não foi possível expandir “Mais detalhes”.');
 
   const visited = new Set();
+  const maxLocationAttempts = 3;
   const scopeOptions = buildLocaisScopeOptions(locationScope);
   let history = null;
   let locationDiagnosticCaptured = false;
@@ -3314,7 +3315,7 @@ async function preencherLocalizacao(page, cidade, locationScope = null, { nome, 
         });
         if (selection.ok) {
           try { await dismissOpenListbox(page); } catch {}
-          return { location, scope: selectedScope, source };
+          return { location, scope: selectedScope, source, method: option.method };
         }
         option.reason = selection.rejected ? 'location_selection_rejected' : selection.error;
       }
@@ -3340,7 +3341,7 @@ async function preencherLocalizacao(page, cidade, locationScope = null, { nome, 
   const cityHasEngagement = (listingHistory.engagedLocations?.(history || [], cidade)?.size || 0) > 0;
   const pools = scopeOptions && !cityHasEngagement ? [scopeOptions, null] : [null];
   for (const pool of pools) {
-    while (visited.size < 20 && (visited.has(cidade) || budget.timeout(page, 120_000) === 120_000)) {
+    while (visited.size < maxLocationAttempts && (visited.has(cidade) || budget.timeout(page, 120_000) === 120_000)) {
       const suggestion = pool
         ? await locais.nextLocationForScope(cidade, { ...pool, exclude: visited, history })
         : await locais.nextLocationForCity(cidade, { exclude: visited, history });
@@ -3349,10 +3350,12 @@ async function preencherLocalizacao(page, cidade, locationScope = null, { nome, 
       if (result) return result;
     }
   }
-  if (!visited.has(cidade)) {
+  if (visited.size < maxLocationAttempts && !visited.has(cidade)) {
     const result = await tryLocation(cidade, null, 'city_name');
     if (result) return result;
   }
+  stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'location_attempts_exhausted', city: cidade,
+    attempted: visited.size, limit: maxLocationAttempts });
   throw Error('robe_location_candidates_exhausted');
 }
 
@@ -5257,7 +5260,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
     await waitBeforeComposeAction(composePlan, 'before_location', { nome, attId, page });
     const selectedLocation = await preencherLocalizacao(page, cidadePerfil, postingLocationScope, { nome, attId });
     const localUsada = selectedLocation.location;
-    stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'location_ok', value: localUsada, source: selectedLocation.source });
+    stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'location_ok', value: localUsada, source: selectedLocation.source, method: selectedLocation.method });
     await waitBeforeComposeAction(composePlan, 'before_publish', { nome, attId, page });
 
     // —————— ALTERAÇÃO APLICADA: Rotina publicarEFechar5s no lugar do pós-publicação anterior ——————

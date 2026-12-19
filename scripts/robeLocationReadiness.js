@@ -69,14 +69,34 @@ function suggestionNode(input, query, city) {
     const samePlace = normalize(firstPart(raw)) === name || label === full;
     const withCity = cityName && ` ${label} `.startsWith(` ${name} ${cityName} `);
     if (!samePlace && !withCity) continue;
-    choices.push({ element, score: label === full ? 3 : cityName && ` ${label} `.includes(` ${cityName} `) ? 2 : 1 });
+    choices.push({ element, label, score: label === full ? 3 : cityName && ` ${label} `.includes(` ${cityName} `) ? 2 : 1 });
   }
-  choices.sort((a,b) => b.score - a.score);
-  if (choices.length && choices[0].score > (choices[1]?.score || 0)) return choices[0].element;
+  // A React row can expose role=option on both the wrapper and its child.
+  // Collapse matching ancestor/descendant labels only. Independent rows
+  // with the same name are still ambiguous and must never be auto-picked.
+  const rows = choices.filter(parent => !choices.some(child => child !== parent && child.label === parent.label &&
+    parent.element.contains(child.element)));
+  rows.sort((a,b) => b.score - a.score);
+  if (rows.length && rows[0].score > (rows[1]?.score || 0)) return rows[0].element;
   if (!choices.length && roots.some(root => root !== document && !root.closest('[aria-busy="true"]') &&
     [...root.querySelectorAll('[role="status"],[role="alert"],[role="option"]')].some(el => visible(el) &&
       /^(?:nenhum resultado|nenhuma localizacao|no results|no locations)(?:\s|$)/.test(normalize(el.innerText))))) return 'autocomplete_empty';
   return false;
+}
+
+function keyboardSelection(input, option, query, waitForHighlight = false) {
+  if (!input.isConnected || !option.isConnected || input.ownerDocument.activeElement !== input ||
+      input.value !== query || input.getAttribute('aria-expanded') !== 'true') return 'unavailable';
+  const controls = [input.getAttribute('aria-controls'), input.getAttribute('aria-owns')]
+    .filter(Boolean).join(' ').split(/\s+/);
+  if (!controls.some(id => id && input.ownerDocument.getElementById(id)?.contains(option))) return 'unavailable';
+  const activeId = input.getAttribute('aria-activedescendant');
+  const active = activeId ? input.ownerDocument.getElementById(activeId) : null;
+  if (!active) return waitForHighlight ? false : 'unselected';
+  if (active.getAttribute('role') !== 'option' || active.closest('[aria-hidden="true"],[aria-disabled="true"],[inert]')) return 'other';
+  const label = element => (element.getAttribute('aria-label') || element.innerText || element.textContent || '').replace(/\s+/g, ' ').trim();
+  const sameRow = active === option || (active.contains(option) || option.contains(active)) && label(active) === label(option);
+  return sameRow ? 'selected' : 'other';
 }
 
 async function selectSuggestion(page, input, query, city) {
@@ -95,8 +115,29 @@ async function selectSuggestion(page, input, query, city) {
     await assertQuery(input, query);
     const label = await option.evaluate(element => element.getAttribute('aria-label') || element.innerText || element.textContent);
     lease.assert(page);
+    let highlight = await page.evaluate(keyboardSelection, input, option, query);
+    if (highlight !== 'unavailable') {
+      await page.keyboard.press('ArrowDown');
+      const highlightTimeout = budget.timeout(page, 1200);
+      if (highlightTimeout <= 0) throw Error('interaction_deadline_elapsed');
+      let waiting;
+      try {
+        waiting = await page.waitForFunction(keyboardSelection, { timeout: highlightTimeout, polling: 100 }, input, option, query, true);
+        highlight = await waiting.jsonValue();
+      } catch (error) {
+        if (error?.name !== 'TimeoutError') throw error;
+      } finally { await waiting?.dispose().catch(() => {}); }
+    }
+    lease.assert(page);
+    if (highlight === 'selected' && await page.evaluate(keyboardSelection, input, option, query) === 'selected') {
+      lease.assert(page);
+      await page.keyboard.press('Enter');
+      return { ok: true, label, method: 'keyboard' };
+    }
+    await assertQuery(input, query);
+    lease.assert(page);
     await option.click();
-    return { ok: true, label };
+    return { ok: true, label, method: 'click' };
   } catch (error) {
     lease.assert(page);
     if (budget.timeout(page, 1) <= 0) throw Error('interaction_deadline_elapsed');

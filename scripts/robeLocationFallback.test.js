@@ -46,6 +46,37 @@ test('attempt exclusions do not consume or invalidate the original location for 
   assert.deepEqual(read(),initial);
 });
 
+test('failed autocomplete stops after three distinct candidates, including any city name fallback', async () => {
+  const source = fs.readFileSync(require.resolve('./robe'), 'utf8');
+  const start = source.indexOf('async function preencherLocalizacao('), end = source.indexOf('async function findFileInputInFrame(', start);
+  const typed = [], audited = [], events = [];
+  const candidates = ['Bairro 1', 'Bairro 2', 'Bairro 3', 'Bairro 4'];
+  const run = vm.runInNewContext(source.slice(start, end) + ';preencherLocalizacao', {
+    ensureMaisDetalhesAberto: async () => true,
+    buildLocaisScopeOptions: () => null,
+    listingHistory: { store: () => ({ read: async () => [] }) },
+    locais: {
+      nextLocationForCity: async (_, { exclude }) => ({ ok: true, location: candidates.find(location => !exclude.has(location)) }),
+      auditFailure: (_city, location) => audited.push(location)
+    },
+    stepLog: { appendJSONL: (_profile, _flow, row) => events.push(row) },
+    require: name => ({
+      './robeLocationReadiness': { replaceQuery: async (_, _input, location) => typed.push(location), selectSuggestion: async () => ({ ok: false, reason: 'autocomplete_empty' }) },
+      './robeFormDetails': { findField: async () => ({ dispose: async () => {} }) },
+      './robeFailureEvidence': { read: async () => ({ locationInputs: [], options: [], listboxes: [] }) },
+      './uiCadence': { pause: async () => {} },
+      './interactionBudget': { timeout: (_, duration) => duration }
+    })[name]
+  });
+  await assert.rejects(run({}, city, null, { nome: 'fixture', attId: 'first' }), /robe_location_candidates_exhausted/);
+  assert.deepEqual(typed, candidates.slice(0, 3));
+  assert.deepEqual(audited, candidates.slice(0, 3));
+  assert.equal(events.find(row => row.step === 'location_attempts_exhausted')?.limit, 3);
+  typed.length = 0;
+  await assert.rejects(run({}, city, null, { nome: 'fixture', attId: 'next' }), /robe_location_candidates_exhausted/);
+  assert.deepEqual(typed, candidates.slice(0, 3));
+});
+
 test('the actual Robe location flow skips an empty scoped autocomplete and selects the next city candidate on the same page', {timeout:30000}, async t => {
   const {locais, initial, read}=fixtureQueue(t,{directed:true});
   const browser=await require('puppeteer').launch({headless:true,args:['--no-sandbox','--disable-background-networking']});
@@ -91,6 +122,7 @@ test('the actual Robe location flow skips an empty scoped autocomplete and selec
   const result=await run(page,city,{scope:'directed',locationPool:[first]},{nome:'fixture',attId:'test'});
   assert.equal(result.location,second);
   assert.equal(result.source,'city_queue');
+  assert.equal(result.method,'click');
   assert.equal(result.scope,null);
   assert.deepEqual(await page.evaluate(()=>window.selected),[second]);
   const misses=events.filter(event=>event.step==='location_candidate_skipped');
