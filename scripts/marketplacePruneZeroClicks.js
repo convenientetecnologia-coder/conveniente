@@ -111,7 +111,7 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
   }
 
   if (action === 'outcome') {
-    const diagnostic = { matchingCards: matches.length, visibleCards: matches.filter(visible).length,
+    const diagnostic = { matchingCards: matches.length, visibleCards: matches.filter(visible).length, loadedCards: cards.length,
       confirmationHeadings: confirmHeadings.length, dialogs: dialogs.length, surveys: surveys.length,
       headings: dialogs.flatMap(dialog => [...dialog.querySelectorAll(headings)].filter(visible).map(el => text(el.textContent).slice(0, 150))).slice(0, 8) };
     // A freshly opened post-deletion questionnaire is a separate success
@@ -128,8 +128,15 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
     const success = [...document.querySelectorAll('[role="status"],[role="alert"]')].some(element => visible(element) &&
       /^(?:seu |o )?classificado (?:foi )?excluido(?: com sucesso)?[.!]?$/.test(normalized(element.textContent)));
     if (saleSurvey || success) return { proof: saleSurvey ? 'removed_and_survey' : 'removed_and_notice', survey: saleSurvey };
-    const neighborVisible = cards.some(card => visible(card) && receipt.neighbors.includes(label(card)));
-    if (!dialogs.length && neighborVisible && Math.abs(window.scrollY - receipt.scrollY) < 2) return { proof: 'removed_from_list' };
+    const remainingCards = cards.filter(visible);
+    const loading = [...document.querySelectorAll('[aria-busy="true"],[role="progressbar"]')].some(visible);
+    const neighborVisible = remainingCards.some(card => receipt.neighbors.includes(label(card)));
+    // React may move the scroll anchor and refresh other cards' metrics after
+    // removing a row. No scrolling or navigation is issued during this check.
+    // Require a settled, painted seller list and continuous absence of this title.
+    if (!dialogs.length && !loading && document.readyState === 'complete' && remainingCards.length) {
+      return { proof: neighborVisible ? 'removed_from_list' : 'removed_from_refreshed_list' };
+    }
     return { diagnostic };
   }
 
@@ -353,10 +360,11 @@ async function pruneZeroClicks(page, {
       // After any uncertain submit we end the session. No repeat click after
       // a timeout or a lost browser response.
       const receipt = await until('confirm', current, null, r => r.clicked, 30_000, 'confirm_not_ready');
-      let observedProof;
+      let observedProof, proofSince = 0;
       const result = await until('outcome', current, receipt, r => {
-        if (r.proof && r.proof === observedProof) return true;
+        if (r.proof && r.proof === observedProof) return clock() - proofSince >= 1500;
         observedProof = r.proof;
+        proofSince = clock();
         return false;
       }, 10_000, 'deletion_unconfirmed');
       issued = false;

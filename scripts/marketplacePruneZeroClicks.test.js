@@ -55,6 +55,7 @@ function html(items, options) {
       events.push('confirm:'+current.id);
       if(settings.unconfirmed){overlay.innerHTML='';return;}
       if(!settings.retainCard)document.getElementById(current.id).remove();
+      if(settings.refreshList)document.querySelectorAll('main [aria-label]').forEach(el=>{if(el.getAttribute('aria-label').includes('Anunciado em '))el.setAttribute('aria-label',el.getAttribute('aria-label').replace('0 cliques','2 cliques'));});
       overlay.innerHTML=settings.survey?'<div role="dialog" aria-modal="true"><h2>Excluir classificado</h2><h2>Você vendeu esse item?</h2><div role="button" aria-label="Fechar" onclick="closeSurvey()">×</div></div>':'';
     }
     function closeSurvey(){events.push('survey:'+current.id);overlay.innerHTML='';}
@@ -259,5 +260,14 @@ test('accepts the production confirmation question when it omits the listing tit
   await withFixture([fixtures.today, fixtures.old], { survey: true, titleAbsent: true }, async ({ run, actions }) => {
     assert.equal((await run()).deleted, 1);
     assert.deepEqual(await actions(), ['menu:old','option:old','confirm:old','survey:old']);
+  });
+});
+
+
+test('confirms removal after the remaining seller cards refresh their metrics', async () => {
+  await withFixture([fixtures.today, fixtures.old], { refreshList: true }, async ({ run, events, actions }) => {
+    assert.equal((await run()).deleted, 1);
+    assert.equal(events[1].proof, 'removed_from_refreshed_list');
+    assert.deepEqual(await actions(), ['menu:old','option:old','confirm:old']);
   });
 });
