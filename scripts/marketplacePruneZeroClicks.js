@@ -168,7 +168,7 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
     if (dialogs.length || menuItems.length || confirmHeadings.length) return { stop: 'existing_overlay' };
     if (!visible(card)) return { stop: 'card_not_visible' };
     if (cards.filter(other => text(label(other)).startsWith(title + ',')).length !== 1) return { stop: 'ambiguous_listing_title' };
-    more.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    (visible(more) ? more : card).scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
     return { title };
   }
   if (action === 'hover') return { hoverPoint: pointFor(card) };

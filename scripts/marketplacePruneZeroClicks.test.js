@@ -32,7 +32,7 @@ function html(items, options) {
   return `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><style>
     body { font:16px Arial; margin: 20px; }
     article { height:90px; margin:12px; border:1px solid; }
-    ${options.hoverOnly?'article:not(:hover) [aria-label^="Mais opções"] {visibility:hidden}':''}
+    ${options.hoverOnly?'article:not(:hover) [aria-label^="Mais opções"] {display:none}':''}
     [role=button],[role=menuitem] { padding:7px; width:max-content; cursor:pointer; }
     [role=menu],[role=dialog] { position:fixed; inset:20% auto auto 33%; background:white; border:1px solid; padding:24px; z-index:20; }
   </style><main>${cards}</main><div id="overlay"></div><script>
