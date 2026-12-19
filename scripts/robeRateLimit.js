@@ -21,11 +21,14 @@ function apply(manifest, { now = Date.now(), source = 'rate_limited' } = {}) {
 }
 async function pause(account, { now = Date.now(), source, store = require('./manifestStore'), onEvent = () => {} } = {}) {
   let expiresAt;
-  await store.update(account, manifest => {
+  const saved = await store.update(account, manifest => {
     const updated = apply(manifest || {}, { now, source });
     expiresAt = updated.robeRateLimitedUntil;
     return updated;
   });
+  if (!expiresAt || saved?.robeRateLimitedUntil !== expiresAt) {
+    throw Error('rate_limit_quarantine_persistence_unconfirmed');
+  }
   const event = { step: 'robe_rate_limit_quarantine', reason: 'rate_limited', until: expiresAt, durationMs: PAUSE_MS, source };
   try { onEvent(event); } catch {}
   return event;

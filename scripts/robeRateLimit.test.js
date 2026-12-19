@@ -21,9 +21,11 @@ test('repeated evidence cannot shorten quarantine or a longer independent hold',
 });
 test('pause persists before reporting success and propagates persistence failure', async () => {
   const events = []; let m = {};
-  await rate.pause('account', { now, source: 'seller', store: { update: async (_, fn) => { m = fn(m); } }, onEvent: e => events.push(e) });
+  await rate.pause('account', { now, source: 'seller', store: { update: async (_, fn) => { m = fn(m); return m; } }, onEvent: e => events.push(e) });
   assert.equal(m.robeRateLimitedUntil, now + rate.PAUSE_MS); assert.equal(events.length, 1);
   await assert.rejects(rate.pause('account', { now, store: { update: async () => { throw Error('disk_failure'); } } }), /disk_failure/);
+  await assert.rejects(rate.pause('account', { now, store: { update: async (_, fn) => { fn({}); } }, onEvent: e => events.push(e) }), /rate_limit_quarantine_persistence_unconfirmed/);
+  assert.equal(events.length, 1);
 });
 test('actual Virtus navigation guard skips auxiliary routes before semaphore or action and does not touch messaging', async () => {
   const source = fs.readFileSync(require.resolve('./worker'), 'utf8');
