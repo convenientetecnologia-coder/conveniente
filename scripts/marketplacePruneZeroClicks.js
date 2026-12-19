@@ -84,6 +84,11 @@ async function pruneZeroClicks(page, {
         error.diagnostic = data.diagnostic;
         throw error;
       }
+      if (action === 'scan' && account) {
+        try { await require('./robeListingHistory').observeLabels(account, data.labels, clock()); }
+        catch (error) { emit('listing_click_history_error', { reason: String(error.code || error.message) }); }
+        assertReady();
+      }
       return data;
     } finally { clearTimeout(timer); }
   }

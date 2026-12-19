@@ -276,7 +276,7 @@ async function soleCreatePage(browser, nome) {
 
 const isolatedProfiles = new Set();
 
-async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', proxyRequired = true, deadlineAt = 0 }) {
+async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', proxyRequired = true, deadlineAt = 0, batchSize }) {
   const profileKey=String(nome||'').trim();if(!profileKey)throw Error('isolated_profile_required');
   const known=await require('./manifestStore').read(nome);
   const blocked=require('./accountSecurityGate').fromFlags(known?.accountFlags);if(blocked)throw Error('account_security:'+blocked);
@@ -285,7 +285,7 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
   if(!browser.__ctVirtusProxy&&proxyRequired){
     const handoff=await require('./accountBrowserHost').openWork(nome,browser,{purpose});
     try{
-      const result=await openRobeRail({nome,liveBrowser:handoff.browser,purpose,proxyRequired,deadlineAt});
+      const result=await openRobeRail({nome,liveBrowser:handoff.browser,purpose,proxyRequired,deadlineAt,batchSize});
       const destroy=result.destroy.bind(result);
       result.hybrid=true;
       result.destroy=async options=>{try{await destroy(options)}finally{await handoff.close()}};
@@ -301,7 +301,8 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
   let originalPages=new Set();
   let evidence=null,phoneUsed=false,carrierOperation=null,mobileProof=null,scope=null,sharedApi=null;
   const carrierAbort=new AbortController();
-  let clickTraffic=null,destroyed=false,activePurpose=purpose,cycleBusy=false;
+  let clickTraffic=null,destroyed=false,activePurpose=purpose,cycleBusy=false,publicationStage;
+  const effectStage=()=>purpose!=='publish'?undefined:activePurpose==='publish'?publicationStage:activePurpose==='id'?'identity':activePurpose;
   const closeWorkPages=async()=>{
     for(const page of await browser.pages()){
       if(page===sharedApi?.primaryWorkPage)continue; // host closes this Chrome after releasing the work scope
@@ -320,7 +321,7 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
     scope=await transport.openAccountWork(async options=>{
       const cp2=require('./carrierV2/accountOperation');await cp2.ensureConfig();
       if(cp2.readConfig()&&['publish','renew','id'].includes(purpose)){
-        carrierOperation=await cp2.begin({nome,purpose,signal:options.signal,isReady:async()=>!destroyed,
+        carrierOperation=await cp2.begin({nome,purpose,...(batchSize===undefined?{}:{batchSize}),signal:options.signal,isReady:async()=>!destroyed,
           onWait:status=>stepLog.appendJSONL(nome,'robe',{step:'carrier_v2_wait',purpose,state:status.state,operationId:status.operationId})});
         return carrierOperation;
       }
@@ -349,6 +350,16 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
         finally{if(evidence){evidence.cleanup();evidence=null;}activePurpose=purpose;browser.__ctIsolatedFlow=previous;cycleBusy=false;}
       },
       proxyRequired,
+      beginPublication(index) {
+        if(destroyed||cycleBusy||activePurpose!=='publish'||!Number.isSafeInteger(index)||index<1||index>(batchSize||1))throw Error('account_batch_stage_invalid');
+        const state=carrierOperation?.snapshot();
+        const previous=index===2?'publish':`publish_${index-1}`;
+        if(index>1&&state&&state.stages?.[previous]?.state!=='confirmed')throw Error('account_batch_previous_unconfirmed');
+        if(state?.healthy===false)throw Error('account_cycle_transport_not_healthy');
+        publicationStage=index>1?`publish_${index}`:undefined;
+        evidence?.cleanup();evidence=null;clickTraffic=null;
+      },
+      async confirmPublication() { if(carrierOperation)await carrierOperation.confirm(publicationStage); },
       borrowLease(){
         if(!carrierOperation||activePurpose!=='virtus'||destroyed)throw Error('account_cycle_borrow_not_allowed');
         return {accountId:nome,operationId:carrierOperation.operationId,hop:carrierOperation.hop,
@@ -377,7 +388,7 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
       trafficSnapshot() { return rail.trafficSnapshot(); },
       bytesToProxy() { return rail.bytesToProxy(); },
       async markPublishClick() {
-        if(carrierOperation)await carrierOperation.possibleSideEffect(activePurpose===purpose?undefined:activePurpose==='id'?'identity':activePurpose);
+        if(carrierOperation)await carrierOperation.possibleSideEffect(effectStage());
         clickTraffic = rail.trafficSnapshot();
         if (evidence) evidence.arm();
         stepLog.appendJSONL(nome || 'system', 'robe', { step: 'robe_rail_publish_click', purpose:activePurpose, trafficBeforeClick: clickTraffic });
@@ -396,7 +407,7 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
         } : null;
         const confirmed = activePurpose === 'renew' ? snap.operationConfirmed === true : snap.creationConfirmed === true;
         const result = { ok: snap.transportOk === true && confirmed, ...snap, purpose:activePurpose, traffic: total, afterClick, provider: 'phone' };
-        if(result.ok&&carrierOperation)await carrierOperation.confirm(activePurpose==='id'?'identity':activePurpose);
+        if(result.ok&&carrierOperation)await carrierOperation.confirm(effectStage());
         stepLog.appendJSONL(nome || 'system', 'robe', { step: 'robe_rail_publish_transport', ...result });
         return result;
       },

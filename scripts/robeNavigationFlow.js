@@ -563,6 +563,18 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
       return { flow, fallback: true };
     }
   }
+  async function continueBatch(page, options = {}) {
+    return scoped(page, { timeoutMs: ROUTE_BUDGET_MS, ...options }, async () => {
+      await guard(page);
+      if (!/\/marketplace\/you\/selling\/?$/.test(new URL(page.url()).pathname)) {
+        await goto(page, '/marketplace/you/selling');
+      }
+      await pause(page, 1500, 3000);
+      const via = await createItem(page);
+      emit(options, 'batch_create_reached', { via });
+      return { flow: 'batch_from_selling', fallback: false };
+    });
+  }
   async function runStandaloneRoute(page, options = {}) {
     return scoped(page, { timeoutMs: ROUTE_BUDGET_MS, ...options }, async () => {
       const flow = chooseFlow();
@@ -639,7 +651,7 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     }
     });
   }
-  return { waitRandom, scrollPage, typeText, chooseFlow, shuffleFields, fillFields, prePublish, postPublish, beforeRenewal, runStandaloneRoute };
+  return { waitRandom, scrollPage, typeText, chooseFlow, shuffleFields, fillFields, prePublish, postPublish, beforeRenewal, runStandaloneRoute, continueBatch };
 }
 
 module.exports = { formEvidence, FLOW_WEIGHTS, FIELDS, SEARCH_ITEMS, ROUTE_BUDGET_MS, createNavigationFlow, ...createNavigationFlow() };

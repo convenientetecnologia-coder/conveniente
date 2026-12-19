@@ -33,8 +33,8 @@ class OperationClient {
     });
   }
   lease(row){return {leaseId:row.leaseId,leaseGeneration:row.leaseGeneration,carrierGeneration:row.carrierGeneration}}
-  async acquire({operationId=crypto.randomUUID(),accountId,type,intent,operationSequence,serverAccountCount,hotUntil,eligiblePhoneIds,signal,onWait=()=>{},isReady=async()=>true}){
-    const request={operationId,accountId,type,eligiblePhoneIds,...(operationSequence===undefined?{}:{operationSequence}),...(type==='virtus'?{intent:intent||'observe',...(serverAccountCount===undefined?{}:{serverAccountCount}),...(hotUntil===undefined?{}:{hotUntil})}:{})};let status;
+  async acquire({operationId=crypto.randomUUID(),accountId,type,intent,operationSequence,serverAccountCount,hotUntil,batchSize,eligiblePhoneIds,signal,onWait=()=>{},isReady=async()=>true}){
+    const request={operationId,accountId,type,eligiblePhoneIds,...(batchSize===undefined?{}:{batchSize}),...(operationSequence===undefined?{}:{operationSequence}),...(type==='virtus'?{intent:intent||'observe',...(serverAccountCount===undefined?{}:{serverAccountCount}),...(hotUntil===undefined?{}:{hotUntil})}:{})};let status;
     // O chamador conserva operationId antes deste método. O cancelamento não
     // presume que um timeout de enqueue significa que o pedido não foi salvo.
     try{

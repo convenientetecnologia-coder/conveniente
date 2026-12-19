@@ -10329,6 +10329,7 @@ async function robeFireArmed(nome, reason = 'arm_fire') {
  * opts.forceRelease: Liberar Robe — ignora cooldown (acabou de zerar); ainda exige browser trabalhando.
  */
 async function robeIsAutoEnqueueEligible(nome, opts = {}) {
+  if (!require('./robeBatchPolicy').windowOpen(getRuntimeServerConfig()?.robe)) return { ok: false, reason: 'posting_window_closed' };
   const n = String(nome || '');
   const forceRelease = !!(opts && opts.forceRelease);
   if (!n) return { ok: false, reason: 'no_nome' };
@@ -11543,6 +11544,7 @@ async function getRobeModuleFor(nome) {
 
 // Wrapper: startRobeDynamic (substitui hook global robeHelper.startRobe)
 async function startRobeDynamic(browser, nome, robePauseMs, workingNow, photoDeletePolicy = "after_all_working_posted") {
+  if (!require('./robeBatchPolicy').windowOpen(getRuntimeServerConfig()?.robe)) return { ok: false, skipped: true, reason: 'posting_window_closed', published: false };
   if(isProfileHumanHeld(nome))return {ok:false,error:'profile_in_human_mode'};
   const identityHold=require('./marketplaceIdentityState').holdUntil(await manifestStore.read(nome)||{});
   if(identityHold>Date.now())return {ok:false,skipped:true,reason:'identity_review_24h',nextAt:identityHold};
@@ -11931,6 +11933,10 @@ function attachPageCrashIsolate(nome, page) {
 }
 
 async function robeQueuedCycle(nome, source = 'auto') {
+  if (!require('./robeBatchPolicy').windowOpen(getRuntimeServerConfig()?.robe)) {
+    robeUpdateMeta(nome, { emFila: false, emExecucao: false, estado: 'idle' });
+    return;
+  }
   const src = String(source || 'auto').slice(0, 40);
   if(!controllers.get(nome)?.browser?.isConnected?.()&&directScheduleEnabled()&&directVirtusScheduler.snapshot(nome).phase==='rest'){
     await activateOnce(nome,'direct_robe_due','automation');

@@ -291,7 +291,7 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
   return { stop: 'invalid_action' };
 }
 
-function createSellerSession(page, { clock = Date.now, wait = sleep, signal, deadlineAt }) {
+function createSellerSession(page, { clock = Date.now, wait = sleep, signal, deadlineAt, account }) {
   const origin = new URL(page.url()).origin;
   const fail = reason => Object.assign(new Error(reason), { reason });
   const remaining = () => Math.min(deadlineAt - clock(), interactionBudget.timeout(page, SESSION_LIMIT_MS, clock()));
@@ -323,6 +323,11 @@ function createSellerSession(page, { clock = Date.now, wait = sleep, signal, dea
       });
       guard();
       if (data.stop) throw Object.assign(fail(data.stop), { diagnostic: data.diagnostic });
+      if (action === 'scan' && account) {
+        try { await require('./robeListingHistory').observeLabels(account, data.labels, clock()); }
+        catch (error) { require('./stepLog').appendJSONL(account, 'robe', { step: 'listing_click_history_error', reason: String(error.code || error.message) }); }
+        guard();
+      }
       if (data.hoverPoint) await page.mouse.move(data.hoverPoint.x, data.hoverPoint.y);
       if (data.point) {
         guard();

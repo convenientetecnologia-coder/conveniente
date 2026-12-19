@@ -14,7 +14,7 @@ for (const random of [0, .6, .99999]) {
     const calls = [], rows = [];
     let condition = null;
     const context = {
-      fotoUploaded: false, fotoNome: 'fixture.png', fotoPath: 'fixture.png', page: {}, composePlan: null, nome: 'fixture', attId: 'test',
+      batchPolicy:require('./robeBatchPolicy'), serverConfig:{readServerConfigEffective:()=>({robe:{}})}, fotoUploaded: false, fotoNome: 'fixture.png', fotoPath: 'fixture.png', page: {}, composePlan: null, nome: 'fixture', attId: 'test',
       postingSize: 'G', pick: { usedScope: random === 0 ? 'root' : 'p' },
       pickRandomItemTitulo: size => {
         assert.equal(size, random === 0 ? null : 'p');
@@ -54,7 +54,7 @@ test('the actual successful path finishes the tail before Virtus sets work offli
   const b = source.indexOf('    // COMMIT no índice de fotos', a);
   const events = [], work = { offline: false }, main = {};
   const result = await vm.runInNewContext('(async()=>{' + source.slice(a, b) + ';return page;})()', {
-    page: work, postPublishSource: main, preserveCreatePageForHuman: false, published: true, postPublishIdResult: { ok: true },
+    batch: null, page: work, postPublishSource: main, preserveCreatePageForHuman: false, published: true, postPublishIdResult: { ok: true },
     nome: 'fixture', attId: 'test', accountBrowser: { __ctVirtusProxy: {} },
     postNavigation: true, postManagementRateLimited: false,
     robeNavigationFlow: { runStandaloneRoute: async page => { assert.equal(page, work); assert.equal(page.offline, false); events.push('tail'); } },
@@ -70,7 +70,7 @@ test('a page preserved for human intervention is neither navigated nor closed by
   const a = source.indexOf('    // Finish the optional work-tab tail'), b = source.indexOf('    // COMMIT no índice de fotos', a);
   const work = {};
   const result = await vm.runInNewContext('(async()=>{' + source.slice(a, b) + ';return page;})()', {
-    page: work, postPublishSource: {}, preserveCreatePageForHuman: true, published: true, postPublishIdResult: { humanRequired: true },
+    batch: null, page: work, postPublishSource: {}, preserveCreatePageForHuman: true, published: true, postPublishIdResult: { humanRequired: true },
     robeRailHandle: null, accountBrowser: {},
     postNavigation: true, postManagementRateLimited: false,
     robeNavigationFlow: { runStandaloneRoute: () => assert.fail('human page navigation') },

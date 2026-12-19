@@ -1484,11 +1484,39 @@
 
         <div class="srv-cfg-panel" data-srv-cfg-panel="robe">
           <div class="form-row">
-            <label>Robe — cooldown por postagem (mín / máx, em minutos)</label>
+            <label>Robe — cooldown após o lote (mín / máx, em minutos)</label>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
               <input type="number" id="srvCooldownMin" min="1" max="1440" step="1" />
               <input type="number" id="srvCooldownMax" min="1" max="1440" step="1" />
             </div>
+          </div>
+          <div class="form-row">
+            <label>Robe — anúncios por lote (mínimo / máximo)</label>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <input type="number" id="srvPostsPerBatchMin" min="1" max="10" step="1" value="2" />
+              <input type="number" id="srvPostsPerBatchMax" min="1" max="10" step="1" value="4" />
+            </div>
+            <div class="muted" style="margin-top:6px">Sorteia de 1 a 10 anúncios por turno, confirmando cada publicação antes da próxima. O cooldown começa ao terminar o lote. O V5 mantém as cidades da conta.</div>
+          </div>
+          <div class="form-row">
+            <label>Robe — janela para iniciar lotes (horário de São Paulo)</label>
+            <select id="srvPostingWindowEnabled"><option value="1">Usar janela de postagem</option><option value="0">Permitir lotes 24 horas</option></select>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
+              <label>Início<input type="time" id="srvPostingWindowStart" value="07:00" /></label>
+              <label>Fim<input type="time" id="srvPostingWindowEnd" value="21:30" /></label>
+            </div>
+            <div class="muted" style="margin-top:6px">Fora da janela não inicia lote novo. Um lote já iniciado pode concluir; esta janela não desliga o Virtus. Início maior que fim permite atravessar a meia-noite.</div>
+          </div>
+          <div class="form-row">
+            <label>Robe — preço do anúncio</label>
+            <select id="srvPriceEnabled"><option value="1">Sortear dentro da faixa</option><option value="0">Sempre R$ 0</option></select>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-top:8px">
+              <label>Mínimo (R$)<input type="number" id="srvPriceMin" min="0" max="1000000" step="1" value="0" /></label>
+              <label>Máximo (R$)<input type="number" id="srvPriceMax" min="0" max="1000000" step="1" value="80" /></label>
+              <label>Passo (R$)<input type="number" id="srvPriceStep" min="1" max="1000000" step="1" value="10" /></label>
+              <label>Peso do zero (%)<input type="number" id="srvPriceZeroWeight" min="0" max="100" step="1" value="35" /></label>
+            </div>
+            <div class="muted" style="margin-top:6px">O restante do peso é dividido igualmente entre os valores não zero. Se o mínimo for maior que zero, o sorteio é uniforme na faixa; o peso do zero não se aplica. Usa valores mínimo + passo sem ultrapassar o máximo.</div>
           </div>
           <div class="form-row">
             <label>Robe — tipo de trabalho</label>
@@ -1522,7 +1550,7 @@
               <option value="0">Não</option>
               <option value="1">Sim</option>
             </select>
-            <div class="muted" style="margin-top:6px;">Vale para postagem, ID e renovação, em navegadores separados do Virtus. Com Sim, monta o anúncio na rede e publica pelo celular; verifica o ID na rede e faz toda a confirmação pelo celular; prepara a renovação na rede e troca no último Renovar. Usa os celulares autorizados pelo CT, sem fallback para a rede normal. Com Não, as três etapas usam a rede normal. ID concluído e renovação fora do horário ou já concluída não abrem navegador.</div>
+            <div class="muted" style="margin-top:6px;">Vale para postagem, ID e renovação. Com Sim, essas tarefas usam o proxy 5G na pasta fixa da conta. O lote mantém o navegador e a reserva até concluir ou parar por falha de conexão ou intervenção necessária. Usa os celulares autorizados pelo CT, sem fallback para a rede normal. Com Não, as três etapas usam a rede normal. ID concluído e renovação fora do horário ou já concluída não abrem navegador.</div>
           </div>
           <div class="form-row">
             <label>Robe — títulos de itens</label>
@@ -1558,7 +1586,7 @@
               <label>Mínimo de itens<input type="number" id="srvPruneMin" min="1" step="1" value="1" /></label>
               <label>Máximo de itens<input type="number" id="srvPruneMax" min="1" step="1" value="4" /></label>
             </div>
-            <div class="muted" style="margin-top:6px;">Somente zero cliques: nunca exclui os de hoje. Ontem exige pelo menos 18 horas desde a publicação registrada; sem histórico, apenas após 12h de São Paulo. Anteontem ou mais antigos são elegíveis. As duas rotinas juntas usam no máximo 120 segundos após uma postagem confirmada. A renovação em massa abaixo mantém sua configuração própria.</div>
+            <div class="muted" style="margin-top:6px;">Somente zero cliques: nunca exclui os de hoje. Ontem exige pelo menos 18 horas desde a publicação registrada; sem histórico, apenas após 12h de São Paulo. Anteontem ou mais antigos são elegíveis. As duas rotinas juntas usam no máximo 10 minutos ao final de um lote com publicação confirmada. A renovação em massa abaixo mantém sua configuração própria.</div>
           </div>
           <div class="form-row">
             <label>Renovar classificados com cliques (Pós-Robe)</label>
@@ -1568,7 +1596,7 @@
               <label>Mínimo de itens<input type="number" id="srvEngagedMin" min="1" step="1" value="1" /></label>
               <label>Máximo de itens<input type="number" id="srvEngagedMax" min="1" step="1" value="3" /></label>
             </div>
-            <div class="muted" style="margin-top:6px;">Somente anúncios com pelo menos 1 clique, quando o Facebook liberar Renovar no menu. A data do card e o contador local não impedem uma renovação liberada pela plataforma. As duas rotinas juntas usam no máximo 120 segundos após uma postagem confirmada. A renovação em massa abaixo mantém sua configuração própria.</div>
+            <div class="muted" style="margin-top:6px;">Somente anúncios com pelo menos 1 clique, quando o Facebook liberar Renovar no menu. A data do card e o contador local não impedem uma renovação liberada pela plataforma. As duas rotinas juntas usam no máximo 10 minutos ao final de um lote com publicação confirmada. A renovação em massa abaixo mantém sua configuração própria.</div>
           </div>
           <div class="form-row">
             <label>Renovação de classificados</label>
@@ -1697,6 +1725,18 @@
       const memProvSpikeEl = box.querySelector('#srvMemProvisionSpike');
       let workerDivisorSupported = false;
       const workModeEl = box.querySelector('#srvRobeWorkMode');
+      const batchMinEl = box.querySelector('#srvPostsPerBatchMin');
+      const batchMaxEl = box.querySelector('#srvPostsPerBatchMax');
+      const postingEnabledEl = box.querySelector('#srvPostingWindowEnabled');
+      const postingStartEl = box.querySelector('#srvPostingWindowStart');
+      const postingEndEl = box.querySelector('#srvPostingWindowEnd');
+      const priceEnabledEl = box.querySelector('#srvPriceEnabled');
+      const priceMinEl = box.querySelector('#srvPriceMin');
+      const priceMaxEl = box.querySelector('#srvPriceMax');
+      const priceStepEl = box.querySelector('#srvPriceStep');
+      const priceZeroEl = box.querySelector('#srvPriceZeroWeight');
+      const minutesToTime = minute => String(Math.floor(minute / 60)).padStart(2, '0') + ':' + String(minute % 60).padStart(2, '0');
+      const timeToMinutes = value => { const p = String(value).match(/^(\d{2}):(\d{2})$/); return p ? Number(p[1]) * 60 + Number(p[2]) : NaN; };
       const publishWithProxyEl = box.querySelector('#srvPublishWithProxy');
       const postManagementFields = Object.fromEntries([['pruneZeroClicks', 'Prune'], ['renewEngaged', 'Engaged']].map(([kind, id]) => [kind, {
         enabled: box.querySelector(`#srv${id}Enabled`), chance: box.querySelector(`#srv${id}Chance`),
@@ -1902,6 +1942,16 @@
         const net = (cfg && cfg.networkRotation) ? cfg.networkRotation : {};
         const daily = (cfg && cfg.dailyWindow) ? cfg.dailyWindow : {};
         cdMinEl.value = Number(robe.cooldownMinMinutes || 60);
+        batchMinEl.value = robe.postsPerBatchMin ?? 2;
+        batchMaxEl.value = robe.postsPerBatchMax ?? 4;
+        postingEnabledEl.value = robe.postingWindow?.enabled === false ? '0' : '1';
+        postingStartEl.value = minutesToTime(robe.postingWindow?.startMinute ?? 420);
+        postingEndEl.value = minutesToTime(robe.postingWindow?.endMinute ?? 1290);
+        priceEnabledEl.value = robe.price?.enabled === false ? '0' : '1';
+        priceMinEl.value = robe.price?.min ?? 0;
+        priceMaxEl.value = robe.price?.max ?? 80;
+        priceStepEl.value = robe.price?.step ?? 10;
+        priceZeroEl.value = robe.price?.zeroWeightPercent ?? 35;
         cdMaxEl.value = Number(robe.cooldownMaxMinutes || 120);
         if (netRotateEnabledEl) netRotateEnabledEl.value = net.enabled === true ? '1' : '0';
         if (netRotateMinEl) netRotateMinEl.value = Number(net.intervalMinMinutes || 300);
@@ -2402,6 +2452,10 @@
             robe: {
               cooldownMinMinutes: cooldownMin,
               cooldownMaxMinutes: cooldownMax,
+              postsPerBatchMin: Number(batchMinEl.value),
+              postsPerBatchMax: Number(batchMaxEl.value),
+              postingWindow: { enabled: postingEnabledEl.value === '1', startMinute: timeToMinutes(postingStartEl.value), endMinute: timeToMinutes(postingEndEl.value) },
+              price: { enabled: priceEnabledEl.value === '1', min: Number(priceMinEl.value), max: Number(priceMaxEl.value), step: Number(priceStepEl.value), zeroWeightPercent: Number(priceZeroEl.value) },
               workMode: (() => {
                 const wm = String((workModeEl && workModeEl.value) || 'v3_pmg');
                 if (wm === 'v5_accounts' || wm === 'v4_bairros' || wm === 'v3_pmg' || wm === 'v2_auto') return wm;

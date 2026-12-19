@@ -170,7 +170,7 @@ function rebuildCycleForCity(idx, cityKey, allLocs) {
   @param {string} cidade
   @returns {Promise<{ok:true, cidadeKey:string, location:string}|{ok:false,error:string}>}
 */
-async function nextLocationForScope(cidade, { scopeId = '', neighborhoodId = '', locations = null, exclude = [] } = {}) {
+async function nextLocationForScope(cidade, { scopeId = '', neighborhoodId = '', locations = null, exclude = [], history = null, random = Math.random } = {}) {
   return _serialize(async () => {
     const cityKey = buildScopeKey(cidade, scopeId || (neighborhoodId ? `bairro_${neighborhoodId}` : ''));
     if (!cityKey) return { ok: false, error: 'cidade_invalida' };
@@ -184,6 +184,10 @@ async function nextLocationForScope(cidade, { scopeId = '', neighborhoodId = '',
     const excluded = new Set(exclude);
     if (sourceLocs.every(location => excluded.has(location))) {
       return { ok: false, error: 'sem_localizacoes_na_tentativa' };
+    }
+    if (Array.isArray(history)) {
+      const location = require('./robeListingHistory').chooseLocation(sourceLocs.filter(l => !excluded.has(l)), cidade, history, { random });
+      return { ok: true, cidadeKey: cityKey, location, selection: 'account_clicks_80_20' };
     }
 
     // Necessita reconstruir?
@@ -316,6 +320,7 @@ async function snapshot(cidade) {
 }
 
 module.exports = {
+  auditFailure: logBadLocation,
   nextLocationForScope,
   nextLocationForCity,
   confirmUsedForScope,

@@ -5,6 +5,7 @@ const path = require("path");
 const os = require("os");
 const utils = require("./utils.js");
 const postSettings = require("./marketplacePostSettings");
+const batchPolicy = require("./robeBatchPolicy");
 
 const CONFIG_PATH = path.join(__dirname, "..", "dados", "server_runtime_config.json");
 const LAST_GOOD_PATH = path.join(__dirname, "..", "dados", "server_runtime_config.last-good.json");
@@ -197,6 +198,7 @@ const DEFAULTS = Object.freeze({
     postsPerHourMax: 3.4,
     cooldownMinMinutes: 60,
     cooldownMaxMinutes: 120,
+    ...batchPolicy.DEFAULTS,
     workMode: "v3_pmg",
     v4NeighborhoodDirectedPercent: 90,
     v4ExactNeighborhoodPercent: 90,
@@ -740,6 +742,7 @@ function buildNormalizedConfig(raw, { totalMemMB = getTotalMemMB(), source = "de
       postsPerHourMax: Number(Math.max(postsPerHourMin, postsPerHourMax).toFixed(3)),
       cooldownMinMinutes,
       cooldownMaxMinutes,
+      ...batchPolicy.normalize(robe),
       workMode,
       v4NeighborhoodDirectedPercent,
       v4ExactNeighborhoodPercent,
@@ -948,6 +951,7 @@ function validateServerConfigPayload(payload) {
     }
   }
   if (robe) {
+    errors.push(...batchPolicy.validationErrors(robe, existingRaw.robe));
     const iFields = ["windowStartMin", "windowEndMin", "dailyHoursMin", "dailyHoursMax", "priorityBandMinHour", "priorityBandMaxHour", "cooldownMinMinutes", "cooldownMaxMinutes"];
     for (const f of iFields) {
       if (robe[f] !== undefined) {
@@ -1184,7 +1188,7 @@ function validateServerConfigPayload(payload) {
     virtus: { ...DEFAULTS.virtus, ...(existingRaw.virtus || {}), ...(virtus || {}) },
     robe: {
       ...DEFAULTS.robe, ...(existingRaw.robe || {}), ...(robe || {}),
-      ...Object.fromEntries(["pruneZeroClicks", "renewEngaged"].map(kind => [kind, {
+      ...Object.fromEntries(["pruneZeroClicks", "renewEngaged", "postingWindow", "price"].map(kind => [kind, {
         ...DEFAULTS.robe[kind], ...existingRaw.robe?.[kind], ...robe?.[kind]
       }]))
     },
@@ -1299,6 +1303,10 @@ function writeServerConfigAtomic({ payload, updatedBy = "unknown" } = {}) {
       postsPerHourMax: v.normalized.robe.postsPerHourMax,
       cooldownMinMinutes: v.normalized.robe.cooldownMinMinutes,
       cooldownMaxMinutes: v.normalized.robe.cooldownMaxMinutes,
+      postsPerBatchMin: v.normalized.robe.postsPerBatchMin,
+      postsPerBatchMax: v.normalized.robe.postsPerBatchMax,
+      postingWindow: v.normalized.robe.postingWindow,
+      price: v.normalized.robe.price,
       workMode: v.normalized.robe.workMode,
       v4NeighborhoodDirectedPercent: v.normalized.robe.v4NeighborhoodDirectedPercent,
       v4ExactNeighborhoodPercent: v.normalized.robe.v4ExactNeighborhoodPercent,

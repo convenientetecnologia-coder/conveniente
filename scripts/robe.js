@@ -26,6 +26,9 @@ const { createPublishedHistoryStore } = require('./publishedHistory.js');
 const robeNavigationFlow = require('./robeNavigationFlow.js');
 const anuncioFlow = require('./anuncioFlow.js');
 const flowAlertFlags = require('./flowAlertFlags.js');
+const batchPolicy = require('./robeBatchPolicy');
+const listingHistory = require('./robeListingHistory');
+const activeBatches = new Set();
 const {
   safeClosePage,
   isPrimaryWorkPage,
@@ -2121,7 +2124,7 @@ async function scheduleRobeV2Regeneration({ reason = 'low_queue', wait = false }
   return { ok: true, queued: true };
 }
 
-async function pickPostingSlotForRunV2(nome) {
+async function pickPostingSlotForRunV2(nome, { batch = null } = {}) {
   const cfg = serverConfig.readServerConfigEffective();
   const robeCfg = (cfg && cfg.robe) ? cfg.robe : {};
   const countryId = getRobeQueueCountryId(cfg);
@@ -2151,7 +2154,7 @@ async function pickPostingSlotForRunV2(nome) {
   });
   if(workMode==='v5_accounts'){
     const v5=require('./robeV5');let accounts=await v5.roster({fresh:true}),recoveryCity=accounts.includes(nome)?null:await v5.recoveryCity(nome,cfg),selected=null,expired=false;
-    const take=state=>{if(state.meta?.configSig!==expectedSig)return state;selected=v5.take(state,cfg,accounts,nome,{recoveryCity});expired=Number(state.planValidUntil||0)<=Date.now();state.queue=Object.values(state.v5.pools||{}).flatMap(p=>p.pending);return state;};
+    const take=state=>{if(state.meta?.configSig!==expectedSig)return state;selected=v5.take(state,cfg,accounts,nome,{recoveryCity,batch});expired=Number(state.planValidUntil||0)<=Date.now();state.queue=Object.values(state.v5.pools||{}).flatMap(p=>p.pending);return state;};
     await withRobeV2QueueLock(take);
     if(!selected){await scheduleRobeV2Regeneration({reason:'v5_plan_required',wait:true});accounts=await v5.roster({fresh:true});recoveryCity=accounts.includes(nome)?null:await v5.recoveryCity(nome,cfg);await withRobeV2QueueLock(take);}
     if(!selected)throw Error('robe_v5_plan_unavailable');
@@ -3147,25 +3150,23 @@ async function preencherTitulo(page, titulo) {
   if (String(val || '').trim() !== String(titulo).trim()) throw new Error('Falha ao conferir Título (value diferente).');
 }
 
-// Preenche Preço 0 e confere; Avançar/Publicar ficam após Localização.
-async function preencherPreco(page) {
+// Preenche Preço sorteado e confere; Avançar/Publicar ficam após Localização.
+async function preencherPreco(page, price = 0) {
+  if (!Number.isSafeInteger(price) || price < 0) throw Error('robe_price_invalid');
+  const matches = value => {
+    const txt = String(value || '').replace(/R\$|\s/g, '').trim();
+    const parsed = Number(txt.replace(/\./g, '').replace(',', '.'));
+    return /\d/.test(txt) && Number.isFinite(parsed) && parsed === price;
+  };
   const inp = await findInputByLabel(page, 'Preço', 7000);
   if (!inp) throw new Error('Campo Preço não localizado.');
   await inp.click({ clickCount: 3 });
   await require('./uiCadence').pause(page, 120, 220);
-  await robeNavigationFlow.typeText(page, inp, '0', {
-    valueMatches: value => {
-      const digits = String(value || '').replace(/\D/g, '');
-      return !!digits && !/[1-9]/.test(digits);
-    }
-  });
+  await robeNavigationFlow.typeText(page, inp, String(price), { valueMatches: matches });
   await require('./uiCadence').pause(page, 100, 180);
   await require('./uiCadence').pause(page, 200, 320);
   const val = await page.evaluate(el => el.value, inp);
-  const txt = String(val || '').trim();
-  const onlyDigits = txt.replace(/\D/g, '');
-  const ok = !!txt && !!onlyDigits && !/[1-9]/.test(onlyDigits);
-  if (!ok) throw new Error(`Preço não ficou "0" (value="${val}").`);
+  if (!matches(val)) throw new Error(`Preço não ficou "${price}" (value="${val}").`);
 }
 
 async function preencherDescricaoItem(page, expectedDescription = null) {
@@ -3282,6 +3283,11 @@ async function preencherLocalizacao(page, cidade, locationScope = null, { nome, 
 
   const visited = new Set();
   const scopeOptions = buildLocaisScopeOptions(locationScope);
+  let history = null;
+  if (nome) {
+    try { history = await listingHistory.store(nome).read(); }
+    catch (error) { stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'listing_history_read_error', reason: String(error.code || error.message) }); }
+  }
   const locationReadiness = require('./robeLocationReadiness');
   const cadence = require('./uiCadence');
   const budget = require('./interactionBudget');
@@ -3304,18 +3310,22 @@ async function preencherLocalizacao(page, cidade, locationScope = null, { nome, 
       }
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'location_candidate_skipped',
         city: cidade, location, source, candidateNumber: visited.size, reason: option.reason });
+      locais.auditFailure?.(cidade, location, option.reason);
     } finally { await input.dispose(); }
     await cadence.pause(page, 120);
     return null;
   }
   // Try the scoped queue, then the whole city. Keep time to verify the city
   // name itself if several suggestions in the queue are unavailable.
-  const pools = scopeOptions ? [scopeOptions, null] : [null];
+  // Once a city has measured clicks, the 80/20 split considers its whole
+  // location pool; a preselected neighborhood cannot hide the winning group.
+  const cityHasEngagement = (listingHistory.engagedLocations?.(history || [], cidade)?.size || 0) > 0;
+  const pools = scopeOptions && !cityHasEngagement ? [scopeOptions, null] : [null];
   for (const pool of pools) {
     while (visited.size < 20 && (visited.has(cidade) || budget.timeout(page, 120_000) === 120_000)) {
       const suggestion = pool
-        ? await locais.nextLocationForScope(cidade, { ...pool, exclude: visited })
-        : await locais.nextLocationForCity(cidade, { exclude: visited });
+        ? await locais.nextLocationForScope(cidade, { ...pool, exclude: visited, history })
+        : await locais.nextLocationForCity(cidade, { exclude: visited, history });
       if (!suggestion.ok || !suggestion.location || visited.has(suggestion.location)) break;
       const result = await tryLocation(suggestion.location, pool ? locationScope : null, pool ? 'scope_queue' : 'city_queue');
       if (result) return result;
@@ -3774,7 +3784,9 @@ async function openCreateItemPageRobust(browser, nome, coords, baseAttId, eviden
         if (/gateway_proxy_required:/i.test(em)) throw e;
       }
       stepLog.appendJSONL(nome, 'robe', { attempt: baseAttId, step: 'goto_create', try: attempt });
-      if (attempt <= 2 && evidence.preNavigation !== false) {
+      if (attempt <= 2 && evidence.batchContinue) {
+        evidence.route = await robeNavigationFlow.continueBatch(p, { onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: baseAttId, ...row }) });
+      } else if (attempt <= 2 && evidence.preNavigation !== false) {
         evidence.route = await robeNavigationFlow.prePublish(p, {
           onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: baseAttId, ...row })
         });
@@ -4455,6 +4467,80 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
  * - Minimização suave apenas desta aba (após anti-detect).
  */
 async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], photoDeletePolicy = 'after_all_working_posted') {
+  const config = serverConfig.readServerConfigEffective().robe;
+  if (!batchPolicy.windowOpen(config)) return { ok: false, skipped: true, reason: 'posting_window_closed', published: false };
+  if (activeBatches.has(nome)) return { ok: false, skipped: true, reason: 'batch_already_active', published: false };
+  const manifest = await manifestStore.read(nome);
+  if (!manifest?.fp || !manifest?.cookies) return { ok: false, error: 'incomplete_manifest' };
+  const hold = Math.max(Number(manifest.robeCooldownUntil) || 0, require('./marketplaceIdentityState').holdUntil(manifest));
+  if (hold > Date.now() + 5000) return { ok: false, skipped: true, reason: 'cooldown', published: false };
+  if (hold > Date.now()) await sleep(hold - Date.now() + 300);
+  const count = batchPolicy.drawCount(config);
+  const batchId = stepLog.attemptId();
+  let rail = null, started = false;
+  const context = { accountBrowser: browser, rail: null, routing: { cities: [] }, page: null, deadlineAt: Infinity };
+  const emit = row => stepLog.appendJSONL(nome, 'robe', { batchId, ...row });
+  if (activeBatches.has(nome)) return { ok: false, skipped: true, reason: 'batch_already_active', published: false };
+  activeBatches.add(nome);
+  try {
+    if (require('./mobilePublishProxy').readSettings().enabled === true) {
+      rail = await require('./robeRail').openRobeRail({ nome, liveBrowser: browser, purpose: 'publish', batchSize: count });
+      context.rail = rail; browser = rail.browser;
+    }
+    if (!batchPolicy.windowOpen(serverConfig.readServerConfigEffective().robe)) return { ok: false, skipped: true, reason: 'posting_window_closed_after_admission', published: false };
+    const state = rail?.operationSnapshot?.();
+    if (state && state.batchSize !== count) return { ok: false, skipped: true, reason: 'proxy_batch_admission_reconciled', published: false };
+    const authorized = state?.absoluteDeadline ? state.absoluteDeadline * 1000 - 5000 : Infinity;
+    context.deadlineAt = Math.min(Date.now() + batchPolicy.batchBudgetMs(count), authorized);
+    emit({ step: 'robe_batch_start', target: count, budgetMs: context.deadlineAt - Date.now(), proxy: !!rail });
+    const result = await batchPolicy.executeBatch({
+      count, onEvent: emit,
+      shouldStop: async () => {
+        if (!browser.isConnected?.()) return 'browser_disconnected';
+        if (Date.now() >= context.deadlineAt) return 'batch_watchdog';
+        const current = await manifestStore.read(nome);
+        const blocked = require('./accountSecurityGate').fromFlags(current?.accountFlags);
+        if (blocked) return 'account_security:' + blocked;
+        if (require('./marketplaceIdentityState').holdUntil(current || {}) > Date.now()) return 'identity_review_24h';
+        if (rail?.operationSnapshot?.()?.healthy === false) return 'proxy_unhealthy';
+        const store = require('./fileStore');
+        const desired = store.readJsonSafe(store.desiredPath, { perfis: {} }).perfis?.[nome];
+        if (desired?.humanHold || desired?.active === false) return 'profile_paused';
+        return null;
+      },
+      between: async () => {
+        if (context.page && !context.page.isClosed?.()) await require('./uiCadence').pause(context.page, 2500, 5000);
+      },
+      publish: async ({ index, last }) => {
+        rail?.beginPublication(index + 1);
+        started = true;
+        const result = await startRobeItem(browser, nome, robePauseMs, workingNames, photoDeletePolicy, {
+          ...context, index, count, last, onPage: page => { context.page = page; }
+        });
+        if (result?.published && result.city) context.routing.cities.push(result.city);
+        return result;
+      }
+    });
+    emit({ step: 'robe_batch_done', target: count, publishedCount: result.publishedCount, partial: result.partial, reason: result.reason });
+    return result;
+  } finally {
+    try {
+      if (started) {
+        const min = Number(config.cooldownMinMinutes) || 60, max = Math.max(min, Number(config.cooldownMaxMinutes) || 120);
+        const pause = robePauseMs >= 15000 ? robePauseMs : (min + Math.floor(Math.random() * (max - min + 1))) * 60000;
+        await manifestStore.update(nome, m => {
+          m.robeCooldownUntil = Math.max(Number(m.robeCooldownUntil) || 0, Date.now() + pause, require('./marketplaceIdentityState').holdUntil(m));
+          return m;
+        });
+      }
+    } finally {
+      try { if (rail) await rail.destroy(); else if (context.page && !context.page.isClosed?.()) await closeAccountWorkPage(context.accountBrowser, context.page); }
+      finally { activeBatches.delete(nome); }
+    }
+  }
+}
+
+async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], photoDeletePolicy = 'after_all_working_posted', batch = null) {
   let limitPostingHit = false;
   let page = null;
   let robeRailHandle = null;
@@ -4507,6 +4593,9 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
 
   let perfilPath, manifest;
   let postPublishIdResult = null;
+  let confirmedListingId = null;
+  let dialogHandler = null;
+  let photoCommitted = false;
 
   try {
     // Leitura do manifest via manifestStore (com retry e tolerância)
@@ -4538,7 +4627,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     // Cooldown: espera curto se faltar pouco; aborta sem mexer no cooldown se faltar muito
     const now = Date.now();
     const leftMs = Math.max(manifest.robeCooldownUntil||0,require('./marketplaceIdentityState').holdUntil(manifest,now)) - now;
-    if (leftMs > 0) {
+    if (!batch && leftMs > 0) {
       if (leftMs <= 5000) {
         await sleep(leftMs + 300);
       } else {
@@ -4551,7 +4640,10 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       }
     }
 
-    if (require('./mobilePublishProxy').readSettings().enabled === true) {
+    if (batch) {
+      accountBrowser = batch.accountBrowser;
+      robeRailHandle = batch.rail;
+    } else if (require('./mobilePublishProxy').readSettings().enabled === true) {
       try {
         accountBrowser = browser;
         robeRailHandle = await require('./robeRail').openRobeRail({
@@ -4580,7 +4672,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     let postingSize = null;
     if (robeWorkModeEarly === 'v3_pmg' || robeWorkModeEarly === 'v4_bairros' || robeWorkModeEarly === 'v5_accounts') {
       try {
-        const slot = await pickPostingSlotForRunV2(nome);
+        const slot = await pickPostingSlotForRunV2(nome, { batch: batch?.routing });
         cidadePerfil = slot && slot.city ? String(slot.city) : null;
         postingSize = slot && slot.size ? String(slot.size).toUpperCase() : null;
         postingLocationScope = slot && slot.scope ? {
@@ -4661,14 +4753,15 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     }
 
     postFlowStarted = true;
-    const routeEvidence = { preNavigation };
-    const cycleDeadline = Date.now() + BUDGET_TOTAL_MS;
+    const routeEvidence = { preNavigation, batchContinue: !!batch?.index };
+    const cycleDeadline = Math.min(Date.now() + BUDGET_TOTAL_MS, batch?.deadlineAt || Infinity);
     const interactionBudget = require('./interactionBudget');
     routeEvidence.cycleDeadline = cycleDeadline;
     routeEvidence.watchWorkPage = work => {
       interactionBudget.setPageDeadline(work, cycleDeadline);
       workPages.add(work);
       currentWorkPage = work;
+      if (batch) { batch.page = work; batch.onPage?.(work); }
     };
     cycleTimer = setTimeout(() => {
       try { stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'robe_cycle_watchdog', published }); } catch {}
@@ -4736,7 +4829,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     --- PATCH FIM --- */
 
     // Captura possíveis diálogos
-    page.on('dialog', async dlg => {
+    dialogHandler = async dlg => {
       try {
         const t = dlg.type && dlg.type();
         const m = (dlg.message && dlg.message()) || '';
@@ -4747,7 +4840,8 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
           await dlg.dismiss().catch(()=>{});
         }
       } catch {}
-    });
+    };
+    page.on('dialog', dialogHandler);
 
     // Interceptação de recursos — NUNCA bloquear assets nem usar setRequestInterception
     // Marketplace create/posting: NÃO bloquear NENHUM asset. Mantém patchPage limpo.
@@ -5013,8 +5107,9 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       price: async () => {
         // PREÇO
         await waitBeforeComposeAction(composePlan, 'before_price', { nome, attId, page });
-        await preencherPreco(page);
-        stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'price_ok', value: '0' });
+        const price = batchPolicy.drawPrice(serverConfig.readServerConfigEffective().robe);
+        await preencherPreco(page, price);
+        stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'price_ok', value: price });
         completedFields.add('price');
       },
       category: async () => {
@@ -5150,6 +5245,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     for (let i = 0; i < 2 && !published; i++) {
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'publish_try_race', try: i+1 });
       pubRes = await publishAndWatch(page, titulo, nome, { watchOverlayMs: 12000 });
+      if (pubRes?.ok && pubRes.listingId) confirmedListingId = String(pubRes.listingId);
       if (pubRes?.stopAttempt) {
         stepLog.appendJSONL(nome, 'robe', {attempt:attId,step:'publish_not_clicked',reason:pubRes.reason});
         throw new Error(pubRes.publishClicked === true ? 'publish_not_confirmed' : 'publish_click_unconfirmed');
@@ -5217,6 +5313,27 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
 
     const publishedAt = Date.now();
     stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'publish_ok', publishedAt });
+    if (batch) {
+      // Publication has its own 20-minute watchdog. Confirmed post phases use
+      // their existing long ceilings inside the separately authorized batch.
+      clearTimeout(cycleTimer);
+      for (const work of workPages) require('./interactionBudget').setPageDeadline(work, batch.deadlineAt);
+    }
+    try {
+      const recorded = await listingHistory.store(nome).record({ title: titulo, city: cidadePerfil, location: localUsada,
+        size: photoSize, publishedAt, listingId: confirmedListingId });
+      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'listing_history_saved', ...recorded });
+    } catch (error) {
+      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'listing_history_write_error', reason: String(error.code || error.message) });
+    }
+    if (batch) {
+      if (fotoNome) {
+        await fotos.markPostedAndMaybeDelete(nome, fotoNome, Array.isArray(workingNames) ? workingNames.slice() : [], photoDeletePolicy);
+        photoCommitted = true;
+      }
+      await manifestStore.update(nome, m => { m.ultimaPostagemRobe = publishedAt; return m; });
+      await robeRailHandle?.confirmPublication?.();
+    }
     let publicationHistorySaved = false;
     try {
       const recorded = await createPublishedHistoryStore(nome).record(titulo, publishedAt);
@@ -5271,10 +5388,10 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         });
       }
       // Não inicia outra etapa quando o ID exige intervenção ou falhou.
-      const blockAfterId = postPublishIdResult && (postPublishIdResult.marketplacePhoneConfirm === true || postPublishIdResult.humanRequired === true || postPublishIdResult.ok === false);
+      const blockAfterId = postPublishIdResult && (postPublishIdResult.marketplacePhoneConfirm === true || postPublishIdResult.humanRequired === true || postPublishIdResult.ok === false || batch && postPublishIdResult.marked === true);
       if (blockAfterId) stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_renew', skipped: true, reason: 'id_not_completed' });
       // O gate de horário da renovação roda antes de abrir o navegador isolado.
-      if (!blockAfterId) {
+      if (!blockAfterId && (!batch || batch.last)) {
         try {
           await robePostPublishRenew.runRobeAutoRenewSafe({
             page,
@@ -5286,7 +5403,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       }
       if (postPublishIdResult && postPublishIdResult.marketplacePhoneConfirm === true) {
         stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_anuncio', skipped: true, reason: 'marketplace_phone_confirm' });
-      } else {
+      } else if ((!batch || batch.last) && !blockAfterId) {
         try {
           const deadline = Date.now() + (anuncioFlow.BUDGET_TOTAL_MS || (15 * 60 * 1000));
           const runAnuncio = work => anuncioFlow.runAuto({ page: work, nome, deadlineAt: deadline });
@@ -5323,10 +5440,20 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_anuncio', skipped: true, reason: 'page_gone' });
     }
 
+    if (batch && published && !preserveCreatePageForHuman && page && postPublishIdResult?.ok !== false && !postPublishIdResult?.humanRequired && !postPublishIdResult?.marked) {
+      // A confirmed item returns to the seller screen before the next form.
+      const seller = require('./marketplaceSellerSession');
+      if (!seller.sellingUrl(page.url())) {
+        await require('./uiCadence').pause(page, 1500, 2500);
+        await page.goto('https://www.facebook.com/marketplace/you/selling', { waitUntil: 'domcontentloaded', timeout: 120000 });
+      }
+      try { stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'listing_click_history_observed', ...await listingHistory.refreshFromPage(page, nome) }); }
+      catch (error) { stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'listing_click_history_error', reason: String(error.code || error.message) }); }
+    }
     let postManagementRateLimited = false;
-    if (published && page && page !== postPublishSource && !preserveCreatePageForHuman &&
+    if ((!batch || batch.last && !postPublishIdResult?.marked) && published && page && page !== postPublishSource && !preserveCreatePageForHuman &&
         postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
-      const deadlineAt = Math.min(cycleDeadline, Date.now() + SESSION_LIMIT_MS);
+      const deadlineAt = Math.min(batch?.deadlineAt || cycleDeadline, Date.now() + SESSION_LIMIT_MS);
       const postConfig = serverConfig.readServerConfigEffective().robe;
       for (const [kind, run, prefix] of [
         ['pruneZeroClicks', pruneZeroClicks, 'prune_zero_clicks'],
@@ -5357,7 +5484,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     }
 
     // Finish the optional work-tab tail before checkVirtus makes Aba 1 offline.
-    if (postNavigation && !postManagementRateLimited && !preserveCreatePageForHuman && published && page && page !== postPublishSource && postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
+    if ((!batch || batch.last && !postPublishIdResult?.marked) && postNavigation && !postManagementRateLimited && !preserveCreatePageForHuman && published && page && page !== postPublishSource && postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
       try {
         await robeNavigationFlow.runStandaloneRoute(page, {
           onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row })
@@ -5366,11 +5493,11 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'navigation_warning', reason: 'post_publish_route_incomplete', cause: String(error.code || error.name || 'navigation_failed') });
       }
     }
-    if(published&&robeRailHandle?.withStage&&accountBrowser?.__ctVirtusProxy){
+    if((!batch||batch.last)&&published&&robeRailHandle?.withStage&&accountBrowser?.__ctVirtusProxy){
       try{const visit=await robeRailHandle.checkVirtus(accountBrowser.__ctVirtusProxy);stepLog.appendJSONL(nome,'robe',{step:'post_publish_virtus',...visit});}
       catch(error){stepLog.appendJSONL(nome,'robe',{step:'post_publish_virtus',ok:false,error:String(error.message||error)});}
     }
-    if (!preserveCreatePageForHuman) {
+    if (!batch && !preserveCreatePageForHuman) {
       try { if (page !== postPublishSource) await closeAccountWorkPage(accountBrowser, page); } catch {}
       page = null;
     }
@@ -5378,7 +5505,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     // COMMIT no índice de fotos — somente após confirmação de publicação
     if (published) {
       try {
-        if (fotoNome) {
+        if (fotoNome && !photoCommitted) {
           const allWorkingProfiles = Array.isArray(workingNames) ? workingNames.slice() : [];
           await fotos.markPostedAndMaybeDelete(nome, fotoNome, allWorkingProfiles, photoDeletePolicy);
         }
@@ -5547,12 +5674,13 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       if (fotoNome) await fotos.releaseReservation(nome, fotoNome);
     } catch {}
 
-    return { ok: false, error: errMsg, retryable: isMarketplaceRateLimit, errorCode: isMarketplaceRateLimit ? MARKETPLACE_RATE_LIMIT_ERR : null, chromeSick: (e && e.CHROME_SICK === true) || isChromeProtocolSickError(errMsg), log: stepLogArr };
+    return { ok: false, published, city: cidadePerfil, postPublishId: postPublishIdResult, error: errMsg, retryable: isMarketplaceRateLimit, errorCode: isMarketplaceRateLimit ? MARKETPLACE_RATE_LIMIT_ERR : null, chromeSick: (e && e.CHROME_SICK === true) || isChromeProtocolSickError(errMsg), log: stepLogArr };
 
   } finally {
     clearTimeout(cycleTimer);
     for (const work of workPages) require('./interactionBudget').clearPageDeadline(work);
-    if (robeRailHandle) {
+    if (dialogHandler) for (const work of workPages) work.removeListener?.('dialog', dialogHandler);
+    if (robeRailHandle && !batch) {
       try { await robeRailHandle.destroy(); } catch {}
       robeRailHandle = null;
     }
@@ -5593,7 +5721,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       // Cooldown padrão: Sempre após post (sucesso ou erro), aplica 25–50min. NUNCA penalidade/backoff especial.
       // Exceção: abortedByCooldown => não alterar (cooldown já estava ativo).
       try {
-        if (!abortedByCooldown && !abortedByClose && !cooldownApplied && !limitPostingHit) {
+        if (!batch && !abortedByCooldown && !abortedByClose && !cooldownApplied && !limitPostingHit) {
           const pause = robePauseMsSafe > 0 ? robePauseMsSafe : ((25 + Math.floor(Math.random() * 26)) * 60 * 1000);
           await manifestStore.update(nome, m => {
             m.robeCooldownUntil = Math.max(Date.now()+pause,require('./marketplaceIdentityState').holdUntil(m));
@@ -5610,7 +5738,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
           await logIssue(nome, 'robe_error', 'beforeunload dialog detectado; fechamento forçado');
       } catch {}
 
-      if (page) {
+      if (page && !batch) {
         try {
           if (page !== postPublishSource) {
             if (accountBrowser) await closeAccountWorkPage(accountBrowser, page);
@@ -5620,14 +5748,15 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         } catch {}
       }
       // Varredura final anti-fantasma (retries de create que sobraram)
-      try { await sweepAboutBlankPages(browser, { keepPage: null, nome }); } catch {}
+      if (!batch) try { await sweepAboutBlankPages(browser, { keepPage: null, nome }); } catch {}
 
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'end', success: !!published });
       logger.info(`[ROBE][startRobe] FIM: ${published ? 'success' : 'fail'}`, { nome, published, logs: stepLogArr });
     }
   }
 
-  return { ok: published, log: stepLogArr, postPublishId: postPublishIdResult };
+  return { ok: published, published, city: cidadePerfil, log: stepLogArr, postPublishId: postPublishIdResult,
+    batchStop: preserveCreatePageForHuman || postPublishIdResult?.humanRequired || postPublishIdResult?.marked || postPublishIdResult?.ok === false ? 'id_or_human_required' : null };
 }
 
 // --------------------------------------------------

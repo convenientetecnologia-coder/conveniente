@@ -75,7 +75,7 @@ async function recoveryCity(nome,cfg){
  const remembered=readState().v5?.plan?.remembered?.[nome]||[];
  return [identity.city,man.lastRobeSubmission?.city,...remembered,...cities.slice().sort((a,b)=>b.weight-a.weight).map(c=>c.id)].map(planner.key).find(id=>valid.has(id))||null;
 }
-function take(state,cfg,accounts,nome,{recoveryCity:probeCity=null}={}){
+function take(state,cfg,accounts,nome,{recoveryCity:probeCity=null,batch=null}={}){
  const plan=reconcile(state,cfg,accounts),recovery=!!probeCity&&!plan.assignments[nome]?.length;
  const allowed=recovery&&plan.cities.some(c=>c.id===probeCity)?[probeCity]:plan.assignments[nome];
  if(!allowed?.length)throw Error('robe_v5_account_not_eligible');
@@ -90,10 +90,31 @@ function take(state,cfg,accounts,nome,{recoveryCity:probeCity=null}={}){
  const rates=available.map(id=>cities.get(id).weight/Math.max(1,cities.get(id).accounts));
  const sum=rates.reduce((a,b)=>a+b,0);
  available.forEach((id,i)=>credit[id]=Math.max(-1,Math.min(1,Number(credit[id])||0))+rates[i]/sum);
- const id=available.reduce((best,id)=>credit[id]>credit[best]+1e-12?id:best,available[0]);credit[id]-=1;
+ let candidates=available;
+ if(batch?.cities?.length){
+  const used=batch.cities.map(planner.key),fresh=available.filter(id=>!used.includes(id));
+  const alternate=available.filter(id=>id!==used.at(-1));
+  candidates=fresh.length?fresh:alternate.length?alternate:available;
+ }
+ const id=candidates.reduce((best,id)=>credit[id]>credit[best]+1e-12?id:best,candidates[0]);credit[id]-=1;
  const pool=state.v5.pools[id];
  if(!pool.pending.length){pool.pending=pool.template.slice();pool.cycles++;}
- const slot=pool.pending.shift();state.consumedTotal=(state.consumedTotal||0)+1;
+ let index=0;
+ if(batch){
+  // Consume the actual V4 fleet slots, with bounded weighted deficit ordering.
+  // Equal fleets rotate P/M/G; highly unequal fleets retain their proportions.
+  const all=state.v5.sizeMeters||(state.v5.sizeMeters={});
+  for(const account of Object.keys(all))if(!plan.assignments[account])delete all[account];
+  const account=all[nome]||(all[nome]={});
+  for(const city of Object.keys(account))if(!allowed.includes(city))delete account[city];
+  const meter=account[id]||(account[id]={});
+  const weights={};for(const slot of pool.template)weights[slot.size]=(weights[slot.size]||0)+1;
+  for(const size of Object.keys(weights))meter[size]=Math.max(-1,Math.min(1,Number(meter[size])||0))+weights[size]/pool.template.length;
+  const sizes=[...new Set(pool.pending.map(slot=>slot.size))];
+  const size=sizes.reduce((best,s)=>meter[s]>meter[best]+1e-12?s:best,sizes[0]);
+  meter[size]-=1;index=pool.pending.findIndex(slot=>slot.size===size);
+ }
+ const [slot]=pool.pending.splice(index,1);state.consumedTotal=(state.consumedTotal||0)+1;
  return {...slot,v5AssignmentRevision:plan.revision,v5CityCycleExhausted:pool.pending.length===0,v5IdentityRecovery:recovery};
 }
 function view(state,cfg,accounts){

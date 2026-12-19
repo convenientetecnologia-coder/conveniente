@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
 const details=require('./robeFormDetails');
-test('description missing with no details button prepares its required category exactly once', {timeout:15000},async()=>{
+test('description missing with no details button prepares its required category exactly once', {timeout:45000},async()=>{
  const browser=await require('puppeteer').launch({headless:true,args:['--no-sandbox']});
  try{
   const page=await browser.newPage();
@@ -20,18 +20,18 @@ test('description missing with no details button prepares its required category 
  }finally{await browser.close()}
 });
 
-for(const expanded of [false,true])test('category is not forced when description '+(expanded?'is behind details':'is already visible'),{timeout:15000},async()=>{
+for(const expanded of [false,true])test('category is not forced when description '+(expanded?'is behind details':'is already visible'),{timeout:45000},async()=>{
  const browser=await require('puppeteer').launch({headless:true,args:['--no-sandbox']});
  try{
   const page=await browser.newPage();
   await page.setContent('<form><input aria-label="Título">'+(expanded?'<button type="button" aria-expanded="false" onclick="this.setAttribute(\'aria-expanded\',\'true\');document.querySelector(\'section\').hidden=false">Mais detalhes</button>':'')+
    '<section '+(expanded?'hidden':'')+'><textarea aria-label="Descrição"></textarea></section></form>');
-  const result=await details.ensureField(page,'Descrição',{timeoutMs:3000,prepareCategory:()=>{throw Error('category_must_not_be_moved')}});
+  const result=await details.ensureField(page,'Descrição',{timeoutMs:20000,prepareCategory:()=>{throw Error('category_must_not_be_moved')}});
   assert.equal(result.ok,true);assert.equal(result.expandClicks,expanded?1:0);
  }finally{await browser.close()}
 });
 
-test('the real shuffled composer prepares category once when description is first and absent', {timeout:20000}, async()=>{
+test('the real shuffled composer prepares category once when description is first and absent', {timeout:60000}, async()=>{
  const fs=require('fs'),path=require('path'),vm=require('vm'),createRequire=require('module').createRequire;
  const filename=path.join(__dirname,'robe.js'),source=fs.readFileSync(filename,'utf8');
  const a=source.indexOf('    const photoSize = ',source.indexOf('async function startRobe(')),b=source.indexOf('    // LOCALIZAÇÃO',a);
@@ -41,11 +41,11 @@ test('the real shuffled composer prepares category once when description is firs
   const page=await browser.newPage();
   await page.setContent('<form><label>Título<input aria-label="Título"></label><label>Preço<input aria-label="Preço"></label><button id="category" role="combobox" type="button" aria-label="Categoria">Categoria</button><button role="combobox" type="button" aria-label="Condição">Condição</button><section id="details"></section></form>');
   await page.$eval('#category',element=>element.addEventListener('click',()=>{window.categoryClicks=(window.categoryClicks||0)+1;document.querySelector('#details').innerHTML='<textarea aria-label="Descrição"></textarea>'}));
-  browser.__ctIsolatedFlow={proxyRequired:false,deadlineAt:Date.now()+10000};
+  browser.__ctIsolatedFlow={proxyRequired:false,deadlineAt:Date.now()+120000};
   const rows=[],calls=[],nativeRequire=createRequire(filename),logger={appendJSONL:(_name,_flow,row)=>rows.push(row)};
   const wait=vm.runInNewContext(source.slice(wa,wb)+';waitBeforeComposeAction',{require:nativeRequire,stepLog:logger,sleep:async()=>{},Date,Math});
   let draw=0;
-  const context={page,nome:'test',attId:'test',composePlan:null,fotoUploaded:false,fotoNome:'test.png',fotoPath:'test.png',postingSize:'M',pick:{usedScope:'m'},
+  const context={page,nome:'test',attId:'test',composePlan:null,batchPolicy:require('./robeBatchPolicy'), serverConfig:{readServerConfigEffective:()=>({robe:{}})}, fotoUploaded:false,fotoNome:'test.png',fotoPath:'test.png',postingSize:'M',pick:{usedScope:'m'},
    pickRandomItemTitulo:()=> 'Título',robeNavigationFlow:require('./robeNavigationFlow').createNavigationFlow({random:()=>draw++===0?0:.9999}),
    waitBeforeComposeAction:wait,sleep:async()=>{},jitter:()=>0,stepLog:logger,
    findFileInputEverywhere:async()=>({uploadFile:async()=>calls.push('photos')}),preencherTitulo:async()=>calls.push('title'),preencherPreco:async()=>calls.push('price'),

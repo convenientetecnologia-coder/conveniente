@@ -144,7 +144,7 @@ test('actual shuffled composer verifies the same selected description after cate
   const a = source.indexOf('    const photoSize = ', source.indexOf('async function startRobe(')), b = source.indexOf('    // LOCALIZAÇÃO', a);
   const calls = [], rows = [], expectedText = 'Descrição selecionada uma única vez';
   let fills = 0;
-  const context = { fotoUploaded: false, fotoNome: 'test.png', fotoPath: 'test.png', page: {}, composePlan: null,
+  const context = { batchPolicy:require('./robeBatchPolicy'), serverConfig:{readServerConfigEffective:()=>({robe:{}})}, fotoUploaded: false, fotoNome: 'test.png', fotoPath: 'test.png', page: {}, composePlan: null,
     nome: 'test', attId: 'test', postingSize: 'M', pick: { usedScope: 'm' }, pickRandomItemTitulo: () => 'Título selecionado',
     robeNavigationFlow: require('./robeNavigationFlow').createNavigationFlow({ random: () => .2 }),
     findFileInputEverywhere: async () => ({ uploadFile: async () => calls.push('photos') }),

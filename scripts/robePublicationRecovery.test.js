@@ -34,7 +34,7 @@ test('an unsubmitted advance sequence is captured as evidence and never called a
  const rows=[],clicks=[];const actions=[{kind:'avancar',handle:1},{kind:'avancar',handle:2}];
  const run=vm.runInNewContext(source.slice(a,b)+';clickFlowExactRetry',{
   dismissListingError:async()=>{},dismissOpenListbox:async()=>{},findFooterAction:async()=>actions.shift(),clickOnce:async(_page,handle)=>clicks.push(handle),sleep:async()=>{},
-  stepLog:{appendJSONL:(_name,_flow,row)=>rows.push(row)},require:()=>({read:async()=>({text:'Etapa sem Publicar',controls:[]})})
+  stepLog:{appendJSONL:(_name,_flow,row)=>rows.push(row)},require:name=>name==='./uiCadence'?{pause:async()=>{}}:{read:async()=>({text:'Etapa sem Publicar',controls:[]})}
  });
  const result=await run({browser:()=>({})},'test',{maxSteps:2});
  assert.equal(result.publishClicked,false);assert.deepEqual(clicks,[1,2]);

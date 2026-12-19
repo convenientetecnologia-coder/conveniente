@@ -146,6 +146,7 @@ test('the cleaned title file preserves all 3285 positions, singular/plural, voca
   clean.forEach((value, index) => assert.equal(value, original[index].replace(/,/g, ' ').replace(/\s+/gu, ' ').trim()));
 });
 function fieldFunctions(context) {
+  context.require ||= name => name === './uiCadence' ? { pause: async () => {} } : require(name);
   const a = source.indexOf('async function preencherTitulo('), b = source.indexOf('// Preenche Preço', a);
   const c = source.indexOf('async function preencherDescricaoItem('), d = source.indexOf('function _normCategory(', c);
   assert.ok(a > 0 && b > a && c > 0 && d > c);
@@ -167,7 +168,7 @@ test('the production shuffled composer always fills descriptions, including when
   const orders = new Set();
   for (const random of [0, .2, .6, .9999]) {
     const calls = [], rows = [];
-    const context = { fotoUploaded: false, fotoNome: 'test.png', fotoPath: 'test.png', page: {}, composePlan: null, nome: 'test', attId: 'test', postingSize: 'M', pick: { usedScope: 'm' },
+    const context = { batchPolicy:require('./robeBatchPolicy'), serverConfig:{readServerConfigEffective:()=>({robe:{}})}, fotoUploaded: false, fotoNome: 'test.png', fotoPath: 'test.png', page: {}, composePlan: null, nome: 'test', attId: 'test', postingSize: 'M', pick: { usedScope: 'm' },
       pickRandomItemTitulo: () => 'Título Selecionado', robeNavigationFlow: require('./robeNavigationFlow').createNavigationFlow({ random: () => random }),
       findFileInputEverywhere: async () => ({ uploadFile: async () => calls.push('photos') }), waitBeforeComposeAction: async () => {}, sleep: async () => {}, jitter: () => 0,
       preencherTitulo: async (_page, value) => { assert.equal(value, 'Título Selecionado'); calls.push('title'); }, preencherPreco: async () => calls.push('price'),
@@ -175,6 +176,7 @@ test('the production shuffled composer always fills descriptions, including when
       _assertCategoriaApplied: async () => true, serverConfig: { readServerConfigEffective: () => ({ robe: { useItemDescriptionInAds: false } }) },
       preencherDescricaoItem: async () => { calls.push('description'); return { ok: true, len: 400, catalog: composer.FILE }; },
       stepLog: { appendJSONL: (_name, _kind, row) => rows.push(row) }, require: name => {
+        if (name === './uiCadence') return { pause: async () => {} };
         if (name === './photoUpload') return { watchPhotoUpload: () => ({ wait: async () => ({ ok: true }), cancel() {} }) };
         if (name === './robePhotoProcessor') return { withPreparedPhoto: async (source, use) => use({ absPath: source }) };
         if (name === './robeCategory') return { conditionApplied: async () => true }; throw Error(name);

@@ -60,7 +60,7 @@ async function renewEngaged(page, {
   if (random() * 100 >= options.chancePercent) return skip('not_selected');
   const startedAt = clock(), deadlineAt = Math.min(sharedDeadline, startedAt + SESSION_LIMIT_MS);
   if (deadlineAt <= startedAt) return skip('time_budget');
-  const session = createSellerSession(page, { clock, wait, signal, deadlineAt });
+  const session = createSellerSession(page, { clock, wait, signal, deadlineAt, account });
   if (session.remaining() < 40000) return skip('insufficient_item_budget');
   const { read, delay, until, escape, bounded, guard, fail } = session;
   const draw = (min, max) => min + Math.floor(random() * (max - min + 1));

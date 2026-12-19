@@ -34,7 +34,7 @@ function fixtureQueue(t, { directed = false } = {}) {
       return require(name);
     }
   });
-  return { locais:module.exports, initial, read:()=>JSON.parse(fs.readFileSync(cycle,'utf8')) };
+  return { locais:{...module.exports,auditFailure:()=>{}}, initial, read:()=>JSON.parse(fs.readFileSync(cycle,'utf8')) };
 }
 
 test('attempt exclusions do not consume or invalidate the original location for another publication', async t => {
@@ -78,6 +78,7 @@ test('the actual Robe location flow skips an empty scoped autocomplete and selec
   assert.ok(begin>=0&&end>begin);
   const events=[];
   const run=vm.runInNewContext(source.slice(begin,end)+';preencherLocalizacao',{
+    listingHistory:{store:()=>({read:async()=>[]})},
     locais, ensureMaisDetalhesAberto:async()=>true, dismissOpenListbox:async()=>{},
     buildLocaisScopeOptions: scope=>({ scopeId:'bairro_teste', locations:scope.locationPool }),
     stepLog:{appendJSONL:(_profile,_flow,event)=>events.push(event)},
