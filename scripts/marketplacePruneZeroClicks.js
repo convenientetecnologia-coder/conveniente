@@ -111,17 +111,26 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
   }
 
   if (action === 'outcome') {
-    if (matches.length || confirmHeadings.length) return {};
+    const diagnostic = { matchingCards: matches.length, visibleCards: matches.filter(visible).length,
+      confirmationHeadings: confirmHeadings.length, dialogs: dialogs.length, surveys: surveys.length,
+      headings: dialogs.flatMap(dialog => [...dialog.querySelectorAll(headings)].filter(visible).map(el => text(el.textContent).slice(0, 150))).slice(0, 8) };
+    // A freshly opened post-deletion questionnaire is a separate success
+    // screen. Some React versions retain the old card below this modal.
+    if (surveys.length === 1 && dialogs.length === 1 && !confirmHeadings.length &&
+      ![...surveys[0].querySelectorAll(confirmSelector)].some(visible)) {
+      return { proof: matches.length ? 'survey_after_confirm' : 'removed_and_survey', survey: true };
+    }
+    if (matches.length || confirmHeadings.length) return { diagnostic };
     // The same listing can be re-rendered under a different metrics label.
     // A same-title card is intentionally treated as ambiguity.
-    if (cards.some(card => text(label(card)).startsWith(candidate.title + ','))) return {};
+    if (cards.some(card => text(label(card)).startsWith(candidate.title + ','))) return { diagnostic };
     const saleSurvey = surveys.length === 1 && dialogs.length === 1;
     const success = [...document.querySelectorAll('[role="status"],[role="alert"]')].some(element => visible(element) &&
       /^(?:seu |o )?classificado (?:foi )?excluido(?: com sucesso)?[.!]?$/.test(normalized(element.textContent)));
     if (saleSurvey || success) return { proof: saleSurvey ? 'removed_and_survey' : 'removed_and_notice', survey: saleSurvey };
     const neighborVisible = cards.some(card => visible(card) && receipt.neighbors.includes(label(card)));
     if (!dialogs.length && neighborVisible && Math.abs(window.scrollY - receipt.scrollY) < 2) return { proof: 'removed_from_list' };
-    return {};
+    return { diagnostic };
   }
 
   if (action === 'dismiss') {
@@ -155,11 +164,17 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
     more.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
     return { title };
   }
+  if (action === 'hover') return { hoverPoint: pointFor(card) };
   if (action === 'more') {
     if (dialogs.length || menuItems.length || confirmHeadings.length || more.getAttribute('aria-expanded') === 'true') {
       return { stop: 'existing_overlay' };
     }
-    if (!visible(more)) return { detail: 'card_menu_hidden' };
+    if (!visible(more)) {
+      const rect = more.getBoundingClientRect(), style = getComputedStyle(more);
+      return { detail: 'card_menu_hidden', diagnostic: { width: rect.width, height: rect.height,
+        visibility: style.visibility, display: style.display, opacity: style.opacity,
+        hiddenAncestor: !!more.closest('[aria-hidden="true"],[inert]') } };
+    }
     if (more.closest('[aria-disabled="true"],[aria-busy="true"]')) return { detail: 'card_menu_disabled' };
     return { point: pointFor(more), detail: 'card_menu_covered_or_offscreen' };
   }
@@ -196,7 +211,7 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
           const index = cards.indexOf(card);
           const neighbors = cards.slice(Math.max(0, index - 2), index + 3).filter(other => other !== card).map(label);
           const scrollY = window.scrollY;
-          return { clicked: click(buttons[0]), neighbors, scrollY, detail: 'confirmation_button_not_clickable' };
+          return { point: pointFor(buttons[0]), neighbors, scrollY, detail: 'confirmation_button_not_clickable' };
         }
         if (root.matches('[role="dialog"],[aria-modal="true"]')) return { stop: 'confirmation_title_mismatch' };
       }
@@ -255,12 +270,17 @@ async function pruneZeroClicks(page, {
           action, origin, path: SELLING, cardSelector: CARD_SELECTOR,
           deadlineAt: Math.min(deadlineAt, clock() + left), candidate, receipt
         });
+        if (data.hoverPoint) {
+          assertReady();
+          await page.mouse.move(data.hoverPoint.x, data.hoverPoint.y);
+          return { hovered: true };
+        }
         if (data.point) {
-          // Use native pointer events for the menu controls. The destructive
-          // confirmation remains bound to the exact DOM node in inspectSelling.
+          // The DOM inspection binds this pointer event to the same card and
+          // its freshly opened confirmation. No other account action owns this tab.
           assertReady();
           await page.mouse.click(data.point.x, data.point.y);
-          return { clicked: true };
+          return { ...data, clicked: true };
         }
         return data;
       };
@@ -298,6 +318,8 @@ async function pruneZeroClicks(page, {
       try {
         current = { ...next, ...(await read('scroll', next)) };
         await delay(draw(800, 2200));
+        await read('hover', current);
+        await delay(draw(800, 2200));
         await until('more', current, null, r => r.clicked, 10_000, 'card_menu_not_ready');
       } catch (error) {
         // This path has not opened a menu. A disabled or ambiguous card
@@ -307,7 +329,7 @@ async function pruneZeroClicks(page, {
         unavailable.add(next.label);
         lastUnavailable = error.pruneReason;
         detail = error.detail || null;
-        emit('prune_zero_clicks_item_skipped', { title: current.title, date: current.data.date, reason: lastUnavailable, detail });
+        emit('prune_zero_clicks_item_skipped', { title: current.title, date: current.data.date, reason: lastUnavailable, detail, diagnostic: error.diagnostic });
         continue;
       }
       await delay(draw(800, 2200));
@@ -326,6 +348,7 @@ async function pruneZeroClicks(page, {
       }, 10_000, 'deletion_unconfirmed');
       issued = false;
       deleted++;
+      unavailable.add(current.label);
       emit('prune_zero_clicks_item_deleted', { title: current.title, date: current.data.date, clicks: 0, proof: result.proof });
       await delay(draw(800, 2200));
       await until('dismiss', current, receipt, r => r.closed, 3500, 'survey_close_unconfirmed');

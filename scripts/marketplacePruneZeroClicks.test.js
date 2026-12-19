@@ -32,6 +32,7 @@ function html(items, options) {
   return `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><style>
     body { font:16px Arial; margin: 20px; }
     article { height:90px; margin:12px; border:1px solid; }
+    ${options.hoverOnly?'article:not(:hover) [aria-label^="Mais opções"] {visibility:hidden}':''}
     [role=button],[role=menuitem] { padding:7px; width:max-content; cursor:pointer; }
     [role=menu],[role=dialog] { position:fixed; inset:20% auto auto 33%; background:white; border:1px solid; padding:24px; z-index:20; }
   </style><main>${cards}</main><div id="overlay"></div><script>
@@ -47,13 +48,13 @@ function html(items, options) {
     function showConfirm() {
       events.push('option:'+current.id);button.setAttribute('aria-expanded','false');
       const title=settings.mismatch?'Classificado de outra conta':current.title;
-      overlay.innerHTML='<div role="dialog" aria-modal="true"><h2>'+(settings.genericHeading?'Excluir classificado':'Tem certeza de que você quer excluir esse classificado?')+'</h2><span dir="auto">'+title+'</span><div aria-hidden="true"><div role="button" aria-label="Excluir" aria-disabled="true" onclick="hiddenClick()">Excluir</div></div><div role="button" aria-label="Cancelar" '+(settings.hiddenCancel?'aria-hidden="true"':'')+'>Cancelar</div><div role="button" aria-label="Excluir" id="confirm" '+(settings.disabled?'aria-disabled="true" ':'')+'onclick="removeCurrent()">Excluir</div></div>';
+      overlay.innerHTML='<div role="dialog" aria-modal="true"><h2>'+(settings.genericHeading?'Excluir classificado':'Tem certeza de que você quer excluir esse classificado?')+'</h2><span dir="auto">'+title+'</span><div aria-hidden="true"><div role="button" aria-label="Excluir" aria-disabled="true" onclick="hiddenClick()">Excluir</div></div><div role="button" aria-label="Cancelar" '+(settings.hiddenCancel?'aria-hidden="true"':'')+'>Cancelar</div><div role="button" aria-label="Excluir" id="confirm" '+(settings.disabled?'aria-disabled="true" ':'')+'onclick="if(event.isTrusted)removeCurrent()">Excluir</div></div>';
       if(settings.changed)document.querySelector('#'+current.id+' [aria-label]').setAttribute('aria-label',document.querySelector('#'+current.id+' [aria-label]').getAttribute('aria-label').replace('0 cliques','1 cliques'));
     }
     function removeCurrent() {
       events.push('confirm:'+current.id);
       if(settings.unconfirmed){overlay.innerHTML='';return;}
-      document.getElementById(current.id).remove();
+      if(!settings.retainCard)document.getElementById(current.id).remove();
       overlay.innerHTML=settings.survey?'<div role="dialog" aria-modal="true"><h2>Excluir classificado</h2><h2>Você vendeu esse item?</h2><div role="button" aria-label="Fechar" onclick="closeSurvey()">×</div></div>':'';
     }
     function closeSurvey(){events.push('survey:'+current.id);overlay.innerHTML='';}
@@ -224,6 +225,23 @@ test('skips a disabled card menu and scrolls to a different eligible card', asyn
 test('confirms the same listing when the dialog uses a generic Excluir classificado heading', async () => {
   await withFixture([fixtures.today, fixtures.old], { survey: true, genericHeading: true }, async ({ run, actions }) => {
     assert.equal((await run()).deleted, 1);
+    assert.deepEqual(await actions(), ['menu:old','option:old','confirm:old','survey:old']);
+  });
+});
+
+
+test('reveals a card menu that appears only while the pointer is over that listing', async () => {
+  await withFixture([fixtures.today, fixtures.old], { survey: true, hoverOnly: true }, async ({ run, actions }) => {
+    assert.equal((await run()).deleted, 1);
+    assert.deepEqual(await actions(), ['menu:old','option:old','confirm:old','survey:old']);
+  });
+});
+
+
+test('a fresh post-deletion survey is proof even when React retains the original card', async () => {
+  await withFixture([fixtures.today, fixtures.old], { survey: true, retainCard: true }, async ({ run, events, actions }) => {
+    assert.equal((await run()).deleted, 1);
+    assert.equal(events[1].proof, 'survey_after_confirm');
     assert.deepEqual(await actions(), ['menu:old','option:old','confirm:old','survey:old']);
   });
 });
