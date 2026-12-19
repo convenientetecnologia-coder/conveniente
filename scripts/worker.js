@@ -20858,6 +20858,32 @@ async function reconcileHumanState(nome, ctrl, { source = 'nurse' } = {}) {
     }
 
     const rr = String(lr.reason || '').toLowerCase();
+    if (require('./accountSecurityRecovery').isReason(rr)) {
+      const page = lrPage;
+      const canAct = () => {
+        const want = readJsonFile(desiredPath, { perfis: {} }).perfis?.[nome];
+        return !_shuttingDown && controllers.get(nome) === ctrl && ctrl.browser?.isConnected?.() &&
+          !page?.isClosed?.() && !ctrl.humanControl && !want?.humanHold && want?.active === true &&
+          !ctrl.configurando && !ctrl.trabalhando && !ctrl._virtusStarting &&
+          !ctrl.browser.__ctVirtusNavigation?.active && !isRobeBusy(nome) && !accountHost.workPending(nome);
+      };
+      const job = require('./accountSecurityRecovery').start({ page, nome, canAct,
+        onEvent: event => provisionAudit.append({ ts: Date.now(), nome, ...event }),
+        onResult: async result => {
+          invalidateAccountFlagsCache(nome);
+          robeMeta[nome].humanReconcileLastAt = 0;
+          if (['code','password','selfie','device'].includes(result.state)) {
+            scheduleTerminalBrowserClose(nome, await readAccountFlags(nome));
+          }
+          await snapshotStatusAndWrite();
+        }
+      });
+      if (job.task) {
+        ctrl._accountSecurityRecovery = job.task;
+        void job.task.finally(() => { if (ctrl._accountSecurityRecovery === job.task) ctrl._accountSecurityRecovery = null; });
+      }
+      return { ok: true, state: 'security_recovery', scheduled: job.started };
+    }
     try {
       provisionAudit.append({
         ts: now,
@@ -21530,6 +21556,7 @@ async function nurseTick() {
       if(directOpeningCoordinator.running.has(nome))continue;
       if(!ctrlExisting&&directScheduleEnabled()&&!directVirtusScheduler.mayOpen(nome))continue;
       const ctrl = ctrlExisting || null;
+      if (ctrl?._accountSecurityRecovery) continue;
       const proxySession=ctrl?.browser?.__ctVirtusProxy;
       // A disconnected browser keeps its old proxy object. Let the normal
       // reopen path replace that controller instead of restarting a closed turn.
@@ -21574,10 +21601,12 @@ async function nurseTick() {
             ctrl.humanControl === true ||
             want.humanHold === true ||
             (flagsR && flagsR.loginRemediateFailed === true) ||
-            needsReconAymh
+            needsReconAymh ||
+            (flagsR?.loginRequired === true && require('./accountSecurityRecovery').isReason(lrReasonR))
           );
         if (needsRecon) {
-          await reconcileHumanState(nome, ctrl, { source: 'nurse' }).catch(()=>null);
+          const reconciled = await reconcileHumanState(nome, ctrl, { source: 'nurse' }).catch(()=>null);
+          if (reconciled?.state === 'security_recovery') continue;
         }
       } catch {}
 

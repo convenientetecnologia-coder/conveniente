@@ -3,8 +3,7 @@
 /**
  * Agregador canônico do card CT/Servidores (accountsAgg + flagsAgg).
  * Espelha a precedência de sitechatbot/convenientetecnologia/lib/fbAccountState.js
- * + regra anti-redundância de human_invoked do CT (humano "puro" só se kind === ok
- *   e sem loginRemediateFailed / appealSubmitted).
+ * Controle humano é uma flag operacional independente do estado da conta.
  *
  * Uma fábrica só: poll leve, event bridge e qualquer outro produtor devem usar isto.
  * Precedência estado final:
@@ -131,7 +130,7 @@ function buildServerCardAggs(status, opts = {}) {
 
     flagsAgg.totalPerfis++;
     const humanHold = (p.humanControl === true || p.humanHold === true);
-    if (humanHold && !isHumanAlreadyExplainedByCard(kind, p)) {
+    if (humanHold) {
       flagsAgg.human_invoked++;
     }
     if (p.messengerPin === true) flagsAgg.messenger_pin++;

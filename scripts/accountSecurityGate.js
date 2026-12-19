@@ -77,7 +77,7 @@ async function check({page,nome,advance=true,clock=Date.now,sleep=ms=>new Promis
    if(clicked){const until=clock()+timeoutMs;let readySince=null;while(clock()<until){await sleep(500);current=await read();if(['code','selfie','device','password'].includes(current.state))break;if(current.state==='none'){if(readySince===null)readySince=clock();if(clock()-readySince>=2000)break}else readySince=null;}}
   }
  }
- if(['selfie','code','device','password'].includes(current.state)){await persist(nome,current);return {ok:false,...current};}
+ if(['selfie','code','device','password'].includes(current.state)){assertHealthy();await persist(nome,current);return {ok:false,...current};}
  if(current.state!=='none')return {ok:false,...current,reason:'security_step_unconfirmed'};
  return {ok:true,state:'ready'};
 }

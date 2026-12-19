@@ -12,7 +12,7 @@ const labels = {
   authenticator_unavailable: 'Login: autenticador indisponível para esta conta',
   password_rejected: 'Login: senha rejeitada', credentials_rejected: 'Login: dados rejeitados',
   missing_credentials: 'Login: dados ausentes', incomplete: 'Login: tentativa não concluída',
-  security_review: 'Conta: verificação de segurança não identificada', device_confirmation: 'Conta: desbloqueio em outro dispositivo'
+  security_review: 'Conta: verificação de segurança pendente', device_confirmation: 'Conta: desbloqueio em outro dispositivo'
 };
 function evolve(previous, event, now = Date.now()) {
   const state = { ...(event.stage === 'queued' ? {} : previous || {}), version: 1, at: now };
@@ -41,6 +41,7 @@ function summarize(profile) {
   if(p.passwordChangeRequired)return {key:'awaiting_new_password',label:labels.awaiting_new_password,cls:'warn',at:p.passwordChangeRequiredAt||null,error:null};
   if((p.recaptchaError===true||require('./recaptchaFailure').is(p.loginFlow?.error)||p.provisioningResult?.reason==='recaptcha_error')&&!['banned','marketplaceDisabled','idVirtus','identityRequired','identitySubmitted','whatsappConfirm','accountCodeEmail','accountCodePhone','accountCodeWhatsapp'].some(k=>p[k]===true))return {key:'recaptcha_error',label:labels.recaptcha_error,cls:'bad',error:p.recaptchaErrorReason||p.provisioningResult?.cause||p.loginFlow?.error||'recaptcha_error',at:p.recaptchaErrorAt||p.loginFlow?.at||p.provisioningResult?.at||null};
   if (p.accountCodeEmail || p.accountCodePhone || p.accountCodeWhatsapp || p.whatsappConfirm || p.banned || p.captchaCheckpoint || p.marketplaceDisabled || p.idVirtus || p.identityRequired || p.identitySubmitted || /captcha|checkpoint|identity|consent|hacked_review|password_reset/.test(reason)&&p.loginFlow?.error!=='account_security:device_unlock_required') return null;
+  if(p.loginRequired&&require('./accountSecurityRecovery').isReason(reason))return {key:'security_review',label:labels.security_review,cls:'warn',at:p.lastLoginRequiredAt||null,error:null};
   const flow = p.loginFlow || {};
   const confirmedAt = Number(p.authenticatedAt || 0);
   const lastGateAt = Math.max(Number(flow.at || 0), Number(p.lastLoginRequiredAt || 0), Number(p.loginRemediateFailedAt || 0));
