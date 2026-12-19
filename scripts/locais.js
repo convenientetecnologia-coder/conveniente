@@ -170,7 +170,7 @@ function rebuildCycleForCity(idx, cityKey, allLocs) {
   @param {string} cidade
   @returns {Promise<{ok:true, cidadeKey:string, location:string}|{ok:false,error:string}>}
 */
-async function nextLocationForScope(cidade, { scopeId = '', neighborhoodId = '', locations = null } = {}) {
+async function nextLocationForScope(cidade, { scopeId = '', neighborhoodId = '', locations = null, exclude = [] } = {}) {
   return _serialize(async () => {
     const cityKey = buildScopeKey(cidade, scopeId || (neighborhoodId ? `bairro_${neighborhoodId}` : ''));
     if (!cityKey) return { ok: false, error: 'cidade_invalida' };
@@ -181,6 +181,10 @@ async function nextLocationForScope(cidade, { scopeId = '', neighborhoodId = '',
     // Lista oficial da cidade
     const sourceLocs = listLocsFromSource(cidade, { neighborhoodId, locations });
     if (!sourceLocs.length) return { ok: false, error: 'sem_localizacoes_na_fonte' };
+    const excluded = new Set(exclude);
+    if (sourceLocs.every(location => excluded.has(location))) {
+      return { ok: false, error: 'sem_localizacoes_na_tentativa' };
+    }
 
     // Necessita reconstruir?
     const currentSet = new Set(rec.order || []);
@@ -205,21 +209,19 @@ async function nextLocationForScope(cidade, { scopeId = '', neighborhoodId = '',
     // Remove da lista de candidatos as que foram invalidadas neste ciclo
     const invalidSet = new Set(Object.keys(rec.invalid || {}));
     const candidates = rec.order.filter(l => !rec.used.includes(l) && !invalidSet.has(l));
+    const next = candidates.find(location => !excluded.has(location));
+    if (next) return { ok: true, cidadeKey: cityKey, location: next };
 
-    if (!candidates.length) {
-      // Nada disponível (tudo usado/inválido neste ciclo) -> inicia novo ciclo incluindo todas
-      rec = rebuildCycleForCity(cycle, cityKey, sourceLocs);
-      saveCycle(cycle);
-      if (!rec.order.length) return { ok: false, error: 'sem_localizacoes_usaveis' };
-      return { ok: true, cidadeKey: cityKey, location: rec.order[0] };
-    }
-
-    return { ok: true, cidadeKey: cityKey, location: candidates[0] };
+    // The current publication may have exhausted its remaining candidates.
+    // Start a regular new cycle, leaving its skipped locations in the order.
+    rec = rebuildCycleForCity(cycle, cityKey, sourceLocs);
+    saveCycle(cycle);
+    return { ok: true, cidadeKey: cityKey, location: rec.order.find(location => !excluded.has(location)) };
   });
 }
 
-async function nextLocationForCity(cidade) {
-  return nextLocationForScope(cidade);
+async function nextLocationForCity(cidade, options) {
+  return nextLocationForScope(cidade, options);
 }
 
 /**

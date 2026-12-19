@@ -492,6 +492,7 @@ function readJsonSafe(file, fallback) {
 }
 
 function pickRandomItemTitulo(size) {
+  if (itemTitleCatalog.sizedFile(size)) return itemTitleCatalog.pickSized(size);
   const cfg = serverConfig.readServerConfigEffective();
   const pack = cfg?.robe?.itemTitlesPack || serverConfig.ITEM_TITLES_PACK_DEFAULT;
   const primary = serverConfig.resolveItemTitlesPath(pack);
@@ -2955,41 +2956,6 @@ function listLocalizacoesPorCidade(cidade) {
   }
 }
 
-function listLocalizacoesPorEscopo(cidade, locationScope) {
-  const scope = locationScope && typeof locationScope === 'object' ? String(locationScope.scope || '').trim().toLowerCase() : '';
-  if (scope === 'directed') {
-    if (Array.isArray(locationScope && locationScope.locationPool)) {
-      const out = [];
-      const seen = new Set();
-      for (const raw of locationScope.locationPool) {
-        const text = String(raw == null ? '' : raw).trim();
-        const key = cityNormKey(text);
-        if (!text || !key || seen.has(key)) continue;
-        seen.add(key);
-        out.push(text);
-      }
-      if (out.length) return out;
-    }
-    const neighborhoodId = String(locationScope && locationScope.neighborhoodId || '').trim();
-    if (neighborhoodId) {
-      try { return require('./countryGeo.js').listLocationsByNeighborhood(cidade, neighborhoodId); } catch {}
-    }
-  }
-  if (scope === 'universal' && Array.isArray(locationScope && locationScope.locationPool)) {
-    const out = [];
-    const seen = new Set();
-    for (const raw of locationScope.locationPool) {
-      const text = String(raw == null ? '' : raw).trim();
-      const key = cityNormKey(text);
-      if (!text || !key || seen.has(key)) continue;
-      seen.add(key);
-      out.push(text);
-    }
-    if (out.length) return out;
-  }
-  return listLocalizacoesPorCidade(cidade);
-}
-
 function buildLocaisScopeOptions(locationScope) {
   const scope = locationScope && typeof locationScope === 'object' ? String(locationScope.scope || '').trim().toLowerCase() : '';
   if (scope === 'directed') {
@@ -3309,87 +3275,57 @@ async function waitForCreateItemReady(page, { timeout = 3500 } = {}) {
   return (await require('./composerReadiness').wait(page,{timeoutMs:timeout,vehicle:false})).ok===true;
 }
 
-// Preenche Localização via ciclo global (locais.js) e retorna a localização usada
-async function preencherLocalizacao(page, cidade, locationScope = null) {
+// Exclusions belong to this form. Only a confirmed publication advances the shared cycle.
+async function preencherLocalizacao(page, cidade, locationScope = null, { nome, attId } = {}) {
   const okMaisDetalhes = await ensureMaisDetalhesAberto(page, 90000);
   if (!okMaisDetalhes) throw new Error('Não foi possível expandir “Mais detalhes”.');
 
-  const inp = await require('./robeFormDetails').findField(page, 'Localização', { timeoutMs: 15000 });
-  if (!inp) throw new Error('Campo Localização não localizado (nem após avançar etapa).');
-
-  // Anti-loop: controle de sessões
   const visited = new Set();
-  const allLocs = listLocalizacoesPorEscopo(cidade, locationScope); // lista bruta do escopo para medir ciclo
   const scopeOptions = buildLocaisScopeOptions(locationScope);
   const locationReadiness = require('./robeLocationReadiness');
-
-  // Tenta até 20 candidatos do ciclo
-  for (let tent = 0; tent < 20; tent++) {
-    const sug = scopeOptions
-      ? await locais.nextLocationForScope(cidade, scopeOptions)
-      : await locais.nextLocationForCity(cidade);
-    if (!sug.ok) throw new Error('Sem localizações disponíveis para esta cidade.');
-    const cand = sug.location;
-
-    if (visited.has(cand)) {
-      try {
-        if (scopeOptions) await locais.reportInvalidForScope(cidade, cand, 'repeat_in_session', scopeOptions);
-        else await locais.reportInvalid(cidade, cand, 'repeat_in_session');
-      } catch {}
-      continue;
-    }
-    visited.add(cand);
-
-    await locationReadiness.replaceQuery(page, inp, cand);
-    await require('./uiCadence').pause(page, 600, 900);
-
-    {
-      // Mobile latency can exceed a fixed sleep. Select a real server suggestion.
-      let suggestion;
-      try {
-        const suggestionBudget = require('./interactionBudget').timeout(page,60000);
-        if (suggestionBudget <= 0) throw Error('interaction_deadline_elapsed');
-        suggestion = await page.waitForFunction(() => Array.from(document.querySelectorAll('[role="option"]')).find(el => (el.textContent || '').trim() && el.getClientRects().length > 0 && !el.closest('[aria-hidden="true"],[inert]')) || false, {timeout:suggestionBudget});
-        const option = suggestion.asElement();
-        if (!option) throw Error('location_suggestion_missing');
-        require('./interactionLease').assert(page);
-        await locationReadiness.assertQuery(inp, cand);
-        await option.click();
-      } catch (error) {
-        throw new Error('robe_location_suggestion_not_ready:' + String(error?.message || error).slice(0,100));
-      } finally { await suggestion?.dispose().catch(() => {}); }
-      const selection = await locationReadiness.waitSelection(page);
-      if (selection.ok) {
-        try { await dismissOpenListbox(page); } catch {}
-        // sucesso! consome localização e retorna
-        try {
-          if (scopeOptions) await locais.confirmUsedForScope(cidade, cand, scopeOptions);
-          else await locais.confirmUsed(cidade, cand);
-        } catch {}
-        return cand;
+  const cadence = require('./uiCadence');
+  const budget = require('./interactionBudget');
+  async function tryLocation(location, selectedScope, source) {
+    visited.add(location);
+    const input = await require('./robeFormDetails').findField(page, 'Localização', { timeoutMs: 15000 });
+    try {
+      await locationReadiness.replaceQuery(page, input, location);
+      await cadence.pause(page, 600, 900);
+      const option = await locationReadiness.selectSuggestion(page, input, location, cidade);
+      if (option.ok) {
+        const selection = await locationReadiness.waitSelection(page, {
+          expected: [location, option.label, location.split(/[,\n]/)[0], option.label?.split(/[,\n]/)[0]].filter(Boolean)
+        });
+        if (selection.ok) {
+          try { await dismissOpenListbox(page); } catch {}
+          return { location, scope: selectedScope, source };
+        }
+        option.reason = selection.rejected ? 'location_selection_rejected' : selection.error;
       }
-      // Loading/transport uncertainty is not evidence of an invalid neighborhood.
-      if (!selection.rejected) throw new Error(selection.error);
-    }
-
-    // NÃO validou; consome localização, marca como inválida e passa:
-    try {
-      if (scopeOptions) await locais.confirmUsedForScope(cidade, cand, scopeOptions);
-      else await locais.confirmUsed(cidade, cand);
-    } catch {}
-    try {
-      if (scopeOptions) await locais.reportInvalidForScope(cidade, cand, 'not_valid_on_fb', scopeOptions);
-      else await locais.reportInvalid(cidade, cand, 'not_valid_on_fb');
-    } catch {}
-    await require('./uiCadence').pause(page, 120);
-
-    // Anti-loop: se tentamos todas localizações do ciclo, aborta!
-    if (visited.size >= allLocs.length) {
-      throw new Error('Sem localizações válidas para essa cidade!');
+      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'location_candidate_skipped',
+        city: cidade, location, source, candidateNumber: visited.size, reason: option.reason });
+    } finally { await input.dispose(); }
+    await cadence.pause(page, 120);
+    return null;
+  }
+  // Try the scoped queue, then the whole city. Keep time to verify the city
+  // name itself if several suggestions in the queue are unavailable.
+  const pools = scopeOptions ? [scopeOptions, null] : [null];
+  for (const pool of pools) {
+    while (visited.size < 20 && (visited.has(cidade) || budget.timeout(page, 120_000) === 120_000)) {
+      const suggestion = pool
+        ? await locais.nextLocationForScope(cidade, { ...pool, exclude: visited })
+        : await locais.nextLocationForCity(cidade, { exclude: visited });
+      if (!suggestion.ok || !suggestion.location || visited.has(suggestion.location)) break;
+      const result = await tryLocation(suggestion.location, pool ? locationScope : null, pool ? 'scope_queue' : 'city_queue');
+      if (result) return result;
     }
   }
-
-  throw new Error('Localização não ficou válida após múltiplas tentativas.');
+  if (!visited.has(cidade)) {
+    const result = await tryLocation(cidade, null, 'city_name');
+    if (result) return result;
+  }
+  throw Error('robe_location_candidates_exhausted');
 }
 
 async function findFileInputInFrame(frame) {
@@ -4539,7 +4475,6 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
   let fotoUploaded = false;
   let postFlowStarted = false;
   let cidadePerfil = null; // ADEQUAÇÃO: tornar visível no catch
-  let localUsada = null;   // ADEQUAÇÃO: tornar visível no catch
   let postingLocationScope = null;
   let cycleTimer, currentWorkPage;
   const workPages = new Set();
@@ -4931,8 +4866,12 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       markComposeStart(composePlan);
     }
 
-    const photoSize = /^[pmg]$/i.test(pick.usedScope) ? pick.usedScope : postingSize;
+    const photoSize = /^[pmg]$/i.test(pick.usedScope) ? pick.usedScope : null;
     const titulo = pickRandomItemTitulo(photoSize);
+    if (photoSize) stepLog.appendJSONL(nome, 'robe', {
+      attempt: attId, step: 'item_title_photo_pack', photoScope: photoSize,
+      file: `titulos_${photoSize.toUpperCase()}.json`
+    });
     const completedFields = new Set();
     let selectedCategory = null, selectedCondition = null, selectedDescription = null;
     const composeActions = {
@@ -5199,8 +5138,9 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       neighborhoodName: postingLocationScope ? postingLocationScope.neighborhoodName : null
     });
     await waitBeforeComposeAction(composePlan, 'before_location', { nome, attId, page });
-    localUsada = await preencherLocalizacao(page, cidadePerfil, postingLocationScope);
-    stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'location_ok', value: localUsada });
+    const selectedLocation = await preencherLocalizacao(page, cidadePerfil, postingLocationScope, { nome, attId });
+    const localUsada = selectedLocation.location;
+    stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'location_ok', value: localUsada, source: selectedLocation.source });
     await waitBeforeComposeAction(composePlan, 'before_publish', { nome, attId, page });
 
     // —————— ALTERAÇÃO APLICADA: Rotina publicarEFechar5s no lugar do pós-publicação anterior ——————
@@ -5291,7 +5231,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     try { await flowAlertFlags.clearProxyPublishError(nome); } catch {}
 
     // Confirmar localização usada (após publicar — mantém)
-    try { await confirmUsedByLocationScope(cidadePerfil, localUsada, postingLocationScope); } catch {}
+    try { await confirmUsedByLocationScope(cidadePerfil, localUsada, selectedLocation.scope); } catch {}
 
     // Pós-publish: dismiss upsell + verificação ID documento (1x/dia). Nunca invalida publish_ok.
     if (page) {
@@ -5605,13 +5545,6 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     // Se falhou após upload (fotoUploaded=true), permitir reuso é preferível a "esgotar" foto por conta por falhas técnicas.
     try {
       if (fotoNome) await fotos.releaseReservation(nome, fotoNome);
-    } catch {}
-
-    // ADEQUAÇÃO: "tentou ⇒ consumiu" para localização mesmo em erro
-    try {
-      if (localUsada) {
-        await confirmUsedByLocationScope(cidadePerfil, localUsada, postingLocationScope);
-      }
     } catch {}
 
     return { ok: false, error: errMsg, retryable: isMarketplaceRateLimit, errorCode: isMarketplaceRateLimit ? MARKETPLACE_RATE_LIMIT_ERR : null, chromeSick: (e && e.CHROME_SICK === true) || isChromeProtocolSickError(errMsg), log: stepLogArr };

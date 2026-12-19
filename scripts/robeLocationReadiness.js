@@ -33,28 +33,111 @@ async function assertQuery(input, query) {
   }
 }
 
-function probe() {
+// Runs in the page. Bind the suggestion to the location input when the
+// combobox provides an owned list. A different field's option is not proof.
+function suggestionNode(input, query, city) {
+  const visible = element => {
+    const bounds = element?.getBoundingClientRect();
+    return bounds?.width > 2 && bounds.height > 2 && getComputedStyle(element).visibility === 'visible' &&
+      !element.closest('[hidden],[aria-hidden="true"],[inert]');
+  };
+  if (!visible(input) || input.value !== query || input.getAttribute('aria-expanded') === 'false') return false;
+  const ids = [input.getAttribute('aria-controls'), input.getAttribute('aria-owns')].filter(Boolean).join(' ').split(/\s+/).filter(Boolean);
+  const owned = ids.map(id => document.getElementById(id)).filter(visible);
+  if (ids.length && !owned.length) return false;
+  const lists = [...document.querySelectorAll('[role="listbox"]')].filter(visible);
+  if (!ids.length && lists.length > 1) return false;
+  const roots = owned.length ? owned : lists.length ? lists : [document];
+  const normalize = value => String(value || '').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  const full = normalize(query);
+  const firstPart = value => String(value || '').split(/[,\n]|\s[-–—]\s/)[0];
+  const states = '(?:ac|al|ap|am|ba|ce|df|es|go|ma|mt|ms|mg|pa|pb|pr|pe|pi|rj|rn|rs|ro|rr|sc|sp|se|to)';
+  const explicitState = value => normalize(value).match(new RegExp(`\\s(${states})(?: brasil| brazil)?$`))?.[1];
+  const name = normalize(firstPart(query)).replace(new RegExp(`\\s${states}$`),'');
+  const state = explicitState(query);
+  const cityName = normalize(city);
+  if (!name) return false;
+  const options = [...new Set(roots.flatMap(root => [...root.querySelectorAll('[role="option"]')]))];
+  const choices = [];
+  for (const element of options) {
+    if (!visible(element) || element.closest('[aria-disabled="true"],[aria-busy="true"]')) continue;
+    const raw = element.getAttribute('aria-label') || element.innerText || element.textContent;
+    const label = normalize(raw);
+    const optionState = explicitState(raw);
+    if (state && optionState && state !== optionState) continue;
+    const samePlace = normalize(firstPart(raw)) === name || label === full;
+    const withCity = cityName && ` ${label} `.startsWith(` ${name} ${cityName} `);
+    if (!samePlace && !withCity) continue;
+    choices.push({ element, score: label === full ? 3 : cityName && ` ${label} `.includes(` ${cityName} `) ? 2 : 1 });
+  }
+  choices.sort((a,b) => b.score - a.score);
+  if (choices.length && choices[0].score > (choices[1]?.score || 0)) return choices[0].element;
+  if (!choices.length && roots.some(root => root !== document && !root.closest('[aria-busy="true"]') &&
+    [...root.querySelectorAll('[role="status"],[role="alert"],[role="option"]')].some(el => visible(el) &&
+      /^(?:nenhum resultado|nenhuma localizacao|no results|no locations)(?:\s|$)/.test(normalize(el.innerText))))) return 'autocomplete_empty';
+  return false;
+}
+
+async function selectSuggestion(page, input, query, city) {
+  const lease = require('./interactionLease');
+  const budget = require('./interactionBudget');
+  const timeout = budget.timeout(page, 60000);
+  if (timeout <= 0) throw Error('interaction_deadline_elapsed');
+  lease.assert(page);
+  let suggestion;
+  try {
+    suggestion = await page.waitForFunction(suggestionNode, { timeout, polling: 800 }, input, query, city);
+    lease.assert(page);
+    if (budget.timeout(page, 1) <= 0) throw Error('interaction_deadline_elapsed');
+    const option = suggestion.asElement();
+    if (!option) return { ok: false, reason: 'autocomplete_empty' };
+    await assertQuery(input, query);
+    const label = await option.evaluate(element => element.getAttribute('aria-label') || element.innerText || element.textContent);
+    lease.assert(page);
+    await option.click();
+    return { ok: true, label };
+  } catch (error) {
+    lease.assert(page);
+    if (budget.timeout(page, 1) <= 0) throw Error('interaction_deadline_elapsed');
+    if (error?.name === 'TimeoutError') return { ok: false, reason: 'autocomplete_no_matching_option' };
+    // React can replace a menu row while it is being selected.
+    if (/detached|not clickable|node is not/i.test(String(error?.message || '')) && !page.isClosed?.()) {
+      return { ok: false, reason: 'autocomplete_option_changed' };
+    }
+    throw error;
+  } finally { await suggestion?.dispose().catch(() => {}); }
+}
+
+function probe(expected = []) {
   const visible = el => {
     if (!el || el.closest('[aria-hidden="true"],[inert]')) return false;
     const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
     return rect.width > 2 && rect.height > 2 && style.display !== 'none' && style.visibility !== 'hidden';
   };
-  const input = [...document.querySelectorAll('input[aria-label="Localização"]')].find(visible);
+  const input = [...document.querySelectorAll('input[aria-label="Localização"],input[aria-label="Location"]')].find(visible);
   const next = [...document.querySelectorAll('[role="button"],button')].find(el =>
     visible(el) && /^(Avançar|Next|Publicar|Publish)$/.test((el.getAttribute('aria-label') || el.textContent || '').trim()) &&
     el.getAttribute('aria-disabled') !== 'true' && !el.disabled
   );
   const busy = [...document.querySelectorAll('[role="progressbar"],[aria-busy="true"]')].some(visible);
   const invalid = input?.getAttribute('aria-invalid') === 'true';
-  return {valid: !!input?.value.trim() && !invalid && !!next && !busy, invalid: !!invalid && !busy};
+  const normalize = value => String(value || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const ownedMenuOpen = expected.length > 0 && input?.getAttribute('aria-expanded') === 'true' &&
+    [input.getAttribute('aria-controls'), input.getAttribute('aria-owns')].filter(Boolean).join(' ').split(/\s+/)
+      .some(id => id && visible(document.getElementById(id)));
+  const matches = !expected.length || !ownedMenuOpen && expected.some(value => normalize(value) === normalize(input?.value));
+  return {valid: !!input?.value.trim() && matches && !invalid && !!next && !busy, invalid: !!invalid && !busy};
 }
 
-async function waitSelection(page, {timeoutMs = 60000, clock = Date.now, pause = ms => new Promise(r => setTimeout(r, ms))} = {}) {
+async function waitSelection(page, {timeoutMs = 60000, expected = [], clock = Date.now, pause = ms => new Promise(r => setTimeout(r, ms))} = {}) {
   const until = clock() + require('./interactionBudget').timeout(page, timeoutMs);
   let validSince = null, invalidSince = null;
   while (clock() < until) {
     if (page.browser?.()?.__ctRobeRail?.operationSnapshot?.()?.healthy === false) throw Error('robe_location_proxy_unhealthy');
-    const state = await page.evaluate(probe);
+    require('./interactionLease').assert(page);
+    const state = await page.evaluate(probe, expected);
     validSince = state.valid ? validSince ?? clock() : null;
     invalidSince = state.invalid ? invalidSince ?? clock() : null;
     if (validSince !== null && clock() - validSince >= 500) return {ok: true};
@@ -64,4 +147,4 @@ async function waitSelection(page, {timeoutMs = 60000, clock = Date.now, pause =
   return {ok: false, rejected: false, error: 'robe_location_validation_not_ready'};
 }
 
-module.exports = {replaceQuery, assertQuery, probe, waitSelection};
+module.exports = {replaceQuery, assertQuery, probe, selectSuggestion, waitSelection};

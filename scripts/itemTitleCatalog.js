@@ -10,6 +10,41 @@ const COUNT = 52400;
 const DIGEST = '027caf5c668b0125ecf7fc49cdb6a6f42a4ef161c4e9ac9d2dca3b12480fefff';
 const digest = data => createHash('sha256').update(data).digest('hex');
 let cache;
+const sizedCache = new Map();
+
+function sizedFile(size) {
+  const key = String(size || '').toUpperCase();
+  return /^[PMG]$/.test(key) ? `titulos_${key}.json` : null;
+}
+
+function serviceMix(title) {
+  return [ /\bfretes?\b/iu, /\bmudan[çc]as?\b/iu, /\bcarretos?\b/iu ]
+    .map(term => Number(term.test(title))).join('');
+}
+
+function pickSized(size) {
+  const file = sizedFile(size);
+  if (!file) throw Error('titulos_porte_invalido');
+  const filename = path.join(__dirname, '..', 'dados', file);
+  const stat = fs.statSync(filename);
+  const revision = `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+  let entry = sizedCache.get(file);
+  if (entry?.revision !== revision) {
+    const titles = JSON.parse(fs.readFileSync(filename, 'utf8'));
+    const main = { 'titulos_P.json': '100', 'titulos_M.json': '110', 'titulos_G.json': '010' }[file];
+    const secondary = { 'titulos_P.json': '101', 'titulos_M.json': '111' }[file];
+    if (!Array.isArray(titles) || !titles.length || titles.some(title => typeof title !== 'string' || !title.trim())) {
+      throw Error(`titulos_porte_vazio:${file}`);
+    }
+    const mixes = titles.map(serviceMix);
+    const mainCount = mixes.filter(mix => mix === main).length;
+    if (secondary ? mainCount * 10 !== titles.length * 7 || mixes.some(mix => mix !== main && mix !== secondary)
+      : mainCount !== titles.length) throw Error(`titulos_porte_mix_invalido:${file}`);
+    entry = { revision, titles };
+    sizedCache.set(file, entry);
+  }
+  return entry.titles[randomInt(entry.titles.length)];
+}
 
 function fits(title, size) {
   if (size === 'P') return !/\bMudanças?\b|Caminhão/iu.test(title);
@@ -75,4 +110,4 @@ function status(config) {
   }
 }
 
-module.exports = { PACK, FILE, COUNT, DIGEST, pick, status };
+module.exports = { PACK, FILE, COUNT, DIGEST, pick, status, sizedFile, pickSized };

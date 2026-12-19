@@ -17,7 +17,7 @@ for (const random of [0, .6, .99999]) {
       fotoUploaded: false, fotoNome: 'fixture.png', fotoPath: 'fixture.png', page: {}, composePlan: null, nome: 'fixture', attId: 'test',
       postingSize: 'G', pick: { usedScope: random === 0 ? 'root' : 'p' },
       pickRandomItemTitulo: size => {
-        assert.equal(size, random === 0 ? 'G' : 'p');
+        assert.equal(size, random === 0 ? null : 'p');
         return 'Título persistido';
       },
       robeNavigationFlow: require('./robeNavigationFlow').createNavigationFlow({ random: () => random }),
@@ -32,6 +32,8 @@ for (const random of [0, .6, .99999]) {
       preencherDescricaoItem: async () => { calls.push('description'); return { ok: true, len: 12 }; },
       stepLog: { appendJSONL: (_name, _kind, row) => rows.push(row) },
       require: name => {
+        if (name === './robePhotoProcessor') return { withPreparedPhoto: (file, action) => action({ absPath: file }) };
+        if (name === './uiCadence') return { pause: async () => {} };
         if (name === './photoUpload') return { watchPhotoUpload: () => ({ wait: async () => ({ ok: true }), cancel() {} }) };
         if (name === './robeCategory') return { conditionApplied: async (_page, value) => condition === value };
         throw Error('unexpected dependency: ' + name);
@@ -54,7 +56,8 @@ test('the actual successful path finishes the tail before Virtus sets work offli
   const result = await vm.runInNewContext('(async()=>{' + source.slice(a, b) + ';return page;})()', {
     page: work, postPublishSource: main, preserveCreatePageForHuman: false, published: true, postPublishIdResult: { ok: true },
     nome: 'fixture', attId: 'test', accountBrowser: { __ctVirtusProxy: {} },
-    robeNavigationFlow: { postPublish: async page => { assert.equal(page, work); assert.equal(page.offline, false); events.push('tail'); } },
+    postNavigation: true, postManagementRateLimited: false,
+    robeNavigationFlow: { runStandaloneRoute: async page => { assert.equal(page, work); assert.equal(page.offline, false); events.push('tail'); } },
     robeRailHandle: { withStage: true, checkVirtus: async () => { work.offline = true; events.push('virtus'); return { ok: true }; } },
     stepLog: { appendJSONL() {} },
     closeAccountWorkPage: async (_browser, page) => { assert.equal(page, work); events.push('close_work'); }
@@ -69,7 +72,8 @@ test('a page preserved for human intervention is neither navigated nor closed by
   const result = await vm.runInNewContext('(async()=>{' + source.slice(a, b) + ';return page;})()', {
     page: work, postPublishSource: {}, preserveCreatePageForHuman: true, published: true, postPublishIdResult: { humanRequired: true },
     robeRailHandle: null, accountBrowser: {},
-    robeNavigationFlow: { postPublish: () => assert.fail('human page navigation') },
+    postNavigation: true, postManagementRateLimited: false,
+    robeNavigationFlow: { runStandaloneRoute: () => assert.fail('human page navigation') },
     closeAccountWorkPage: () => assert.fail('human page closed')
   });
   assert.equal(result, work);
