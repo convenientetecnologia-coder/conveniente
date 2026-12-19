@@ -18,6 +18,7 @@ const descricaoComposer = require('./descricaoComposer.js');
 const { readCtConfig, normalizeCtBaseUrl } = require('./ctConfig.js');
 const robePostPublishId = require('./robePostPublishId.js');
 const robePostPublishRenew = require('./robePostPublishRenew.js');
+const { pruneZeroClicks } = require('./marketplacePruneZeroClicks.js');
 const robeNavigationFlow = require('./robeNavigationFlow.js');
 const anuncioFlow = require('./anuncioFlow.js');
 const flowAlertFlags = require('./flowAlertFlags.js');
@@ -5343,6 +5344,23 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_id', skipped: true, reason: 'page_gone' });
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_renew', skipped: true, reason: 'page_gone' });
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_anuncio', skipped: true, reason: 'page_gone' });
+    }
+
+    if (published && page && page !== postPublishSource && !preserveCreatePageForHuman &&
+        postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
+      try {
+        const result = await pruneZeroClicks(page, {
+          confirmed: true,
+          onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row })
+        });
+        if (result.skipped) stepLog.appendJSONL(nome, 'robe', {
+          attempt: attId, step: 'prune_zero_clicks_skipped', reason: result.reason
+        });
+      } catch (error) {
+        stepLog.appendJSONL(nome, 'robe', {
+          attempt: attId, step: 'prune_zero_clicks_done', deleted: 0, reason: error.code || 'prune_error'
+        });
+      }
     }
 
     // Finish the optional work-tab tail before checkVirtus makes Aba 1 offline.
