@@ -48,7 +48,7 @@ function html(items, options) {
     function showConfirm() {
       events.push('option:'+current.id);button.setAttribute('aria-expanded','false');
       const title=settings.mismatch?'Classificado de outra conta':current.title;
-      overlay.innerHTML='<div role="dialog" aria-modal="true"><h2>'+(settings.genericHeading?'Excluir classificado':'Tem certeza de que você quer excluir esse classificado?')+'</h2>'+(settings.titleDiv?'<div>':'<span dir="auto">')+title+(settings.titleDiv?'</div>':'</span>')+'<div aria-hidden="true"><div role="button" aria-label="Excluir" aria-disabled="true" onclick="hiddenClick()">Excluir</div></div><div role="button" aria-label="Cancelar" '+(settings.hiddenCancel?'aria-hidden="true"':'')+'>Cancelar</div><div role="button" aria-label="Excluir" id="confirm" '+(settings.disabled?'aria-disabled="true" ':'')+'onclick="if(event.isTrusted)removeCurrent()">Excluir</div></div>';
+      overlay.innerHTML='<div role="dialog" aria-modal="true"><h2>'+(settings.genericHeading?'Excluir classificado':'Tem certeza de que você quer excluir esse classificado?')+'</h2>'+(settings.titleAbsent?'':(settings.titleDiv?'<div>':'<span dir="auto">')+title+(settings.titleDiv?'</div>':'</span>'))+'<div aria-hidden="true"><div role="button" aria-label="Excluir" aria-disabled="true" onclick="hiddenClick()">Excluir</div></div><div role="button" aria-label="Cancelar" '+(settings.hiddenCancel?'aria-hidden="true"':'')+'>Cancelar</div><div role="button" aria-label="Excluir" id="confirm" '+(settings.disabled?'aria-disabled="true" ':'')+'onclick="if(event.isTrusted)removeCurrent()">Excluir</div></div>';
       if(settings.changed)document.querySelector('#'+current.id+' [aria-label]').setAttribute('aria-label',document.querySelector('#'+current.id+' [aria-label]').getAttribute('aria-label').replace('0 cliques','1 cliques'));
     }
     function removeCurrent() {
@@ -249,6 +249,14 @@ test('a fresh post-deletion survey is proof even when React retains the original
 
 test('reads an exact listing title from a div in the confirmation dialog', async () => {
   await withFixture([fixtures.today, fixtures.old], { survey: true, titleDiv: true }, async ({ run, actions }) => {
+    assert.equal((await run()).deleted, 1);
+    assert.deepEqual(await actions(), ['menu:old','option:old','confirm:old','survey:old']);
+  });
+});
+
+
+test('accepts the production confirmation question when it omits the listing title', async () => {
+  await withFixture([fixtures.today, fixtures.old], { survey: true, titleAbsent: true }, async ({ run, actions }) => {
     assert.equal((await run()).deleted, 1);
     assert.deepEqual(await actions(), ['menu:old','option:old','confirm:old','survey:old']);
   });

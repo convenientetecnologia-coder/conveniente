@@ -208,7 +208,13 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
         if (buttons.length > 1) return { stop: 'ambiguous_confirm_control' };
         const ownTitle = [...root.querySelectorAll('span,div,p,h2,h3,a,[aria-label]')].some(el => visible(el) &&
           (text(el.textContent) === title || text(label(el)) === title));
-        if (buttons.length === 1 && ownTitle) {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), visibleText = [];
+        while (walker.nextNode()) {
+          const node = walker.currentNode;
+          if (visible(node.parentElement) && text(node.textContent)) visibleText.push(text(node.textContent));
+        }
+        const plainConfirmation = /^(?:excluir classificado )?tem certeza de que voce quer excluir (?:esse|este|o) classificado\?? (?:excluir cancelar|cancelar excluir)$/.test(normalized(visibleText.join(' ')));
+        if (buttons.length === 1 && (ownTitle || plainConfirmation)) {
           const index = cards.indexOf(card);
           const neighbors = cards.slice(Math.max(0, index - 2), index + 3).filter(other => other !== card).map(label);
           const scrollY = window.scrollY;
