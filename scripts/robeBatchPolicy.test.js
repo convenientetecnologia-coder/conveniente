@@ -45,11 +45,17 @@ test('an ID stop preserves the confirmed post count without claiming that the wh
   const result = await policy.executeBatch({ count: 4, publish: async () => ({ ok: true, published: true, batchStop: 'identity_review' }) });
   assert.equal(result.ok, true); assert.equal(result.complete, false); assert.equal(result.partial, true); assert.equal(result.publishedCount, 1);
 });
+test('a pause arriving between two posts is checked again before opening the next form', async () => {
+  let paused = false, posts = 0;
+  const result = await policy.executeBatch({ count: 4, shouldStop: async () => paused ? 'profile_paused' : null,
+    between: async () => { paused = true; }, publish: async () => { posts++; return { ok: true, published: true }; } });
+  assert.equal(posts, 1); assert.equal(result.publishedCount, 1); assert.equal(result.reason, 'profile_paused');
+});
 test('budget includes every slow posting and ID phase, final routines and release margin', () => {
-  assert.equal(policy.batchBudgetMs(4), 4 * (1200000 + 420000) + 4080000 + 60000);
-  assert.equal(policy.batchBudgetMs(10), 339 * 60000);
+  assert.equal(policy.batchBudgetMs(4), 4 * (1200000 + 420000 + 300000) + 4080000 + 3 * 40000 + 60000);
+  assert.equal(policy.batchBudgetMs(10), 395 * 60000);
   assert.throws(() => policy.batchBudgetMs(11));
-  const plan = { maxBatchSize: 10, itemMinSeconds: 1200, itemIdSeconds: 420, finalPhaseSeconds: 4080, marginSeconds: 60 };
+  const plan = { maxBatchSize: 10, itemMinSeconds: 1200, itemIdSeconds: 420, setupSeconds: 300, betweenItemSeconds: 40, finalPhaseSeconds: 4080, marginSeconds: 60 };
   assert.doesNotThrow(() => policy.assertProxyCapability(plan, 4));
   assert.throws(() => policy.assertProxyCapability(null, 4), /authority_upgrade_required/);
   assert.throws(() => policy.assertProxyCapability({ ...plan, finalPhaseSeconds: 600 }, 4), /budget_upgrade_required/);

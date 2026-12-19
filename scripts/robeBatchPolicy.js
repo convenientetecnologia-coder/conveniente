@@ -7,6 +7,8 @@ const POST_BUDGET_MS = 600_000;
 // item; legacy renewal, account announcement and route tail once per batch.
 const ID_BUDGET_MS = 420_000;
 const FINAL_EXTRA_BUDGET_MS = POST_BUDGET_MS + 2_100_000 + 900_000 + 480_000;
+const SETUP_BUDGET_MS = 300_000;
+const BETWEEN_ITEM_BUDGET_MS = 40_000;
 const DEFAULTS = Object.freeze({
   postsPerBatchMin: 2, postsPerBatchMax: 4,
   postingWindow: { enabled: true, startMinute: 420, endMinute: 1290 },
@@ -73,13 +75,15 @@ function drawPrice(config, random = Math.random) {
 }
 function batchBudgetMs(count) {
   if (!Number.isSafeInteger(count) || count < 1 || count > MAX_BATCH_SIZE) throw Error('robe_batch_size_invalid');
-  return count * (ITEM_BUDGET_MS + ID_BUDGET_MS) + FINAL_EXTRA_BUDGET_MS + 60_000;
+  return count * (ITEM_BUDGET_MS + ID_BUDGET_MS + SETUP_BUDGET_MS) +
+    FINAL_EXTRA_BUDGET_MS + Math.max(0, count - 1) * BETWEEN_ITEM_BUDGET_MS + 60_000;
 }
 function assertProxyCapability(plan, count) {
   batchBudgetMs(count);
   if (!(plan?.maxBatchSize >= count)) throw Error('cp2_batch_authority_upgrade_required');
   if (!(plan.itemMinSeconds * 1000 >= ITEM_BUDGET_MS && plan.itemIdSeconds * 1000 >= ID_BUDGET_MS &&
-    plan.finalPhaseSeconds * 1000 >= FINAL_EXTRA_BUDGET_MS && plan.marginSeconds >= 60)) throw Error('cp2_batch_budget_upgrade_required');
+    plan.finalPhaseSeconds * 1000 >= FINAL_EXTRA_BUDGET_MS && plan.setupSeconds * 1000 >= SETUP_BUDGET_MS &&
+    plan.betweenItemSeconds * 1000 >= BETWEEN_ITEM_BUDGET_MS && plan.marginSeconds >= 60)) throw Error('cp2_batch_budget_upgrade_required');
 }
 
 // Sequential execution is mandatory: a failed/unknown publication never
@@ -91,7 +95,11 @@ async function executeBatch({ count, publish, between = async () => {}, shouldSt
   for (let index = 0; index < count; index++) {
     const blocked = await shouldStop(index);
     if (blocked) { reason = blocked; break; }
-    if (index) await between(index);
+    if (index) {
+      await between(index);
+      const canceled = await shouldStop(index);
+      if (canceled) { reason = canceled; break; }
+    }
     const result = await publish({ index, count, last: index === count - 1 });
     results.push(result);
     onEvent({ step: 'robe_batch_item_done', index: index + 1, target: count, confirmed: result?.published === true });
@@ -109,4 +117,4 @@ async function executeBatch({ count, publish, between = async () => {}, shouldSt
     partial: confirmed > 0 && confirmed < count, results, postPublishId: results.at(-1)?.postPublishId || null,
     error: results.at(-1)?.error || null };
 }
-module.exports = { DEFAULTS, MAX_BATCH_SIZE, ITEM_BUDGET_MS, POST_BUDGET_MS, ID_BUDGET_MS, FINAL_EXTRA_BUDGET_MS, normalize, validationErrors, windowOpen, drawCount, drawPrice, batchBudgetMs, assertProxyCapability, executeBatch };
+module.exports = { DEFAULTS, MAX_BATCH_SIZE, ITEM_BUDGET_MS, POST_BUDGET_MS, ID_BUDGET_MS, FINAL_EXTRA_BUDGET_MS, SETUP_BUDGET_MS, BETWEEN_ITEM_BUDGET_MS, normalize, validationErrors, windowOpen, drawCount, drawPrice, batchBudgetMs, assertProxyCapability, executeBatch };

@@ -38,6 +38,6 @@ Ao ler cards, o vínculo por título normalizado e data só atualiza um anúncio
 
 O CT deve ser atualizado antes das Mães. A capability `publishBatches` confirma os limites suportados. A admissão inclui o tamanho sorteado e faz parte da chave de idempotência; pedidos legados sem lote mantêm o prazo anterior.
 
-Prazo máximo autorizado do lote: N vezes (20 minutos de publicação + 7 minutos de ID), mais 35 minutos de renovação legada, 15 minutos de anúncio auxiliar, 10 minutos de pós-rotina, 8 minutos de navegação final e 1 minuto de fechamento. São tetos para fases realmente habilitadas, sem espera obrigatória. Exemplo: quatro anúncios recebem até 177 minutos; o recurso é liberado assim que o trabalho termina. Heartbeat, saúde de transporte e watchdog por fase continuam ativos.
+Prazo máximo autorizado do lote: N vezes (20 minutos de publicação + 7 minutos de ID + 5 minutos de preparação), mais 35 minutos de renovação legada, 15 minutos de anúncio auxiliar, 10 minutos de pós-rotina, 8 minutos de navegação final mais até 40 segundos de intervalo entre anúncios e 1 minuto de fechamento. São tetos para fases realmente habilitadas, sem espera obrigatória. Exemplo: quatro anúncios recebem até 199 minutos; o recurso é liberado assim que o trabalho termina. Heartbeat, saúde de transporte e watchdog por fase continuam ativos.
 
 Uma admissão antiga retomada com outro tamanho é fechada antes de postar; a próxima tentativa solicita o lote correto. O prazo de um anúncio único não é reaproveitado para um lote maior.
