@@ -216,7 +216,12 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
     return { point: pointFor(matches[0]), detail: 'delete_menuitem_not_clickable' };
   }
   if (action === 'renew_option' || action === 'renew_submit') {
-    if (dialogs.length || confirmHeadings.length) return { stop: 'unexpected_confirmation' };
+    // Some Marketplace menus use a dialog as their outer portal. Only a
+    // dialog containing the visible menu items may be treated as that menu.
+    const blockingDialogs = dialogs.filter(dialog => !menuItems.some(item => dialog.contains(item)));
+    if (blockingDialogs.length || confirmHeadings.length) return { stop: 'unexpected_confirmation', diagnostic: {
+      dialogs: blockingDialogs.map(dialog => text(dialog.innerText).slice(0, 600)), menuCount: menuItems.length
+    } };
     if (more.getAttribute('aria-expanded') === 'false') return { detail: 'card_menu_not_expanded' };
     const options = menuItems.filter(item => /^renovar(?: classificado|\s*\(\d+ dias?\))$/.test(normalized(label(item) || item.innerText)));
     if (options.length > 1) return { stop: 'ambiguous_renew_action' };
@@ -307,7 +312,7 @@ function createSellerSession(page, { clock = Date.now, wait = sleep, signal, dea
         action, candidate, origin, path: SELLING, cardSelector: CARD_SELECTOR, deadlineAt
       });
       guard();
-      if (data.stop) throw fail(data.stop);
+      if (data.stop) throw Object.assign(fail(data.stop), { diagnostic: data.diagnostic });
       if (data.hoverPoint) await page.mouse.move(data.hoverPoint.x, data.hoverPoint.y);
       if (data.point) {
         guard();

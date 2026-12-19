@@ -36,6 +36,7 @@ async function fixture(items, options, exercise) {
     article { padding:20px;margin:12px;border:1px solid;height:80px; }
     [role=button],[role=menuitem] { width:max-content;padding:8px;cursor:pointer; }
     [role=menu] { position:fixed;left:40%;top:20%;background:white;z-index:10;padding:20px;border:1px solid; }
+    [role=dialog] { position:fixed;inset:10%;z-index:9; }
   </style><main>${items.map(item => `<article id="${item.id}"><div aria-label="${label(item)}">${item.title}</div><div role="button" aria-expanded="false" aria-label="Mais opções para ${item.title}" onclick="if(event.isTrusted)menu('${item.id}',this)">Opções</div></article>`).join('')}</main><div id="overlay"></div><script>
   const items=${JSON.stringify(items)},options=${JSON.stringify(options)},events=[];
   const overlay=document.querySelector('#overlay');
@@ -43,7 +44,8 @@ async function fixture(items, options, exercise) {
   function menu(id,button){
     current=items.find(item=>item.id===id);control=button;events.push('menu:'+id);control.setAttribute('aria-expanded','true');
     const disabled=renewed||options.disabled;
-    overlay.innerHTML='<div role="menu"><div role="menuitem">Editar classificado</div><div role="menuitem" '+(disabled?'aria-disabled="true"':'')+' onclick="if(event.isTrusted)renew()">'+(disabled?'Renovar ('+(options.days||7)+' dias)':'Renovar classificado')+'</div></div>';
+    overlay.innerHTML=(options.menuDialog?'<div role="dialog">':'')+'<div role="menu"><div role="menuitem">Editar classificado</div><div role="menuitem" '+(disabled?'aria-disabled="true"':'')+' onclick="if(event.isTrusted)renew()">'+(disabled?'Renovar ('+(options.days||7)+' dias)':'Renovar classificado')+'</div></div>'+(options.menuDialog?'</div>':'');
+    if(options.confirmation)overlay.innerHTML='<div role="dialog">Confirme para continuar</div>';
   }
   function renew(){
     events.push('renew:'+current.id);overlay.innerHTML='';control.setAttribute('aria-expanded','false');
@@ -123,6 +125,19 @@ test('without a notice, enabled to disabled transition confirms renewal', async 
   await fixture([old], { noNotice: true }, async ({ run, events }) => {
     assert.equal((await run()).renewed, 1);
     assert.equal(events.find(event => event.step === 'renew_engaged_item_ok').proof, 'renew_menu_cooldown');
+  });
+});
+
+test('a menu wrapped in a dialog remains usable without accepting confirmation dialogs', async () => {
+  await fixture([old], { menuDialog: true }, async ({ run, events }) => {
+    assert.equal((await run()).renewed, 1);
+    assert.equal(events.find(event => event.step === 'renew_engaged_item_ok').proof, 'renewed_notice');
+  });
+  await fixture([old], { confirmation: true }, async ({ run, actions }) => {
+    const result = await run();
+    assert.equal(result.reason, 'unexpected_confirmation');
+    assert.equal(result.renewed, 0);
+    assert.deepEqual(await actions(), ['menu:old']);
   });
 });
 

@@ -64,18 +64,21 @@ async function renewEngaged(page, {
   const { read, delay, until, escape, bounded, guard, fail } = session;
   const draw = (min, max) => min + Math.floor(random() * (max - min + 1));
   const target = draw(options.minItems, options.maxItems);
-  let renewed = 0, reason = 'time_budget', entries, current, key, submitted = false, store;
+  let renewed = 0, reason = 'time_budget', entries, current, key, submitted = false, store, diagnostic = null, stage = 'history';
   let unchanged = 0, previousLabels = '', lastUnavailable;
   const unavailable = new Set();
   const emit = (step, data = {}) => { try { onEvent({ step, target, renewed, ...data }); } catch {} };
   const save = () => bounded(() => store.write(entries));
   const openMenu = async candidate => {
+    stage = 'card_scroll';
     await read('scroll', candidate);
     await delay(draw(900, 2200));
     await read('hover', candidate);
     await delay(draw(900, 2200));
+    stage = 'card_menu';
     await until('more', candidate, result => result.clicked, 10_000, 'card_menu_not_ready');
     await delay(draw(900, 2200));
+    stage = 'renew_option';
     return until('renew_option', candidate, result => result.enabled || result.disabled, 7000, 'renew_option_not_ready');
   };
   running.add(account);
@@ -139,11 +142,11 @@ async function renewEngaged(page, {
       entries[key].nextEligibleAt = clock() + 7 * DAY;
       entries[key].pendingAttemptAt = clock();
       await save(); guard();
-      submitted = true;
+      submitted = true; stage = 'renew_submit';
       const click = await read('renew_submit', current);
       if (!click.clicked) throw fail('renew_submit_unconfirmed');
       await delay(draw(900, 2200));
-      let proof;
+      let proof; stage = 'renew_outcome';
       const outcome = await read('renew_outcome', current);
       if (outcome.proof && !before.proof) proof = outcome.proof;
       const updated = outcome.labels.length === 1 ? parseListingLabel(outcome.labels[0], clock()) : null;
@@ -167,9 +170,11 @@ async function renewEngaged(page, {
     }
   } catch (error) {
     reason = error.reason || error.code || 'renew_error';
+    diagnostic = error.diagnostic || null;
   } finally {
     running.delete(account);
-    emit('renew_engaged_done', { elapsedMs: clock() - startedAt, reason, possibleUnconfirmedRenewal: submitted });
+    emit('renew_engaged_done', { elapsedMs: clock() - startedAt, reason, stage, diagnostic,
+      title: current?.title, date: current?.data?.date, possibleUnconfirmedRenewal: submitted });
   }
   return { renewed, target, reason };
 }
