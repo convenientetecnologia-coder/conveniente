@@ -76,14 +76,18 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
     const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
     return rect.width > 1 && rect.height > 1 && style.display !== 'none' && style.visibility === 'visible' && Number(style.opacity) > 0;
   };
-  const click = element => {
+  const pointFor = element => {
     if (!visible(element) || element.disabled || element.closest('[aria-disabled="true"],[aria-busy="true"]')) return false;
     const rect = element.getBoundingClientRect();
     const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
     const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
     if (right - left < 2 || bottom - top < 2) return false;
-    const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
-    if (!hit || !element.contains(hit) || Date.now() >= deadlineAt) return false;
+    const x = (left + right) / 2, y = (top + bottom) / 2;
+    const hit = document.elementFromPoint(x, y);
+    return hit && element.contains(hit) && Date.now() < deadlineAt ? { x, y } : null;
+  };
+  const click = element => {
+    if (!pointFor(element)) return false;
     element.click();
     return true;
   };
@@ -156,30 +160,36 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
   }
   if (action === 'menu_delete') {
     if (confirmHeadings.length) return { stop: 'unexpected_confirmation' };
-    if (more.getAttribute('aria-expanded') === 'false') return {};
+    if (more.getAttribute('aria-expanded') === 'false') return { detail: 'card_menu_not_expanded' };
     const matches = menuItems.filter(item => normalized(label(item)) === 'excluir classificado' || normalized(item.innerText) === 'excluir classificado');
     if (matches.length > 1) return { stop: 'ambiguous_delete_action' };
-    return { clicked: matches.length === 1 && click(matches[0]) };
+    if (matches.length !== 1) return { detail: 'delete_menuitem_missing' };
+    return { point: pointFor(matches[0]), detail: 'delete_menuitem_not_clickable' };
   }
   if (action === 'confirm') {
-    if (confirmHeadings.length !== 1) return confirmHeadings.length ? { stop: 'ambiguous_confirmation' } : {};
+    if (confirmHeadings.length !== 1) return confirmHeadings.length
+      ? { stop: 'ambiguous_confirmation' } : { detail: 'confirmation_heading_missing' };
     const heading = confirmHeadings[0];
     const dialog = heading.closest('[role="dialog"],[aria-modal="true"]');
     for (let root = heading.parentElement, depth = 0; root && root !== document.body && depth < 14; root = root.parentElement, depth++) {
       if (root.contains(card)) break;
       const buttons = [...root.querySelectorAll(confirmSelector)].filter(visible);
       if (buttons.length > 1) return { stop: 'ambiguous_confirm_control' };
-      if (buttons.length === 1 && [...root.querySelectorAll('div[role="button"][aria-label="Cancelar"]')].some(visible)) {
+      if (buttons.length === 1) {
         const ownTitle = [...root.querySelectorAll('span[dir],h2,h3')].some(span => visible(span) && text(span.textContent) === title);
-        if (!ownTitle) return { stop: 'confirmation_title_mismatch' };
+        if (!ownTitle) {
+          const cancel = [...root.querySelectorAll('div[role="button"][aria-label="Cancelar"]')].some(visible);
+          if (root === dialog || cancel) return { stop: 'confirmation_title_mismatch' };
+          continue;
+        }
         const index = cards.indexOf(card);
         const neighbors = cards.slice(Math.max(0, index - 2), index + 3).filter(other => other !== card).map(label);
         const scrollY = window.scrollY;
-        return { clicked: click(buttons[0]), neighbors, scrollY };
+        return { clicked: click(buttons[0]), neighbors, scrollY, detail: 'confirmation_button_not_clickable' };
       }
       if (root === dialog) break;
     }
-    return {};
+    return { detail: 'scoped_confirmation_control_missing' };
   }
   return { stop: 'invalid_action' };
 }
@@ -201,10 +211,10 @@ async function pruneZeroClicks(page, {
   const origin = new URL(url).origin;
   const draw = (min, max) => min + Math.floor(random() * (max - min + 1));
   const target = draw(2, 6);
-  let deleted = 0, reason = 'time_budget', current = null, issued = false;
+  let deleted = 0, reason = 'time_budget', detail = null, current = null, issued = false;
   const emit = (step, data) => { try { onEvent({ step, target, deleted, ...data }); } catch {} };
   const remaining = () => Math.min(deadlineAt - clock(), interactionBudget.timeout(page, SESSION_LIMIT_MS, clock()));
-  const stop = code => Object.assign(new Error(code), { pruneReason: code });
+  const stop = (code, detail) => Object.assign(new Error(code), { pruneReason: code, detail });
   const assertReady = () => {
     if (signal?.aborted || page.isClosed?.()) throw stop('page_closed_or_canceled');
     if (!sellingUrl(page.url()) || new URL(page.url()).origin !== origin) throw stop('left_selling');
@@ -222,9 +232,22 @@ async function pruneZeroClicks(page, {
     let timer;
     try {
       if (action === 'confirm') issued = true;
+      const readAndAct = async () => {
+        const data = await page.evaluate(inspectSelling, {
+          action, origin, path: SELLING, cardSelector: CARD_SELECTOR,
+          deadlineAt: Math.min(deadlineAt, clock() + left), candidate, receipt
+        });
+        if (data.point) {
+          // Present a native pointer event to the menu item. The destructive
+          // confirmation remains bound to the exact DOM node in inspectSelling.
+          assertReady();
+          await page.mouse.click(data.point.x, data.point.y);
+          return { clicked: true };
+        }
+        return data;
+      };
       const data = await Promise.race([
-        page.evaluate(inspectSelling, { action, origin, path: SELLING, cardSelector: CARD_SELECTOR, deadlineAt: Math.min(deadlineAt, clock() + left), candidate, receipt }),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(stop('time_budget')), left); })
+        readAndAct(), new Promise((_, reject) => { timer = setTimeout(() => reject(stop('time_budget')), left); })
       ]);
       if (action === 'confirm') issued = data.clicked === true;
       if (data.stop) throw stop(data.stop);
@@ -233,12 +256,13 @@ async function pruneZeroClicks(page, {
   }
   async function until(action, candidate, receipt, success, timeoutMs, failure) {
     const untilAt = clock() + Math.min(timeoutMs, remaining());
+    let last;
     while (clock() < untilAt) {
-      const value = await read(action, candidate, receipt);
-      if (success(value)) return value;
+      last = await read(action, candidate, receipt);
+      if (success(last)) return last;
       await delay(Math.min(200, Math.max(0, untilAt - clock())));
     }
-    throw stop(failure);
+    throw stop(failure, last?.detail);
   }
 
   running.add(page);
@@ -259,7 +283,7 @@ async function pruneZeroClicks(page, {
       if (fresh?.clicks !== 0 || fresh.ageDays < 2 || fresh.date !== current.data.date) throw stop('eligibility_changed');
       // After any uncertain submit we end the session. No repeat click after
       // a timeout or a lost browser response.
-      const receipt = await until('confirm', current, null, r => r.clicked, 10_000, 'confirm_not_ready');
+      const receipt = await until('confirm', current, null, r => r.clicked, 30_000, 'confirm_not_ready');
       let observedProof;
       const result = await until('outcome', current, receipt, r => {
         if (r.proof && r.proof === observedProof) return true;
@@ -276,10 +300,11 @@ async function pruneZeroClicks(page, {
     }
   } catch (error) {
     reason = error.pruneReason || error.code || 'prune_error';
+    detail = error.detail || null;
   } finally {
     running.delete(page);
     emit('prune_zero_clicks_done', {
-      elapsedMs: clock() - startedAt, reason, possibleUnconfirmedDeletion: issued,
+      elapsedMs: clock() - startedAt, reason, detail, possibleUnconfirmedDeletion: issued,
       ...(current ? { title: current.title, date: current.data.date } : {})
     });
   }

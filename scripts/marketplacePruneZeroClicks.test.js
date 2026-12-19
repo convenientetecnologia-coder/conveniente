@@ -42,12 +42,12 @@ function html(items, options) {
     function showMenu(id, control) {
       current=items.find(item=>item.id===id);button=control;
       events.push('menu:'+id);button.setAttribute('aria-expanded','true');
-      overlay.innerHTML='<div role="menu"><div role="menuitem">Editar classificado</div><div role="menuitem" onclick="showConfirm()">Excluir classificado</div></div>';
+      overlay.innerHTML='<div role="menu"><div role="menuitem">Editar classificado</div><div role="menuitem" onclick="if(event.isTrusted)showConfirm()">Excluir classificado</div></div>';
     }
     function showConfirm() {
       events.push('option:'+current.id);button.setAttribute('aria-expanded','false');
       const title=settings.mismatch?'Classificado de outra conta':current.title;
-      overlay.innerHTML='<div role="dialog" aria-modal="true"><h2>Tem certeza de que você quer excluir esse classificado?</h2><span dir="auto">'+title+'</span><div aria-hidden="true"><div role="button" aria-label="Excluir" aria-disabled="true" onclick="hiddenClick()">Excluir</div></div><div role="button" aria-label="Cancelar">Cancelar</div><div role="button" aria-label="Excluir" id="confirm" '+(settings.disabled?'aria-disabled="true" ':'')+'onclick="removeCurrent()">Excluir</div></div>';
+      overlay.innerHTML='<div role="dialog" aria-modal="true"><h2>Tem certeza de que você quer excluir esse classificado?</h2><span dir="auto">'+title+'</span><div aria-hidden="true"><div role="button" aria-label="Excluir" aria-disabled="true" onclick="hiddenClick()">Excluir</div></div><div role="button" aria-label="Cancelar" '+(settings.hiddenCancel?'aria-hidden="true"':'')+'>Cancelar</div><div role="button" aria-label="Excluir" id="confirm" '+(settings.disabled?'aria-disabled="true" ':'')+'onclick="removeCurrent()">Excluir</div></div>';
       if(settings.changed)document.querySelector('#'+current.id+' [aria-label]').setAttribute('aria-label',document.querySelector('#'+current.id+' [aria-label]').getAttribute('aria-label').replace('0 cliques','1 cliques'));
     }
     function removeCurrent() {
@@ -149,6 +149,7 @@ for (const [settings, reason] of [
       assert.deepEqual(await actions(), ['menu:old','option:old']);
       assert.equal(events.at(-1).deleted, 0);
       assert.equal(events.at(-1).possibleUnconfirmedDeletion, false);
+    if (settings.disabled) assert.equal(events.at(-1).detail, 'confirmation_button_not_clickable');
     });
   });
 }
@@ -197,4 +198,12 @@ test('accepts the production web.facebook.com alias, with the exact seller path 
     assert.deepEqual(await run(), { skipped: true, deleted: 0, reason: 'not_on_selling', surface: 'seller_dashboard' });
     assert.deepEqual(await actions(), []);
   }, 'https://web.facebook.com/marketplace/you/dashboard');
+});
+
+
+test('uses the visible exact confirmation even if the Cancel twin is hidden', async () => {
+  await withFixture([fixtures.today, fixtures.old], { survey: true, hiddenCancel: true }, async ({ run, actions }) => {
+    assert.equal((await run()).deleted, 1);
+    assert.deepEqual(await actions(), ['menu:old','option:old','confirm:old','survey:old']);
+  });
 });
