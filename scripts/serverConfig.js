@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const utils = require("./utils.js");
+const postSettings = require("./marketplacePostSettings");
 
 const CONFIG_PATH = path.join(__dirname, "..", "dados", "server_runtime_config.json");
 const LAST_GOOD_PATH = path.join(__dirname, "..", "dados", "server_runtime_config.last-good.json");
@@ -219,6 +220,8 @@ const DEFAULTS = Object.freeze({
     itemTitlesPack: ITEM_TITLES_PACK_DEFAULT,
     useItemDescriptionInAds: true,
     publishWithProxy: false,
+    pruneZeroClicks: { ...postSettings.DEFAULTS.pruneZeroClicks },
+    renewEngaged: { ...postSettings.DEFAULTS.renewEngaged },
     cidadesExtrasGlobais: [
       "Anápolis",
       "Aracaju",
@@ -760,6 +763,8 @@ function buildNormalizedConfig(raw, { totalMemMB = getTotalMemMB(), source = "de
       itemTitlesPack,
       useItemDescriptionInAds,
       publishWithProxy,
+      pruneZeroClicks: postSettings.settings("pruneZeroClicks", robe.pruneZeroClicks),
+      renewEngaged: postSettings.settings("renewEngaged", robe.renewEngaged),
       cidadesExtrasGlobais
     },
     networkRotation: {
@@ -986,6 +991,9 @@ function validateServerConfigPayload(payload) {
         errors.push("robe.itemTitlesPack_invalido");
       }
     }
+    for (const kind of ["pruneZeroClicks", "renewEngaged"]) {
+      if (robe[kind] !== undefined) errors.push(...postSettings.validationErrors(kind, robe[kind], existingRaw.robe?.[kind]));
+    }
     if (robe.publishWithProxy !== undefined && typeof robe.publishWithProxy !== "boolean") {
       errors.push("robe.publishWithProxy_invalido");
     }
@@ -1174,7 +1182,12 @@ function validateServerConfigPayload(payload) {
     capacity: { ...DEFAULTS.capacity, ...(existingRaw.capacity || {}), ...(cap || {}) },
     cadastro: { ...DEFAULTS.cadastro, ...(existingRaw.cadastro || {}), ...(cadastro || {}) },
     virtus: { ...DEFAULTS.virtus, ...(existingRaw.virtus || {}), ...(virtus || {}) },
-    robe: { ...DEFAULTS.robe, ...(existingRaw.robe || {}), ...(robe || {}) },
+    robe: {
+      ...DEFAULTS.robe, ...(existingRaw.robe || {}), ...(robe || {}),
+      ...Object.fromEntries(["pruneZeroClicks", "renewEngaged"].map(kind => [kind, {
+        ...DEFAULTS.robe[kind], ...existingRaw.robe?.[kind], ...robe?.[kind]
+      }]))
+    },
     memory: { ...DEFAULTS.memory, ...(existingRaw.memory || {}), ...(mem || {}) },
     networkRotation: { ...DEFAULTS.networkRotation, ...(existingRaw.networkRotation || {}), ...(net || {}) },
     dailyWindow: { ...DEFAULTS.dailyWindow, ...(existingRaw.dailyWindow || {}), ...(daily || {}) },
@@ -1294,6 +1307,8 @@ function writeServerConfigAtomic({ payload, updatedBy = "unknown" } = {}) {
       itemTitlesPack: v.normalized.robe.itemTitlesPack,
       useItemDescriptionInAds: v.normalized.robe.useItemDescriptionInAds,
       publishWithProxy: v.normalized.robe.publishWithProxy,
+      pruneZeroClicks: v.normalized.robe.pruneZeroClicks,
+      renewEngaged: v.normalized.robe.renewEngaged,
       cidadesExtrasGlobais: v.normalized.robe.cidadesExtrasGlobais
     },
     networkRotation: {

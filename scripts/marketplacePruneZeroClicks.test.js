@@ -106,10 +106,10 @@ test('date parser uses São Paulo civil days, resolves New Year, and rejects mal
   assert.equal(parseListingLabel(label('Peça', '30/12', '1'), january).clicks, 1);
 });
 
-test('unconfirmed, 40% branch and a different route leave the DOM untouched', async () => {
+test('unconfirmed, 35% branch and a different route leave the DOM untouched', async () => {
   await withFixture([fixtures.old], {}, async ({ run, actions, events }) => {
     assert.equal((await run({ confirmed: false })).reason, 'publication_unconfirmed');
-    assert.equal((await run({ random: () => .60 })).reason, 'not_selected');
+    assert.equal((await run({ random: () => .65 })).reason, 'not_selected');
     assert.deepEqual(events, []);
     assert.deepEqual(await actions(), []);
   });
@@ -130,6 +130,28 @@ test('only eligible cards are deleted, caps the target and closes the survey', a
     assert.equal(events[1].title, fixtures.old.title);
     assert.equal(events[1].proof, 'removed_and_survey');
     assert.match(events[1].date, /^\d{4}-\d{2}-\d{2}$/);
+  });
+});
+
+test('D-1 remains protected below three engaged listings and D-2+ remains eligible', async () => {
+  const engagedYesterday = [1, 2].map(n => ({ id: `engaged${n}`, title: `Ontem com clique ${n}`, date: localDate(1), clicks: '1' }));
+  await withFixture([fixtures.today, fixtures.yesterday, ...engagedYesterday, fixtures.old, fixtures.second], {}, async ({ run, events, actions }) => {
+    const result = await run();
+    assert.equal(result.deleted, 2);
+    assert.equal(events[0].yesterdayEngagedCount, 2);
+    assert.equal(events[0].yesterdayPruneEnabled, false);
+    assert.equal((await actions()).some(action => action.includes(':yesterday') || action.includes(':today')), false);
+  });
+});
+
+test('three engaged D-1 listings unlock only zero-click D-1 and never today', async () => {
+  const engagedYesterday = [1, 2, 3].map(n => ({ id: `engaged${n}`, title: `Ontem com clique ${n}`, date: localDate(1), clicks: String(n) }));
+  await withFixture([fixtures.today, fixtures.yesterday, ...engagedYesterday, fixtures.second], {}, async ({ run, events, actions }) => {
+    assert.equal((await run()).deleted, 2);
+    assert.equal(events[0].yesterdayEngagedCount, 3);
+    assert.equal(events[0].yesterdayPruneEnabled, true);
+    assert.deepEqual(events.filter(event => event.step === 'prune_zero_clicks_item_deleted').map(event => event.title), [fixtures.yesterday.title, fixtures.second.title]);
+    assert.equal((await actions()).some(action => action.includes(':today') || action.includes(':engaged')), false);
   });
 });
 

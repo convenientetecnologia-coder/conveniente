@@ -19,6 +19,7 @@ const { readCtConfig, normalizeCtBaseUrl } = require('./ctConfig.js');
 const robePostPublishId = require('./robePostPublishId.js');
 const robePostPublishRenew = require('./robePostPublishRenew.js');
 const { pruneZeroClicks } = require('./marketplacePruneZeroClicks.js');
+const { renewEngaged } = require('./marketplaceRenewEngaged.js');
 const robeNavigationFlow = require('./robeNavigationFlow.js');
 const anuncioFlow = require('./anuncioFlow.js');
 const flowAlertFlags = require('./flowAlertFlags.js');
@@ -5348,18 +5349,25 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
 
     if (published && page && page !== postPublishSource && !preserveCreatePageForHuman &&
         postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
-      try {
-        const result = await pruneZeroClicks(page, {
-          confirmed: true,
-          onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row })
-        });
-        if (result.skipped) stepLog.appendJSONL(nome, 'robe', {
-          attempt: attId, step: 'prune_zero_clicks_skipped', reason: result.reason, surface: result.surface
-        });
-      } catch (error) {
-        stepLog.appendJSONL(nome, 'robe', {
-          attempt: attId, step: 'prune_zero_clicks_done', deleted: 0, reason: error.code || 'prune_error'
-        });
+      const deadlineAt = Date.now() + 120_000;
+      const postConfig = serverConfig.readServerConfigEffective().robe;
+      for (const [kind, run, prefix] of [
+        ['pruneZeroClicks', pruneZeroClicks, 'prune_zero_clicks'],
+        ['renewEngaged', renewEngaged, 'renew_engaged']
+      ]) {
+        try {
+          const result = await run(page, {
+            account: nome, confirmed: true, config: postConfig[kind], deadlineAt,
+            onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row })
+          });
+          if (result.skipped) stepLog.appendJSONL(nome, 'robe', {
+            attempt: attId, step: `${prefix}_skipped`, reason: result.reason, surface: result.surface
+          });
+        } catch (error) {
+          stepLog.appendJSONL(nome, 'robe', {
+            attempt: attId, step: `${prefix}_done`, reason: error.code || 'post_management_error'
+          });
+        }
       }
     }
 
