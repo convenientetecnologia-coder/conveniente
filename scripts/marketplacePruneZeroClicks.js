@@ -82,9 +82,12 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
     const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
     const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
     if (right - left < 2 || bottom - top < 2) return false;
-    const x = (left + right) / 2, y = (top + bottom) / 2;
-    const hit = document.elementFromPoint(x, y);
-    return hit && element.contains(hit) && Date.now() < deadlineAt ? { x, y } : null;
+    for (const [horizontal, vertical] of [[.5, .5], [.3, .5], [.7, .5], [.5, .3], [.5, .7]]) {
+      const x = left + (right - left) * horizontal, y = top + (bottom - top) * vertical;
+      const hit = document.elementFromPoint(x, y);
+      if (hit && element.contains(hit) && Date.now() < deadlineAt) return { x, y };
+    }
+    return null;
   };
   const click = element => {
     if (!pointFor(element)) return false;
@@ -149,14 +152,16 @@ function inspectSelling({ action, origin, path, deadlineAt, cardSelector, candid
     if (dialogs.length || menuItems.length || confirmHeadings.length) return { stop: 'existing_overlay' };
     if (!visible(card)) return { stop: 'card_not_visible' };
     if (cards.filter(other => text(label(other)).startsWith(title + ',')).length !== 1) return { stop: 'ambiguous_listing_title' };
-    card.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    more.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
     return { title };
   }
   if (action === 'more') {
     if (dialogs.length || menuItems.length || confirmHeadings.length || more.getAttribute('aria-expanded') === 'true') {
       return { stop: 'existing_overlay' };
     }
-    return { clicked: click(more) };
+    if (!visible(more)) return { detail: 'card_menu_hidden' };
+    if (more.closest('[aria-disabled="true"],[aria-busy="true"]')) return { detail: 'card_menu_disabled' };
+    return { point: pointFor(more), detail: 'card_menu_covered_or_offscreen' };
   }
   if (action === 'menu_delete') {
     if (confirmHeadings.length) return { stop: 'unexpected_confirmation' };
@@ -212,6 +217,8 @@ async function pruneZeroClicks(page, {
   const draw = (min, max) => min + Math.floor(random() * (max - min + 1));
   const target = draw(2, 6);
   let deleted = 0, reason = 'time_budget', detail = null, current = null, issued = false;
+  let lastUnavailable = null;
+  const unavailable = new Set();
   const emit = (step, data) => { try { onEvent({ step, target, deleted, ...data }); } catch {} };
   const remaining = () => Math.min(deadlineAt - clock(), interactionBudget.timeout(page, SESSION_LIMIT_MS, clock()));
   const stop = (code, detail) => Object.assign(new Error(code), { pruneReason: code, detail });
@@ -238,7 +245,7 @@ async function pruneZeroClicks(page, {
           deadlineAt: Math.min(deadlineAt, clock() + left), candidate, receipt
         });
         if (data.point) {
-          // Present a native pointer event to the menu item. The destructive
+          // Use native pointer events for the menu controls. The destructive
           // confirmation remains bound to the exact DOM node in inspectSelling.
           assertReady();
           await page.mouse.click(data.point.x, data.point.y);
@@ -271,11 +278,25 @@ async function pruneZeroClicks(page, {
     while (deleted < target) {
       const { labels } = await read('scan');
       const next = labels.map(label => ({ label, data: parseListingLabel(label, clock()) }))
-        .find(candidate => candidate.data?.clicks === 0 && candidate.data.ageDays >= 2 && labels.indexOf(candidate.label) === labels.lastIndexOf(candidate.label));
-      if (!next) { reason = 'no_eligible_card'; break; }
-      current = { ...next, ...(await read('scroll', next)) };
-      await delay(draw(800, 2200));
-      await until('more', current, null, r => r.clicked, 4500, 'card_menu_not_ready');
+        .find(candidate => !unavailable.has(candidate.label) && candidate.data?.clicks === 0 && candidate.data.ageDays >= 2 &&
+          labels.indexOf(candidate.label) === labels.lastIndexOf(candidate.label));
+      if (!next) { reason = lastUnavailable || 'no_eligible_card'; break; }
+      current = next;
+      try {
+        current = { ...next, ...(await read('scroll', next)) };
+        await delay(draw(800, 2200));
+        await until('more', current, null, r => r.clicked, 10_000, 'card_menu_not_ready');
+      } catch (error) {
+        // This path has not opened a menu. A disabled or ambiguous card
+        // cannot prevent other eligible cards from being inspected.
+        if (!['card_menu_not_ready','card_not_visible','card_menu_unbound','ambiguous_card',
+          'card_title_mismatch','ambiguous_listing_title','card_changed'].includes(error.pruneReason)) throw error;
+        unavailable.add(next.label);
+        lastUnavailable = error.pruneReason;
+        detail = error.detail || null;
+        emit('prune_zero_clicks_item_skipped', { title: current.title, date: current.data.date, reason: lastUnavailable, detail });
+        continue;
+      }
       await delay(draw(800, 2200));
       await until('menu_delete', current, null, r => r.clicked, 7000, 'delete_option_not_ready');
       await delay(draw(800, 2200));

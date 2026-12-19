@@ -27,7 +27,7 @@ function html(items, options) {
   const cards = items.map(item => `
     <article id="${item.id}">
       <div aria-label="${label(item.title, item.date, item.clicks)}" role="button">${item.title}</div>
-      <div><div role="button" aria-expanded="false" aria-label="Mais opções para ${item.title}" onclick="showMenu('${item.id}', this)">Mais opções</div></div>
+      <div><div role="button" aria-expanded="false" ${options.blockedId===item.id?'aria-disabled="true"':''} aria-label="Mais opções para ${item.title}" onclick="if(event.isTrusted)showMenu('${item.id}', this)">Mais opções</div></div>
     </article>`).join('');
   return `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><style>
     body { font:16px Arial; margin: 20px; }
@@ -65,17 +65,18 @@ function html(items, options) {
 let browser;
 before(async () => {
   const executablePath = require('./fileStore').findChromeStablePath();
-  browser = await puppeteer.launch({ executablePath, headless: true, args: ['--disable-background-networking'] });
+  browser = await puppeteer.launch({ executablePath, headless: true, args: ['--disable-background-networking', '--no-proxy-server', '--host-resolver-rules=MAP *.facebook.com 127.0.0.1'] });
 });
 after(async () => { await browser?.close(); });
 
-async function withFixture(items, settings, body, url = SELLING) {
+async function withFixture(items, settings, exercise, url = SELLING) {
   const page = await browser.newPage();
   try {
+    const body = html(items, settings);
     await page.setRequestInterception(true);
     page.on('request', request => {
       const operation = request.isNavigationRequest() && request.url() === url
-        ? request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: html(items, settings) })
+        ? request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body })
         : request.abort();
       operation.catch(() => {});
     });
@@ -87,7 +88,7 @@ async function withFixture(items, settings, body, url = SELLING) {
       wait: async ms => { offset += ms; await sleep(Math.min(ms, 45)); },
       onEvent: row => events.push(row), ...overrides
     });
-    await body({ run, events, page, actions: () => page.evaluate(() => window.fixtureEvents) });
+    await exercise({ run, events, page, actions: () => page.evaluate(() => window.fixtureEvents) });
   } finally { await page.close(); }
 }
 
@@ -205,5 +206,16 @@ test('uses the visible exact confirmation even if the Cancel twin is hidden', as
   await withFixture([fixtures.today, fixtures.old], { survey: true, hiddenCancel: true }, async ({ run, actions }) => {
     assert.equal((await run()).deleted, 1);
     assert.deepEqual(await actions(), ['menu:old','option:old','confirm:old','survey:old']);
+  });
+});
+
+
+test('skips a disabled card menu and scrolls to a different eligible card', async () => {
+  const filler = Array.from({ length: 10 }, (_, i) => ({ ...fixtures.today, id: 'recent'+i, title: 'Recente '+i }));
+  await withFixture([fixtures.old, ...filler, fixtures.second], { survey: true, blockedId: 'old' }, async ({ run, events, actions }) => {
+    assert.equal((await run()).deleted, 1);
+    assert.equal(events[1].step, 'prune_zero_clicks_item_skipped');
+    assert.equal(events[1].detail, 'card_menu_disabled');
+    assert.deepEqual(await actions(), ['menu:second','option:second','confirm:second','survey:second']);
   });
 });
