@@ -162,18 +162,18 @@ test('actual field verification rejects truncated titles and descriptions', asyn
   assert.equal((await fields.preencherDescricaoItem(page)).ok, false);
   assert.deepEqual(calls, ['Título completo', 'Descrição completa']);
 });
-test('the production shuffled composer always fills descriptions, including when an old saved flag is false', async () => {
+test('the production shuffled composer honors descriptions enabled, disabled, and default in every field order', async () => {
   const a = source.indexOf('    const photoSize = ', source.indexOf('async function startRobe(')), b = source.indexOf('    // LOCALIZAÇÃO', a);
   assert.ok(a > 0 && b > a);
   const orders = new Set();
-  for (const random of [0, .2, .6, .9999]) {
+  for (const enabled of [undefined, true, false]) for (const random of [0, .2, .6, .9999]) {
     const calls = [], rows = [];
     const context = { batchPolicy:require('./robeBatchPolicy'), serverConfig:{readServerConfigEffective:()=>({robe:{}})}, fotoUploaded: false, fotoNome: 'test.png', fotoPath: 'test.png', page: {}, composePlan: null, nome: 'test', attId: 'test', postingSize: 'M', pick: { usedScope: 'm' },
       pickRandomItemTitulo: () => 'Título Selecionado', robeNavigationFlow: require('./robeNavigationFlow').createNavigationFlow({ random: () => random }),
       findFileInputEverywhere: async () => ({ uploadFile: async () => calls.push('photos') }), waitBeforeComposeAction: async () => {}, sleep: async () => {}, jitter: () => 0,
       preencherTitulo: async (_page, value) => { assert.equal(value, 'Título Selecionado'); calls.push('title'); }, preencherPreco: async () => calls.push('price'),
       selecionarCategoriaMoveis: async () => { calls.push('category'); return { value: 'Móveis' }; }, selecionarCondicaoNovo: async () => { calls.push('condition'); return { value: 'Novo' }; },
-      _assertCategoriaApplied: async () => true, serverConfig: { readServerConfigEffective: () => ({ robe: { useItemDescriptionInAds: false } }) },
+      _assertCategoriaApplied: async () => true, serverConfig: { readServerConfigEffective: () => ({ robe: { useItemDescriptionInAds: enabled } }) },
       preencherDescricaoItem: async () => { calls.push('description'); return { ok: true, len: 400, catalog: composer.FILE }; },
       stepLog: { appendJSONL: (_name, _kind, row) => rows.push(row) }, require: name => {
         if (name === './uiCadence') return { pause: async () => {} };
@@ -183,18 +183,32 @@ test('the production shuffled composer always fills descriptions, including when
       } };
     await vm.runInNewContext('(async()=>{' + source.slice(a, b) + '})()', context);
     const order = [...rows.find(row => row.step === 'compose_field_order').order];
-    assert.deepEqual(calls, order); assert.equal(calls.filter(field => field === 'description').length, 1);
-    assert.equal(rows.some(row => row.step === 'description_skipped'), false); orders.add(order.join(','));
+    assert.deepEqual(calls, order.filter(field => enabled !== false || field !== 'description'));
+    assert.equal(calls.filter(field => field === 'description').length, enabled === false ? 0 : 1);
+    assert.equal(rows.some(row => row.step === 'description_skipped'), enabled === false); orders.add(order.join(','));
   }
   assert.ok(orders.size > 1);
 });
-test('new titles are selectable and default, descriptions are mandatory, old packs remain available', () => {
+test('description choice survives normalization and the panel can load and save both choices', () => {
   const config = require('./serverConfig');
   assert.equal(config.ITEM_TITLES_PACK_DEFAULT, 'tituloscampeoes');
   for (const name of ['tituloscampeoes', 'titulos', 'titulosBR', 'titulospadraobr']) assert.ok(config.ITEM_TITLES_PACKS[name]);
-  assert.equal(config.buildNormalizedConfig({ robe: { useItemDescriptionInAds: false } }).robe.useItemDescriptionInAds, true);
+  for (const enabled of [undefined, true, false]) {
+    assert.equal(config.buildNormalizedConfig({ robe: { useItemDescriptionInAds: enabled } }).robe.useItemDescriptionInAds, enabled !== false);
+    assert.equal(config.validateServerConfigPayload({ robe: { useItemDescriptionInAds: enabled } }).ok, true);
+  }
   const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
-  assert.match(html, /option value="tituloscampeoes"/); assert.match(html, /id="srvUseItemDescriptionInAds" disabled/);
+  assert.match(html, /option value="tituloscampeoes"/);
+  const select = html.match(/<select id="srvUseItemDescriptionInAds"[^>]*>[\s\S]*?<\/select>/)[0];
+  assert.doesNotMatch(select, /disabled/); assert.match(select, /value="0"/); assert.match(select, /value="1"/);
+  const hydrate = html.match(/if \(useItemDescriptionInAdsEl\) \{([\s\S]*?)\}/)[1];
+  const save = html.match(/useItemDescriptionInAds: ([^\n]+),/)[1];
+  for (const enabled of [true, false]) {
+    const el = { value: '' };
+    vm.runInNewContext(hydrate, { useItemDescriptionInAdsEl: el, robe: { useItemDescriptionInAds: enabled } });
+    assert.equal(el.value, enabled ? '1' : '0');
+    assert.equal(vm.runInNewContext(save, { useItemDescriptionInAdsEl: el }), enabled);
+  }
 });
 test('isolated Chrome receives complete dynamically composed description and title through the actual shared typing function', { timeout: 180000 }, async () => {
   const browser = await require('puppeteer').launch({ headless: true, args: ['--no-sandbox'] });

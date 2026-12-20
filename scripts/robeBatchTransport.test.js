@@ -21,8 +21,8 @@ test('the real HTTP client includes batchSize in the admission body, before the 
   let request;
   client.request = async (_path, body) => { request = body; return { state: 'granted', operationId: body.operationId }; };
   client.controlRequest = async () => ({ state: 'active', binding: {} });
-  await client.acquire({ accountId: 'account', type: 'publish', batchSize: 4, eligiblePhoneIds: ['p001'] });
-  assert.equal(request.batchSize, 4); assert.equal(request.type, 'publish');
+  await client.acquire({ accountId: 'account', type: 'publish', batchSize: 20, eligiblePhoneIds: ['p001'] });
+  assert.equal(request.batchSize, 20); assert.equal(request.type, 'publish');
 });
 test('actual rail clears old response evidence for each next item and refuses an unconfirmed predecessor', async () => {
   const source = fs.readFileSync(require.resolve('./robeRail'), 'utf8');

@@ -6,11 +6,23 @@ test('batch defaults, validation, and independent partial price settings', () =>
   const config = require('./serverConfig');
   const n = config.buildNormalizedConfig({ robe: { price: { min: 20, max: 120 }, postsPerBatchMin: 1, postsPerBatchMax: 1 } });
   assert.deepEqual(n.robe.price, { enabled: true, min: 20, max: 120, step: 10, zeroWeightPercent: 35 });
-  for (const robe of [{ postsPerBatchMin: 0 }, { postsPerBatchMax: 11 }, { postsPerBatchMin: 5, postsPerBatchMax: 2 },
+  for (const robe of [{ postsPerBatchMin: 0 }, { postsPerBatchMax: 21 }, { postsPerBatchMin: 5, postsPerBatchMax: 2 },
     { price: { step: 0 } }, { price: { min: 81, max: 80 } }, { price: { enabled: 'no' } },
     { postingWindow: { startMinute: 20, endMinute: 20 } }]) {
     assert.equal(config.validateServerConfigPayload({ robe }).ok, false, JSON.stringify(robe));
   }
+});
+
+test('11, 12 and 20 are valid batch maxima; 21 is rejected rather than silently saved as 20', () => {
+  const config = require('./serverConfig');
+  for (const max of [11, 12, 20]) {
+    const robe = { postsPerBatchMin: 5, postsPerBatchMax: max };
+    assert.equal(config.validateServerConfigPayload({ robe }).ok, true);
+    assert.equal(config.buildNormalizedConfig({ robe }).robe.postsPerBatchMax, max);
+    assert.equal(policy.drawCount(robe, () => .999999), max);
+  }
+  assert.equal(config.validateServerConfigPayload({ robe: { postsPerBatchMin: 5, postsPerBatchMax: 21 } }).ok, false);
+  assert.equal(policy.batchBudgetMs(20), 20 * (1200000 + 420000 + 300000) + 4080000 + 19 * 40000 + 60000);
 });
 test('São Paulo posting window includes 07:00 and excludes 21:30; overnight and 24h work', () => {
   const at = clock => Date.parse('2026-12-19T' + clock + '-03:00');
@@ -54,8 +66,8 @@ test('a pause arriving between two posts is checked again before opening the nex
 test('budget includes every slow posting and ID phase, final routines and release margin', () => {
   assert.equal(policy.batchBudgetMs(4), 4 * (1200000 + 420000 + 300000) + 4080000 + 3 * 40000 + 60000);
   assert.equal(policy.batchBudgetMs(10), 395 * 60000);
-  assert.throws(() => policy.batchBudgetMs(11));
-  const plan = { maxBatchSize: 10, itemMinSeconds: 1200, itemIdSeconds: 420, setupSeconds: 300, betweenItemSeconds: 40, finalPhaseSeconds: 4080, marginSeconds: 60 };
+  assert.throws(() => policy.batchBudgetMs(21));
+  const plan = { maxBatchSize: 20, itemMinSeconds: 1200, itemIdSeconds: 420, setupSeconds: 300, betweenItemSeconds: 40, finalPhaseSeconds: 4080, marginSeconds: 60 };
   assert.doesNotThrow(() => policy.assertProxyCapability(plan, 4));
   assert.throws(() => policy.assertProxyCapability(null, 4), /authority_upgrade_required/);
   assert.throws(() => policy.assertProxyCapability({ ...plan, finalPhaseSeconds: 600 }, 4), /budget_upgrade_required/);

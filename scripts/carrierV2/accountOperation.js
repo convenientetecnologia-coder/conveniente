@@ -15,7 +15,7 @@ async function beginOnce({nome,purpose,intent='observe',hotUntil=0,batchSize,obs
  const routeHealth=()=>({flowErrors:op?.flowErrors||0,lastFlowError:op?.lastFlowError||null,transportError:op?.transportError||null,heartbeatError:op?.heartbeatError?String(op.heartbeatError.message||op.heartbeatError).slice(0,160):null,heartbeatRecovery:op?.heartbeatRecovery||null});
  const persist=()=>{if(op)row.routeHealth=routeHealth();write(file,row)};
  try{
-  if(batchSize!==undefined){if(type!=='publish'||!Number.isSafeInteger(batchSize)||batchSize<1||batchSize>10)throw Error('cp2_batch_invalid');const cap=await new Client(config).capabilities(signal);require('../robeBatchPolicy').assertProxyCapability(cap.publishBatches,batchSize);}
+  if(batchSize!==undefined){if(type!=='publish'||!Number.isSafeInteger(batchSize)||batchSize<1||batchSize>20)throw Error('cp2_batch_invalid');const cap=await new Client(config).capabilities(signal);require('../robeBatchPolicy').assertProxyCapability(cap.publishBatches,batchSize);}
   if(type==='virtus'||type==='provision')onWait({state:'checking_capabilities'});
   if(type==='virtus'){const probe=new Client(config);const cap=await probe.capabilities(signal);if(cap.virtusTurns!==true)throw Error('virtus_executor_upgrade_required');if(cap.rotation?.version!==1)throw Error('virtus_rotation_upgrade_required');}
   if(type==='provision'&&(await new Client(config).capabilities(signal)).accountProvision!==true)throw Error('cadastro_proxy_executor_upgrade_required');

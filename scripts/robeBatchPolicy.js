@@ -1,6 +1,6 @@
 'use strict';
 
-const MAX_BATCH_SIZE = 10;
+const MAX_BATCH_SIZE = 20;
 const ITEM_BUDGET_MS = 1_200_000;
 const POST_BUDGET_MS = 600_000;
 // Existing phase ceilings, not mandatory waits: ID after each confirmed

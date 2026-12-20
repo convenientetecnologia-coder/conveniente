@@ -503,17 +503,33 @@ function readJsonSafe(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 
-function pickRandomItemTitulo(size) {
-  if (itemTitleCatalog.sizedFile(size)) return itemTitleCatalog.pickSized(size);
+function pickRandomItemTitulo(size, onSelection = () => {}) {
   const cfg = serverConfig.readServerConfigEffective();
-  const pack = cfg?.robe?.itemTitlesPack || serverConfig.ITEM_TITLES_PACK_DEFAULT;
+  const requestedPack = cfg?.robe?.itemTitlesPack || serverConfig.ITEM_TITLES_PACK_DEFAULT;
+  let pack = requestedPack, fallback = null;
+  if (pack === 'titulosPMG') {
+    const file = itemTitleCatalog.sizedFile(size);
+    if (file) {
+      try {
+        const title = itemTitleCatalog.pickSized(size);
+        onSelection({ pack, file, fallback: null });
+        return title;
+      } catch (error) { fallback = String(error.code || error.message).slice(0, 160); }
+    } else fallback = 'photo_size_unknown';
+    pack = 'tituloscampeoes';
+  }
   const primary = serverConfig.resolveItemTitlesPath(pack);
-  if (path.basename(primary) === itemTitleCatalog.FILE) return itemTitleCatalog.pick(primary, size);
+  if (path.basename(primary) === itemTitleCatalog.FILE) {
+    const title = itemTitleCatalog.pick(primary, size);
+    onSelection({ pack, requestedPack, file: path.basename(primary), fallback });
+    return title;
+  }
   const titulos = readJsonSafe(primary, []);
   const list = Array.isArray(titulos)
     ? titulos.map((s) => String(s || '').trim()).filter(Boolean)
     : [];
   if (!list.length) throw new Error('titulos_pack_vazio');
+  onSelection({ pack, requestedPack, file: path.basename(primary), fallback });
   return list[Math.floor(Math.random() * list.length)];
 }
 function writeJsonAtomic(file, dataObj) {
@@ -4984,11 +5000,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
     }
 
     const photoSize = /^[pmg]$/i.test(pick.usedScope) ? pick.usedScope : null;
-    const titulo = pickRandomItemTitulo(photoSize);
-    if (photoSize) stepLog.appendJSONL(nome, 'robe', {
-      attempt: attId, step: 'item_title_photo_pack', photoScope: photoSize,
-      file: `titulos_${photoSize.toUpperCase()}.json`
-    });
+    const titulo = pickRandomItemTitulo(photoSize, selection => stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'item_title_photo_pack', photoScope: photoSize, ...selection }));
     const completedFields = new Set();
     let selectedCategory = null, selectedCondition = null, selectedDescription = null;
     const composeActions = {
@@ -5164,6 +5176,10 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
         completedFields.add('condition');
       },
       description: async () => {
+        if (serverConfig.readServerConfigEffective().robe.useItemDescriptionInAds === false) {
+          stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'description_skipped', reason: 'configuration_disabled' });
+          return;
+        }
         await waitBeforeComposeAction(composePlan, 'before_description', { nome, attId, page,
           prepareCategory: async () => {
             if (completedFields.has('category')) return false;

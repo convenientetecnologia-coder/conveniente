@@ -14,6 +14,7 @@ const CONFIG_VERSION = 1;
 
 const ITEM_TITLES_PACK_DEFAULT = "tituloscampeoes";
 const ITEM_TITLES_PACKS = Object.freeze({
+  titulosPMG: { file: "tituloscampeoes.json", label: "Títulos P/M/G (fallback: Campeões)", countries: Object.freeze(["br"]) },
   tituloscampeoes: { file: "tituloscampeoes.json", label: "Títulos Campeões (Sem Vírgulas)", countries: Object.freeze(["br"]) },
   titulospadraobr: { file: "titulospadraobr.json", label: "Padrão BR Novo (Validado)", countries: Object.freeze(["br"]) },
   titulos: { file: "titulos.json", label: "Padrão anterior", countries: Object.freeze(["br"]) },
@@ -649,7 +650,7 @@ function buildNormalizedConfig(raw, { totalMemMB = getTotalMemMB(), source = "de
     countryPack.id,
     robe.itemTitlesPack || DEFAULTS.robe.itemTitlesPack
   );
-  const useItemDescriptionInAds = true;
+  const useItemDescriptionInAds = robe.useItemDescriptionInAds !== false;
   const publishWithProxy = robe.publishWithProxy === true;
 
   const workerRamDivisorGb = clamp(

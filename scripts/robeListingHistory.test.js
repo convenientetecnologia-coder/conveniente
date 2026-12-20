@@ -46,3 +46,51 @@ test('serialized concurrent writes do not lose publications', async t => {
   await Promise.all(Array.from({ length: 50 }, (_, i) => store.record(entry({ listingId: String(i), title: 'Título ' + i }), NOW)));
   assert.equal((await store.read(NOW)).length, 50);
 });
+
+test('real seller labels strip price and stock metadata while preserving commas in the title', async t => {
+  const store = fixture(t);
+  for (const [i, title] of ['Frete e Carreto', 'Mudança, Aqui e Agora', 'Carreto Rápido', 'Frete Grátis Hoje'].entries()) {
+    await store.record(entry({ title, listingId: String(i) }), NOW);
+  }
+  const labels = [
+    'Frete e Carreto, R$ 80, Em estoque, Anunciado em 19/12, Anunciado no Marketplace, 2 cliques no classificado',
+    'Mudança, Aqui e Agora, R$1.896,00, Em estoque, Anunciado em 19/12, Anunciado no Marketplace, 1 clique no classificado',
+    'Carreto Rápido, Grátis, Disponível, Anunciado em 19/12, Anunciado no Marketplace, 3 cliques no classificado',
+    'Frete Grátis Hoje, R$0, Em estoque, Anunciado em 19/12, Anunciado no Marketplace, 0 cliques no classificado'
+  ];
+  const cards = history.cardsFromLabels(labels, NOW);
+  assert.deepEqual(cards.map(card => card.title), ['Frete e Carreto', 'Mudança, Aqui e Agora', 'Carreto Rápido', 'Frete Grátis Hoje']);
+  assert.equal((await store.observe(cards, NOW)).updated, 4);
+  assert.deepEqual((await store.read(NOW)).map(row => row.clicks), [2, 1, 3, 0]);
+  assert.equal(history.engagedLocations(await store.read(NOW), 'Curitiba', NOW).has('hauer'), true);
+});
+
+test('labels with invalid clicks or dates cannot create positive location evidence', async t => {
+  const store = fixture(t); await store.record(entry(), NOW);
+  const cards = history.cardsFromLabels([
+    'Frete e Carreto, R$80, Em estoque, Anunciado em 31/11, 3 cliques no classificado',
+    'Frete e Carreto, R$80, Em estoque, Anunciado em 19/12, muitos cliques no classificado',
+    'Frete e Carreto, R$80, Em estoque, Anunciado em 19/12, Anunciado em 18/12, 3 cliques no classificado',
+    null
+  ], NOW);
+  assert.deepEqual(cards, []); assert.equal((await store.observe(cards, NOW)).updated, 0);
+  assert.equal((await store.read(NOW))[0].clicks, null);
+});
+
+test('the production post-publication click read is independent of delete and renew switches', async () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(__dirname, 'robe.js'), 'utf8');
+  const a = source.indexOf('    if (batch && published && !preserveCreatePageForHuman');
+  const b = source.indexOf('    let postManagementRateLimited', a);
+  assert(a > 0 && b > a);
+  const observed = [];
+  const context = { batch: { last: true }, published: true, preserveCreatePageForHuman: false,
+    postPublishIdResult: { ok: true }, page: { url: () => 'https://www.facebook.com/marketplace/you/selling' },
+    nome: 'account', attId: 'attempt', require: name => require(name),
+    serverConfig: { readServerConfigEffective: () => ({ robe: { pruneZeroClicks: { enabled: false }, renewEngaged: { enabled: false } } }) },
+    listingHistory: { refreshFromPage: async (_page, account) => { observed.push(account); return { updated: 1 }; } },
+    stepLog: { appendJSONL() {} }
+  };
+  await vm.runInNewContext('(async()=>{' + source.slice(a, b) + '})()', context);
+  assert.deepEqual(observed, ['account']);
+});

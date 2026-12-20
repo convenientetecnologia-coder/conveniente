@@ -1,6 +1,6 @@
 'use strict';
 function begin(row,stage,now=Date.now()){
- if(!(['identity','renew','virtus'].includes(stage)||/^publish_(?:[2-9]|10)$/.test(stage))||row.type!=='publish')throw Error('cp2_invalid_account_stage');
+ if(!(['identity','renew','virtus'].includes(stage)||/^publish_(?:[2-9]|1\d|20)$/.test(stage))||row.type!=='publish')throw Error('cp2_invalid_account_stage');
  if(row.pendingStage===stage)return false;
  const publication=stage.match(/^publish_(\d+)$/);
  if(publication){

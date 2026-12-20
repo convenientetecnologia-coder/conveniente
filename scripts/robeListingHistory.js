@@ -71,14 +71,22 @@ function chooseLocation(candidates, city, entries, { random = Math.random, now =
   const pool = good.length && explore.length ? (random() < .8 ? good : explore) : good.length ? good : explore;
   return pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))];
 }
+function cardsFromLabels(labels, now = Date.now()) {
+  const { parseListingLabel } = require('./marketplaceSellerSession');
+  return labels.map(label => {
+    const data = parseListingLabel(label, now), marker = String(label).match(/,\s*Anunciado em\s+\d{2}\/\d{2}/i);
+    if (!data || !marker) return null;
+    const prefix = label.slice(0, marker.index).replace(/\s+/g, ' ').trim();
+    // Seller accessibility labels put price and availability between the title
+    // and publication date. Preserve commas inside the title itself.
+    const priced = prefix.match(/^(.*),\s*(?:R\$\s*\d[\d., ]*|Gr[aá]tis|Gratuito|A combinar)(?:,.*)?$/iu);
+    const title = (priced ? priced[1] : prefix).trim();
+    return title ? { ...data, title } : null;
+  }).filter(Boolean);
+}
 async function observeLabels(account, labels, now = Date.now()) {
   if (!account || !labels?.length) return { updated: 0 };
-  const { parseListingLabel } = require('./marketplaceSellerSession');
-  const cards = labels.map(label => {
-    const data = parseListingLabel(label, now), marker = String(label).match(/,\s*Anunciado em\s+\d{2}\/\d{2}/i);
-    return data && marker ? { ...data, title: label.slice(0, marker.index).trim() } : null;
-  }).filter(Boolean);
-  return store(account).observe(cards, now);
+  return store(account).observe(cardsFromLabels(labels, now), now);
 }
 async function refreshFromPage(page, account) {
   const { sellingUrl, CARD_SELECTOR } = require('./marketplaceSellerSession');
@@ -97,4 +105,4 @@ async function refreshFromPage(page, account) {
     return observeLabels(account, labels);
   } finally { clearTimeout(timer); }
 }
-module.exports = { RETENTION_MS, key, dateKey, compact, store, chooseLocation, engagedLocations, observeLabels, refreshFromPage };
+module.exports = { RETENTION_MS, key, dateKey, compact, store, chooseLocation, engagedLocations, cardsFromLabels, observeLabels, refreshFromPage };

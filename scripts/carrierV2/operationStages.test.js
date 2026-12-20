@@ -1,5 +1,16 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),stages=require('./operationStages');
+
+test('all twenty posts have independent confirmations and post 21 is refused',()=>{
+ const row={type:'publish',sent:true,result:'confirmed'};
+ for(let index=2;index<=20;index++){
+  stages.begin(row,`publish_${index}`,index);assert.equal(row.result,'unknown');
+  assert.equal(row.stageResults[`publish_${index}`].state,'unknown');
+  stages.confirm(row,index,`publish_${index}`);assert.equal(row.result,'confirmed');
+ }
+ assert.equal(Object.keys(row.stageResults).length,20);
+ assert.throws(()=>stages.begin(row,'publish_21'),/invalid_account_stage/);
+});
 test('each new advertisement has its own unknown/confirmed stage and cannot skip a confirmation',()=>{
  const row={type:'publish',sent:true,result:'confirmed'};
  stages.begin(row,'publish_2',1);assert.equal(row.result,'unknown');assert.equal(row.stageResults.publish.state,'confirmed');
@@ -8,7 +19,7 @@ test('each new advertisement has its own unknown/confirmed stage and cannot skip
  assert.equal(stages.begin(row,'publish_2',4),false);
  stages.begin(row,'publish_3',5);assert.equal(row.result,'unknown');assert.equal(row.stageResults.publish_2.state,'confirmed');
  stages.confirm(row,6,'publish_3');assert.equal(row.result,'confirmed');
- assert.throws(()=>stages.begin(row,'publish_11'),/invalid_account_stage/);
+ assert.throws(()=>stages.begin(row,'publish_21'),/invalid_account_stage/);
 });
 test('later unconfirmed side effect never borrows an earlier publish confirmation',()=>{
  const row={type:'publish',sent:true,result:'confirmed'};assert.equal(stages.begin(row,'identity',1),true);
