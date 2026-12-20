@@ -2,18 +2,23 @@
 const test = require('node:test'), assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs');
 const source = fs.readFileSync(require.resolve('./robe'), 'utf8'), policy = require('./robeBatchPolicy');
 const start = source.indexOf('async function startRobe('), end = source.indexOf('async function startRobeItem(', start);
-function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = false, quarantineAfter = -1 } = {}) {
+function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = false, quarantineAfter = -1, baseCount = 4, light = false, flags = {ativo:false}, random = () => 0 } = {}) {
   const events = [], calls = [], counters = { open: 0, close: 0, cooldown: 0, pause: 0 };
   const manifest = { fp: {}, cookies: [], accountFlags: {} }, browser = { isConnected: () => true }, page = { isClosed: () => false };
   if (quarantined) manifest.robeRateLimitedUntil = Date.now() + require('./robeRateLimit').PAUSE_MS;
-  const cfg = { postsPerBatchMin: 4, postsPerBatchMax: 4, postingWindow: { enabled: window } };
+  manifest.robeRhythm={proxima_rodada_leve:light};
+  const count = flags.ativo!==false && flags.modo_leve_ativo!==false && light ? Math.max(1,Math.floor(baseCount/2)) : baseCount;
+  const cfg = { postsPerBatchMin: baseCount, postsPerBatchMax: baseCount, postingWindow: { enabled: window }, config_ritmo:flags };
+  const when = Date.parse('2026-12-19T03:00:00-03:00');
+  const store = { read:async()=>manifest,update:async(_name,action)=>{const before=Number(manifest.robeCooldownUntil)||0;action(manifest);if(manifest.robeCooldownUntil>before)counters.cooldown++;return manifest;} };
+  const rhythm = require('./robeRhythm').createRhythm({store,clock:()=>when,random,onEvent() {}});
   const active = new Set();
-  const rail = { browser, operationSnapshot: () => ({ healthy: true, batchSize: 4 }), beginPublication: i => events.push(['begin', i]), destroy: async () => { counters.close++; } };
+  const rail = { browser, operationSnapshot: () => ({ healthy: true, batchSize: count }), beginPublication: i => events.push(['begin', i]), destroy: async () => { counters.close++; } };
   const run = vm.runInNewContext(source.slice(start, end) + '\nstartRobe', {
     batchPolicy: { ...policy, windowOpen: c => policy.windowOpen(c, Date.parse('2026-12-19T03:00:00-03:00')) }, activeBatches: active,
-    serverConfig: { readServerConfigEffective: () => ({ robe: cfg }) }, Date, Math, sleep: async () => {},
+    serverConfig: { readServerConfigEffective: () => ({ robe: cfg }) }, Date:{now:()=>when}, Math, sleep: async () => {},
     stepLog: { attemptId: () => 'batch', appendJSONL: (...args) => events.push(args.at(-1)) },
-    manifestStore: { read: async () => manifest, update: async (_, action) => { counters.cooldown++; action(manifest); } },
+    manifestStore: store,
     startRobeItem: async (same, name, pause, names, deletion, batch) => {
       assert.equal(same, browser); batch.onPage(page); calls.push(batch);
       if (batch.index === throwAt) throw Error('test_throw');
@@ -21,9 +26,11 @@ function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = fals
       return batch.index === failAt ? { ok: false, published: false, error: 'publish_not_confirmed' } : { ok: true, published: true, city: 'Curitiba' };
     },
     require: name => {
+      if (name === './robeRhythm') return rhythm;
+      if (name === './robeWindowCooldown') return {reschedule:(account,options)=>require('./robeWindowCooldown').reschedule(account,{...options,clock:()=>when,random:()=>0,onEvent(){}})};
       if (name === './robeRateLimit') return require('./robeRateLimit');
       if (name === './mobilePublishProxy') return { readSettings: () => ({ enabled: true }) };
-      if (name === './robeRail') return { openRobeRail: async options => { counters.open++; assert.equal(options.batchSize, 4); return rail; } };
+      if (name === './robeRail') return { openRobeRail: async options => { counters.open++; assert.equal(options.batchSize, count); return rail; } };
       if (name === './marketplaceIdentityState') return { holdUntil: () => 0 };
       if (name === './accountSecurityGate') return { fromFlags: () => null };
       if (name === './fileStore') return { desiredPath: 'fixture', readJsonSafe: () => ({ perfis: { account: { active: true } } }) };
@@ -54,7 +61,7 @@ test('exception releases the rail and active-account marker; closed window never
   const f = fixture({ throwAt: 1 }); await assert.rejects(f.run(), /test_throw/);
   assert.equal(f.counters.close, 1); assert.equal(f.active.size, 0);
   const closed = fixture({ window: true }), r = await closed.run();
-  assert.equal(r.reason, 'posting_window_closed'); assert.equal(closed.counters.open, 0); assert.equal(closed.counters.cooldown, 0);
+  assert.equal(r.reason, 'posting_window_closed'); assert.equal(closed.counters.open, 0); assert.equal(closed.counters.cooldown, 1);
 });
 
 test('quarantine prevents proxy admission and stops the remaining batch without losing a confirmed item', async () => {
@@ -63,4 +70,17 @@ test('quarantine prevents proxy admission and stops the remaining batch without 
   const started = fixture({ quarantineAfter: 0 }), partial = await started.run();
   assert.equal(partial.reason, 'rate_limited'); assert.equal(partial.publishedCount, 1);
   assert.equal(started.calls.length, 1); assert.equal(started.counters.close, 1); assert.equal(started.active.size, 0);
+});
+
+test('actual wrapper admits only the reduced batch and reserves its matching proxy budget',async()=>{
+ const f=fixture({baseCount:5,light:true,flags:{ativo:true,dayoff_ativo:false,pular_disparo_ativo:false}}),r=await f.run();
+ assert.equal(r.publishedCount,2);assert.equal(r.complete,true);assert.equal(f.calls.length,2);assert.equal(f.counters.pause,1);
+ const start=f.events.find(e=>e.step==='robe_batch_start');assert.equal(start.target,2);assert.equal(start.baseCount,5);assert.equal(start.light,true);
+ assert.equal(f.counters.open,1);assert.equal(f.counters.close,1);assert.equal(f.counters.cooldown,1);
+});
+test('Day-Off and skip never acquire a proxy or open the posting form',async()=>{
+ for(const flags of [{ativo:true,dayoff_ativo:true,dayoff_chance:100},{ativo:true,dayoff_ativo:false,pular_disparo_ativo:true,pular_disparo_chance:100}]){
+  const f=fixture({flags}),r=await f.run();assert.equal(r.skipped,true);assert.equal(r.published,false);
+  assert.equal(f.counters.open,0);assert.equal(f.calls.length,0);assert.equal(f.counters.cooldown,1);
+ }
 });

@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const windowCooldown=require('./robeWindowCooldown');
-const config={cooldownMinMinutes:150,cooldownMaxMinutes:250,postingWindow:{enabled:true,startMinute:420,endMinute:1380}};
+const config={cooldownMinMinutes:150,cooldownMaxMinutes:250,postingWindow:{enabled:true,startMinute:420,endMinute:1380},config_ritmo:{ativo:false}};
 const at=time=>Date.parse('2026-12-20T'+time+'-03:00');
 function fixture(initial={robeCooldownUntil:0}){
  let manifest=structuredClone(initial),chain=Promise.resolve(),writes=0;

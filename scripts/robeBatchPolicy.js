@@ -10,8 +10,8 @@ const FINAL_EXTRA_BUDGET_MS = POST_BUDGET_MS + 2_100_000 + 900_000 + 480_000;
 const SETUP_BUDGET_MS = 300_000;
 const BETWEEN_ITEM_BUDGET_MS = 40_000;
 const DEFAULTS = Object.freeze({
-  postsPerBatchMin: 2, postsPerBatchMax: 4,
-  postingWindow: { enabled: true, startMinute: 420, endMinute: 1290 },
+  postsPerBatchMin: 3, postsPerBatchMax: 10,
+  postingWindow: { enabled: true, startMinute: 420, endMinute: 1380 },
   price: { enabled: true, min: 0, max: 80, step: 10, zeroWeightPercent: 35 }
 });
 const localTime = new Intl.DateTimeFormat('en-GB', {
@@ -21,11 +21,11 @@ const integer = (value, fallback, min, max) => Number.isSafeInteger(Number(value
   ? Math.max(min, Math.min(max, Number(value))) : fallback;
 function normalize(raw = {}) {
   const w = raw.postingWindow || {}, p = raw.price || {};
-  const a = integer(raw.postsPerBatchMin, 2, 1, MAX_BATCH_SIZE);
-  const b = integer(raw.postsPerBatchMax, 4, 1, MAX_BATCH_SIZE);
+  const a = integer(raw.postsPerBatchMin, DEFAULTS.postsPerBatchMin, 1, MAX_BATCH_SIZE);
+  const b = integer(raw.postsPerBatchMax, DEFAULTS.postsPerBatchMax, 1, MAX_BATCH_SIZE);
   const min = integer(p.min, 0, 0, 1_000_000), max = integer(p.max, 80, 0, 1_000_000);
   return { postsPerBatchMin: Math.min(a, b), postsPerBatchMax: Math.max(a, b),
-    postingWindow: { enabled: w.enabled !== false, startMinute: integer(w.startMinute, 420, 0, 1439), endMinute: integer(w.endMinute, 1290, 0, 1439) },
+    postingWindow: { enabled: w.enabled !== false, startMinute: integer(w.startMinute, 420, 0, 1439), endMinute: integer(w.endMinute, 1380, 0, 1439) },
     price: { enabled: p.enabled !== false, min: Math.min(min, max), max: Math.max(min, max),
       step: integer(p.step, 10, 1, 1_000_000), zeroWeightPercent: integer(p.zeroWeightPercent, 35, 0, 100) } };
 }
@@ -36,7 +36,7 @@ function validationErrors(raw = {}, existing = {}) {
     if (object[key] !== undefined && (!Number.isSafeInteger(object[key]) || object[key] < min || object[key] > max)) errors.push(`robe.${prefix}${key}_invalido`);
   };
   check(merged, 'postsPerBatchMin', 1, MAX_BATCH_SIZE, ''); check(merged, 'postsPerBatchMax', 1, MAX_BATCH_SIZE, '');
-  if ((merged.postsPerBatchMin ?? 2) > (merged.postsPerBatchMax ?? 4)) errors.push('robe.postsPerBatch_ordem_invalida');
+  if ((merged.postsPerBatchMin ?? DEFAULTS.postsPerBatchMin) > (merged.postsPerBatchMax ?? DEFAULTS.postsPerBatchMax)) errors.push('robe.postsPerBatch_ordem_invalida');
   for (const key of ['postingWindow', 'price']) {
     if (raw[key] !== undefined && (!raw[key] || typeof raw[key] !== 'object' || Array.isArray(raw[key]))) errors.push(`robe.${key}_invalido`);
     if (merged[key].enabled !== undefined && typeof merged[key].enabled !== 'boolean') errors.push(`robe.${key}.enabled_invalido`);

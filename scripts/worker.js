@@ -8242,6 +8242,7 @@ async function freezeCooldownIfNotWorking(nome) {
     if (working && !humanControl) return;
     await manifestStore.update(nome, (m) => {
       m = m || {};
+      if (require('./robeRhythm').ownsCooldown(m)) return m;
       const now = Date.now();
       if (m.robeCooldownUntil && m.robeCooldownUntil > now) {
         m.robeCooldownRemainingMs = m.robeCooldownUntil - now;
@@ -10087,6 +10088,7 @@ async function normalizeCooldown(nome) {
     try {
       robeMeta[nome] = robeMeta[nome] || {};
       robeMeta[nome].pauseReason = man.robePauseReason || null;
+      if (require('./robeRhythm').ownsCooldown(man)) robeMeta[nome].proximaPostagem = Number(man.robeCooldownUntil) || null;
     } catch {}
     if (!man) return 0;
     const identityHold=require('./marketplaceIdentityState').holdUntil(man,now);
@@ -10095,7 +10097,7 @@ async function normalizeCooldown(nome) {
       await manifestStore.update(nome,m=>{if(m.robePauseReason==='identity_review'&&require('./marketplaceIdentityState').holdUntil(m)<=Date.now()){delete m.robePauseReason;m.robeCooldownUntil=0;m.robeCooldownRemainingMs=0;}return m;});
       return 0;
     }
-    const working = directRobeClockRuns(nome)||!!(ctrl && ctrl.browser && ctrl.trabalhando && !ctrl.configurando && !ctrl.humanControl);
+    const working = require('./robeRhythm').ownsCooldown(man)||directRobeClockRuns(nome)||!!(ctrl && ctrl.browser && ctrl.trabalhando && !ctrl.configurando && !ctrl.humanControl);
     let until = Number(man.robeCooldownUntil || 0);
     let remaining = Number(man.robeCooldownRemainingMs || 0);
     if(working&&until<=now&&remaining>0){
@@ -10340,7 +10342,7 @@ async function restartExpiredRobeCooldownOutsideWindow(nome, { beforeStart = fal
     await normalizeCooldown(n);
     const result = await require('./robeWindowCooldown').reschedule(n, { config: getRuntimeServerConfig()?.robe, store: manifestStore });
     if (!result.changed) return;
-    robeUpdateMeta(n, { cooldownSec: Math.ceil((result.until - Date.now()) / 1000), robeCooldownUntilMem: result.until, emFila: false, estado: 'idle' });
+    robeUpdateMeta(n, { cooldownSec: Math.ceil((result.until - Date.now()) / 1000), robeCooldownUntilMem: result.until, proximaPostagem:result.until, emFila: false, estado: 'idle' });
     try { provisionAudit.append({ ts: Date.now(), event: 'robe_cooldown_rerolled_outside_window', nome: n, ...result }); } catch {}
   } catch (error) {
     try { provisionAudit.append({ ts: Date.now(), event: 'robe_window_cooldown_error', nome: n, error: String(error.message).slice(0, 180) }); } catch {}
@@ -10427,7 +10429,23 @@ async function robeIsAutoEnqueueEligible(nome, opts = {}) {
   if (!forceRelease && cooldown > 0) {
     return { ok: false, reason: 'cooldown', cooldownSec: cooldown };
   }
+  const rhythm = await robeAdmitRhythm(n);
+  if (rhythm.action !== 'post') return {ok:false,reason:`rhythm_${rhythm.reason || rhythm.action}`};
   return { ok: true, reason: forceRelease ? 'eligible_force_release' : 'eligible' };
+}
+
+async function robeAdmitRhythm(nome) {
+  if (readDesiredHumanHoldFlag(nome)) return {action:'held',reason:'human_hold'};
+  try {
+    const result = await require('./robeRhythm').admit(nome,getRuntimeServerConfig()?.robe,{store:manifestStore});
+    if (result.changed && result.action !== 'post') {
+      robeUpdateMeta(nome,{cooldownSec:Math.ceil((result.nextAt-Date.now())/1000),robeCooldownUntilMem:result.nextAt,proximaPostagem:result.nextAt,emFila:false,estado:'idle'});
+    }
+    return result;
+  } catch (error) {
+    try { provisionAudit.append({ts:Date.now(),event:'robe_rhythm_admission_error',nome,error:String(error.message).slice(0,180)}); } catch {}
+    return {action:'held',reason:'persistence_error'};
+  }
 }
 
 async function robeSetAwaitingEnqueue(nome, awaiting, reason = '') {
@@ -11581,6 +11599,8 @@ async function startRobeDynamic(browser, nome, robePauseMs, workingNow, photoDel
   }
   const securityBlocked=require('./accountSecurityGate').fromFlags(await readAccountFlags(nome));
   if(securityBlocked){await ensureTerminalHumanHoldOnce(nome,{reason:securityBlocked});return {ok:false,blocked:true,error:'account_security:'+securityBlocked};}
+  const rhythmAdmission = await robeAdmitRhythm(nome);
+  if (rhythmAdmission.action !== 'post') return {ok:false,skipped:true,reason:`rhythm_${rhythmAdmission.reason || rhythmAdmission.action}`,nextAt:rhythmAdmission.nextAt};
   // #region agent log
   try { provisionAudit.append({ ts: Date.now(), event: 'dbg_startRobeDynamic_entry', nome: String(nome || ''), robePauseMs: Number(robePauseMs || 0), workingNowCount: Array.isArray(workingNow) ? workingNow.length : -1 }); } catch {}
   try {
@@ -11965,6 +11985,11 @@ async function robeQueuedCycle(nome, source = 'auto') {
     return;
   }
   const src = String(source || 'auto').slice(0, 40);
+  const rhythmAdmission = await robeAdmitRhythm(nome);
+  if (rhythmAdmission.action !== 'post') {
+    robeUpdateMeta(nome,{emFila:false,emExecucao:false,estado:'idle'});
+    return;
+  }
   if(!controllers.get(nome)?.browser?.isConnected?.()&&directScheduleEnabled()&&directVirtusScheduler.snapshot(nome).phase==='rest'){
     await activateOnce(nome,'direct_robe_due','automation');
   }
@@ -12179,7 +12204,7 @@ async function robeQueuedCycle(nome, source = 'auto') {
           robeUpdateMeta(nome, {
             estado: 'ok',
             cooldownSec: await normalizeCooldown(nome),
-            proximaPostagem: last + robePauseMs,
+            proximaPostagem: Number((await manifestStore.read(nome))?.robeCooldownUntil) || 0,
             ultimaPostagem: Date.now()
           });
           try { await reportAction(nome, 'robe_success', 'Robe finalizado com sucesso'); } catch {}
@@ -17593,7 +17618,7 @@ const handlers = {
               robeUpdateMeta(nome, {
                 estado: 'ok',
                 cooldownSec: await normalizeCooldown(nome),
-                proximaPostagem: last + ((15+Math.floor(Math.random()*16))*60*1000),
+                proximaPostagem: Number((await manifestStore.read(nome))?.robeCooldownUntil) || 0,
                 ultimaPostagem: Date.now()
               });
               try { await reportAction(nome, 'robe_success', 'Robe finalizado com sucesso (robe-play)'); } catch {}

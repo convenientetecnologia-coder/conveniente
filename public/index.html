@@ -1493,8 +1493,8 @@
           <div class="form-row">
             <label>Robe — anúncios por lote (mínimo / máximo)</label>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-              <input type="number" id="srvPostsPerBatchMin" min="1" max="20" step="1" value="2" />
-              <input type="number" id="srvPostsPerBatchMax" min="1" max="20" step="1" value="4" />
+              <input type="number" id="srvPostsPerBatchMin" min="1" max="20" step="1" value="3" />
+              <input type="number" id="srvPostsPerBatchMax" min="1" max="20" step="1" value="10" />
             </div>
             <div class="muted" style="margin-top:6px">Permite configurar de 1 a 20 anúncios por turno, confirmando cada publicação antes da próxima. O prazo cresce conforme o tamanho do lote. O cooldown começa ao terminar o lote. O V5 mantém as cidades da conta.</div>
           </div>
@@ -1503,9 +1503,45 @@
             <select id="srvPostingWindowEnabled"><option value="1">Usar janela de postagem</option><option value="0">Permitir lotes 24 horas</option></select>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
               <label>Início<input type="time" id="srvPostingWindowStart" value="07:00" /></label>
-              <label>Fim<input type="time" id="srvPostingWindowEnd" value="21:30" /></label>
+              <label>Fim<input type="time" id="srvPostingWindowEnd" value="23:00" /></label>
             </div>
             <div class="muted" style="margin-top:6px">Se o cooldown vencer fora da janela, sorteia outro cooldown sem entrar na fila. Com postagem 24 horas, o vencimento libera a fila normalmente. Um lote já iniciado pode concluir; esta janela não desliga o Virtus. Início maior que fim permite atravessar a meia-noite.</div>
+          </div>
+          <div class="form-row">
+            <label>Robe — ritmo individual por conta</label>
+            <select id="srvRitmoAtivo"><option value="1">Ativar modo leve pulo e day-off</option><option value="0">Usar somente janela cooldown e lote básico</option></select>
+            <div class="muted" style="margin-top:6px">Cada conta mantém seus próprios sorteios e prazos, inclusive após reiniciar. As mudanças valem para os próximos sorteios. Os prazos já salvos são mantidos; uma rodada já escolhida mantém sua quantidade.</div>
+          </div>
+          <div class="form-row">
+            <label>Modo leve</label>
+            <select id="srvLeveAtivo"><option value="1">Ativado</option><option value="0">Desativado</option></select>
+            <div class="muted" style="margin-top:6px">Nos dias selecionados, o próximo cooldown dobra e a rodada seguinte usa metade do lote sorteado, arredondada para baixo e com mínimo de um anúncio.</div>
+            <div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:10px">
+              <label><input type="checkbox" data-ritmo-dia="segunda"> Segunda</label>
+              <label><input type="checkbox" data-ritmo-dia="terça"> Terça</label>
+              <label><input type="checkbox" data-ritmo-dia="quarta"> Quarta</label>
+              <label><input type="checkbox" data-ritmo-dia="quinta"> Quinta</label>
+              <label><input type="checkbox" data-ritmo-dia="sexta"> Sexta</label>
+              <label><input type="checkbox" data-ritmo-dia="sábado"> Sábado</label>
+              <label><input type="checkbox" data-ritmo-dia="domingo" checked> Domingo</label>
+            </div>
+            <label style="margin-top:10px">Chance individual nos outros dias (%)<input type="number" id="srvLeveChance" min="0" max="100" step="1" value="15" /></label>
+          </div>
+          <div class="form-row">
+            <label>Pular uma rodada</label>
+            <select id="srvPularAtivo"><option value="1">Ativado</option><option value="0">Desativado</option></select>
+            <label style="margin-top:10px">Chance por conta (%)<input type="number" id="srvPularChance" min="0" max="100" step="1" value="10" /></label>
+            <div class="muted" style="margin-top:6px">Dentro da janela, se não cair no day-off, pode pular a postagem e sortear o próximo cooldown com a regra de modo leve.</div>
+          </div>
+          <div class="form-row">
+            <label>Day-off — pausa longa do Robe</label>
+            <select id="srvDayoffAtivo"><option value="1">Ativado</option><option value="0">Desativado</option></select>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:10px">
+              <label>Chance por conta (%)<input type="number" id="srvDayoffChance" min="0" max="100" step="1" value="4" /></label>
+              <label>Mínimo (horas)<input type="number" id="srvDayoffMinHoras" min="1" max="24" step="any" value="20" /></label>
+              <label>Máximo (horas)<input type="number" id="srvDayoffMaxHoras" min="1" max="24" step="any" value="24" /></label>
+            </div>
+            <div class="muted" style="margin-top:6px">Sorteado primeiro, apenas ao vencer o cooldown dentro da janela. Vale em todos os dias, limpa a marca de modo leve e mantém o Virtus atendendo. Não altera as pausas de cadastro novo ou ID.</div>
           </div>
           <div class="form-row">
             <label>Robe — preço do anúncio</label>
@@ -1737,6 +1773,32 @@
       const priceMaxEl = box.querySelector('#srvPriceMax');
       const priceStepEl = box.querySelector('#srvPriceStep');
       const priceZeroEl = box.querySelector('#srvPriceZeroWeight');
+      const ritmoFields = Object.fromEntries(['RitmoAtivo','LeveAtivo','LeveChance','PularAtivo','PularChance','DayoffAtivo','DayoffChance','DayoffMinHoras','DayoffMaxHoras'].map(id => [id,box.querySelector('#srv'+id)]));
+      function loadRitmo(robe) {
+        const r=robe.config_ritmo || {};
+        for (const [id,key] of [['RitmoAtivo','ativo'],['LeveAtivo','modo_leve_ativo'],['PularAtivo','pular_disparo_ativo'],['DayoffAtivo','dayoff_ativo']]) ritmoFields[id].value=r[key]===false?'0':'1';
+        for (const [id,key,fallback] of [['LeveChance','modo_leve_chance_dias_normais',15],['PularChance','pular_disparo_chance',10],['DayoffChance','dayoff_chance',4]]) ritmoFields[id].value=r[key]??fallback;
+        ritmoFields.DayoffMinHoras.value=(r.dayoff_min_minutos??1200)/60;
+        ritmoFields.DayoffMaxHoras.value=(r.dayoff_max_minutos??1440)/60;
+        const days=new Set(r.modo_leve_dias_semana || ['domingo']);
+        for (const el of box.querySelectorAll('[data-ritmo-dia]')) el.checked=days.has(el.dataset.ritmoDia);
+      }
+      function readRitmo() {
+        const percent=id=>{
+          const value=Number(ritmoFields[id].value);
+          if (!ritmoFields[id].value.trim()||!Number.isInteger(value)||value<0||value>100) throw Error('Informe as chances como números inteiros de 0 a 100.');
+          return value;
+        };
+        const minutes=id=>{
+          const hours=Number(ritmoFields[id].value),value=hours*60;
+          if (!Number.isFinite(hours)||hours<1||hours>24||Math.abs(value-Math.round(value))>1e-7) throw Error('Day-off: informe de 1 a 24 horas, em minutos completos.');
+          return Math.round(value);
+        };
+        return {ativo:ritmoFields.RitmoAtivo.value==='1',modo_leve_ativo:ritmoFields.LeveAtivo.value==='1',
+          modo_leve_dias_semana:[...box.querySelectorAll('[data-ritmo-dia]:checked')].map(el=>el.dataset.ritmoDia),
+          modo_leve_chance_dias_normais:percent('LeveChance'),pular_disparo_ativo:ritmoFields.PularAtivo.value==='1',pular_disparo_chance:percent('PularChance'),
+          dayoff_ativo:ritmoFields.DayoffAtivo.value==='1',dayoff_chance:percent('DayoffChance'),dayoff_min_minutos:minutes('DayoffMinHoras'),dayoff_max_minutos:minutes('DayoffMaxHoras')};
+      }
       const minutesToTime = minute => String(Math.floor(minute / 60)).padStart(2, '0') + ':' + String(minute % 60).padStart(2, '0');
       const timeToMinutes = value => { const p = String(value).match(/^(\d{2}):(\d{2})$/); return p ? Number(p[1]) * 60 + Number(p[2]) : NaN; };
       const publishWithProxyEl = box.querySelector('#srvPublishWithProxy');
@@ -1943,18 +2005,19 @@
         const mem = (cfg && cfg.memory) ? cfg.memory : {};
         const net = (cfg && cfg.networkRotation) ? cfg.networkRotation : {};
         const daily = (cfg && cfg.dailyWindow) ? cfg.dailyWindow : {};
-        cdMinEl.value = Number(robe.cooldownMinMinutes || 60);
-        batchMinEl.value = robe.postsPerBatchMin ?? 2;
-        batchMaxEl.value = robe.postsPerBatchMax ?? 4;
+        cdMinEl.value = Number(robe.cooldownMinMinutes || 150);
+        batchMinEl.value = robe.postsPerBatchMin ?? 3;
+        batchMaxEl.value = robe.postsPerBatchMax ?? 10;
+        loadRitmo(robe);
         postingEnabledEl.value = robe.postingWindow?.enabled === false ? '0' : '1';
         postingStartEl.value = minutesToTime(robe.postingWindow?.startMinute ?? 420);
-        postingEndEl.value = minutesToTime(robe.postingWindow?.endMinute ?? 1290);
+        postingEndEl.value = minutesToTime(robe.postingWindow?.endMinute ?? 1380);
         priceEnabledEl.value = robe.price?.enabled === false ? '0' : '1';
         priceMinEl.value = robe.price?.min ?? 0;
         priceMaxEl.value = robe.price?.max ?? 80;
         priceStepEl.value = robe.price?.step ?? 10;
         priceZeroEl.value = robe.price?.zeroWeightPercent ?? 35;
-        cdMaxEl.value = Number(robe.cooldownMaxMinutes || 120);
+        cdMaxEl.value = Number(robe.cooldownMaxMinutes || 250);
         if (netRotateEnabledEl) netRotateEnabledEl.value = net.enabled === true ? '1' : '0';
         if (netRotateMinEl) netRotateMinEl.value = Number(net.intervalMinMinutes || 300);
         if (netRotateMaxEl) netRotateMaxEl.value = Number(net.intervalMaxMinutes || 420);
@@ -2456,6 +2519,7 @@
               cooldownMaxMinutes: cooldownMax,
               postsPerBatchMin: Number(batchMinEl.value),
               postsPerBatchMax: Number(batchMaxEl.value),
+              config_ritmo: readRitmo(),
               postingWindow: { enabled: postingEnabledEl.value === '1', startMinute: timeToMinutes(postingStartEl.value), endMinute: timeToMinutes(postingEndEl.value) },
               price: { enabled: priceEnabledEl.value === '1', min: Number(priceMinEl.value), max: Number(priceMaxEl.value), step: Number(priceStepEl.value), zeroWeightPercent: Number(priceZeroEl.value) },
               workMode: (() => {

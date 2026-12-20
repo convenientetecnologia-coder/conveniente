@@ -6,6 +6,7 @@ const os = require("os");
 const utils = require("./utils.js");
 const postSettings = require("./marketplacePostSettings");
 const batchPolicy = require("./robeBatchPolicy");
+const rhythmPolicy = require("./robeRhythm");
 
 const CONFIG_PATH = path.join(__dirname, "..", "dados", "server_runtime_config.json");
 const LAST_GOOD_PATH = path.join(__dirname, "..", "dados", "server_runtime_config.last-good.json");
@@ -197,9 +198,10 @@ const DEFAULTS = Object.freeze({
     priorityBandRatio: 0.6,
     postsPerHourMin: 2.2,
     postsPerHourMax: 3.4,
-    cooldownMinMinutes: 60,
-    cooldownMaxMinutes: 120,
+    cooldownMinMinutes: 150,
+    cooldownMaxMinutes: 250,
     ...batchPolicy.DEFAULTS,
+    config_ritmo: { ...rhythmPolicy.DEFAULTS },
     workMode: "v3_pmg",
     v4NeighborhoodDirectedPercent: 90,
     v4ExactNeighborhoodPercent: 90,
@@ -744,6 +746,7 @@ function buildNormalizedConfig(raw, { totalMemMB = getTotalMemMB(), source = "de
       cooldownMinMinutes,
       cooldownMaxMinutes,
       ...batchPolicy.normalize(robe),
+      config_ritmo: rhythmPolicy.settings(robe),
       workMode,
       v4NeighborhoodDirectedPercent,
       v4ExactNeighborhoodPercent,
@@ -953,6 +956,7 @@ function validateServerConfigPayload(payload) {
   }
   if (robe) {
     errors.push(...batchPolicy.validationErrors(robe, existingRaw.robe));
+    errors.push(...rhythmPolicy.validationErrors(robe.config_ritmo, existingRaw.robe?.config_ritmo));
     const iFields = ["windowStartMin", "windowEndMin", "dailyHoursMin", "dailyHoursMax", "priorityBandMinHour", "priorityBandMaxHour", "cooldownMinMinutes", "cooldownMaxMinutes"];
     for (const f of iFields) {
       if (robe[f] !== undefined) {
@@ -1189,7 +1193,7 @@ function validateServerConfigPayload(payload) {
     virtus: { ...DEFAULTS.virtus, ...(existingRaw.virtus || {}), ...(virtus || {}) },
     robe: {
       ...DEFAULTS.robe, ...(existingRaw.robe || {}), ...(robe || {}),
-      ...Object.fromEntries(["pruneZeroClicks", "renewEngaged", "postingWindow", "price"].map(kind => [kind, {
+      ...Object.fromEntries(["pruneZeroClicks", "renewEngaged", "postingWindow", "price", "config_ritmo"].map(kind => [kind, {
         ...DEFAULTS.robe[kind], ...existingRaw.robe?.[kind], ...robe?.[kind]
       }]))
     },
@@ -1308,6 +1312,7 @@ function writeServerConfigAtomic({ payload, updatedBy = "unknown" } = {}) {
       postsPerBatchMax: v.normalized.robe.postsPerBatchMax,
       postingWindow: v.normalized.robe.postingWindow,
       price: v.normalized.robe.price,
+      config_ritmo: v.normalized.robe.config_ritmo,
       workMode: v.normalized.robe.workMode,
       v4NeighborhoodDirectedPercent: v.normalized.robe.v4NeighborhoodDirectedPercent,
       v4ExactNeighborhoodPercent: v.normalized.robe.v4ExactNeighborhoodPercent,

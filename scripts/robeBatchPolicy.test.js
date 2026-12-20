@@ -2,7 +2,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const policy = require('./robeBatchPolicy');
 test('batch defaults, validation, and independent partial price settings', () => {
-  assert.equal(policy.normalize().postsPerBatchMin, 2); assert.equal(policy.normalize().postsPerBatchMax, 4);
+  assert.equal(policy.normalize().postsPerBatchMin, 3); assert.equal(policy.normalize().postsPerBatchMax, 10);
   const config = require('./serverConfig');
   const n = config.buildNormalizedConfig({ robe: { price: { min: 20, max: 120 }, postsPerBatchMin: 1, postsPerBatchMax: 1 } });
   assert.deepEqual(n.robe.price, { enabled: true, min: 20, max: 120, step: 10, zeroWeightPercent: 35 });
@@ -24,9 +24,9 @@ test('11, 12 and 20 are valid batch maxima; 21 is rejected rather than silently 
   assert.equal(config.validateServerConfigPayload({ robe: { postsPerBatchMin: 5, postsPerBatchMax: 21 } }).ok, false);
   assert.equal(policy.batchBudgetMs(20), 20 * (1200000 + 420000 + 300000) + 4080000 + 19 * 40000 + 60000);
 });
-test('São Paulo posting window includes 07:00 and excludes 21:30; overnight and 24h work', () => {
+test('São Paulo posting window includes 07:00 and excludes 23:00; overnight and 24h work', () => {
   const at = clock => Date.parse('2026-12-19T' + clock + '-03:00');
-  for (const [clock, open] of [['06:59:59', false], ['07:00:00', true], ['21:29:59', true], ['21:30:00', false], ['23:59:59', false]]) {
+  for (const [clock, open] of [['06:59:59', false], ['07:00:00', true], ['22:59:59', true], ['23:00:00', false], ['23:59:59', false]]) {
     assert.equal(policy.windowOpen({}, at(clock)), open);
   }
   const overnight = { postingWindow: { startMinute: 22 * 60, endMinute: 6 * 60 } };

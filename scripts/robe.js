@@ -4503,7 +4503,10 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
  */
 async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], photoDeletePolicy = 'after_all_working_posted') {
   const config = serverConfig.readServerConfigEffective().robe;
-  if (!batchPolicy.windowOpen(config)) return { ok: false, skipped: true, reason: 'posting_window_closed', published: false };
+  if (!batchPolicy.windowOpen(config)) {
+    await require('./robeWindowCooldown').reschedule(nome,{config,store:manifestStore});
+    return { ok: false, skipped: true, reason: 'posting_window_closed', published: false };
+  }
   if (activeBatches.has(nome)) return { ok: false, skipped: true, reason: 'batch_already_active', published: false };
   const manifest = await manifestStore.read(nome);
   if (!manifest?.fp || !manifest?.cookies) return { ok: false, error: 'incomplete_manifest' };
@@ -4512,9 +4515,13 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
   const hold = Math.max(Number(manifest.robeCooldownUntil) || 0, require('./marketplaceIdentityState').holdUntil(manifest));
   if (hold > Date.now() + 5000) return { ok: false, skipped: true, reason: 'cooldown', published: false };
   if (hold > Date.now()) await sleep(hold - Date.now() + 300);
-  const count = batchPolicy.drawCount(config);
+  const rhythm = require('./robeRhythm');
+  const admission = await rhythm.admit(nome,config,{store:manifestStore});
+  if (activeBatches.has(nome)) return { ok: false, skipped: true, reason: 'batch_already_active', published: false };
+  if (admission.action !== 'post') return { ok:false,skipped:true,reason:`rhythm_${admission.reason || admission.action}`,published:false,nextAt:admission.nextAt };
+  const count = admission.count;
   const batchId = stepLog.attemptId();
-  let rail = null, started = false;
+  let rail = null, rhythmStarted = false, outcome = null;
   const context = { accountBrowser: browser, rail: null, routing: { cities: [] }, page: null, deadlineAt: Infinity };
   const emit = row => stepLog.appendJSONL(nome, 'robe', { batchId, ...row });
   if (activeBatches.has(nome)) return { ok: false, skipped: true, reason: 'batch_already_active', published: false };
@@ -4524,12 +4531,18 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       rail = await require('./robeRail').openRobeRail({ nome, liveBrowser: browser, purpose: 'publish', batchSize: count });
       context.rail = rail; browser = rail.browser;
     }
-    if (!batchPolicy.windowOpen(serverConfig.readServerConfigEffective().robe)) return { ok: false, skipped: true, reason: 'posting_window_closed_after_admission', published: false };
+    if (!batchPolicy.windowOpen(serverConfig.readServerConfigEffective().robe)) {
+      await require('./robeWindowCooldown').reschedule(nome,{config:serverConfig.readServerConfigEffective().robe,store:manifestStore});
+      return { ok: false, skipped: true, reason: 'posting_window_closed_after_admission', published: false };
+    }
     const state = rail?.operationSnapshot?.();
     if (state && state.batchSize !== count) return { ok: false, skipped: true, reason: 'proxy_batch_admission_reconciled', published: false };
     const authorized = state?.absoluteDeadline ? state.absoluteDeadline * 1000 - 5000 : Infinity;
     context.deadlineAt = Math.min(Date.now() + batchPolicy.batchBudgetMs(count), authorized);
-    emit({ step: 'robe_batch_start', target: count, budgetMs: context.deadlineAt - Date.now(), proxy: !!rail });
+    const begun = await rhythm.begin(nome,admission.roundId,{store:manifestStore});
+    if (begun.action !== 'started') return {ok:false,skipped:true,reason:'rhythm_round_changed',published:false};
+    rhythmStarted = true;
+    emit({ step: 'robe_batch_start', target: count, baseCount:admission.baseCount, light:admission.light, roundId:admission.roundId, budgetMs: context.deadlineAt - Date.now(), proxy: !!rail });
     const result = await batchPolicy.executeBatch({
       count, onEvent: emit,
       shouldStop: async () => {
@@ -4551,7 +4564,6 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       },
       publish: async ({ index, last }) => {
         rail?.beginPublication(index + 1);
-        started = true;
         const result = await startRobeItem(browser, nome, robePauseMs, workingNames, photoDeletePolicy, {
           ...context, index, count, last, onPage: page => { context.page = page; }
         });
@@ -4560,16 +4572,13 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       }
     });
     emit({ step: 'robe_batch_done', target: count, publishedCount: result.publishedCount, partial: result.partial, reason: result.reason });
+    outcome = result;
     return result;
   } finally {
     try {
-      if (started) {
-        const min = Number(config.cooldownMinMinutes) || 60, max = Math.max(min, Number(config.cooldownMaxMinutes) || 120);
-        const pause = robePauseMs >= 15000 ? robePauseMs : (min + Math.floor(Math.random() * (max - min + 1))) * 60000;
-        await manifestStore.update(nome, m => {
-          m.robeCooldownUntil = Math.max(Number(m.robeCooldownUntil) || 0, Date.now() + pause, require('./marketplaceIdentityState').holdUntil(m));
-          return m;
-        });
+      if (rhythmStarted) {
+        await rhythm.complete(nome,admission.roundId,serverConfig.readServerConfigEffective().robe,
+          {publishedCount:outcome?.publishedCount ?? null,reason:outcome?.reason || 'interrupted'},{store:manifestStore});
       }
     } finally {
       try { if (rail) await rail.destroy(); else if (context.page && !context.page.isClosed?.()) await closeAccountWorkPage(context.accountBrowser, context.page); }
