@@ -2,54 +2,58 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const {replaceQuery, assertQuery, selectSuggestion, waitSelection, probe} = require('./robeLocationReadiness');
 
-test('a nested duplicate is one suggestion while identical separate rows stay ambiguous', async () => {
+test('one ArrowDown and Enter accept the official location even when it differs from the mapped search', async () => {
   const browser = await require('puppeteer').launch({ headless: true, args: ['--no-sandbox', '--disable-background-networking'] });
   try {
     const page = await browser.newPage();
-    const originalWait = page.waitForFunction.bind(page);
-    page.waitForFunction = (fn, options, ...args) => originalWait(fn, { ...options, timeout: 1500, polling: 50 }, ...args);
-    const query = 'jardim alice, inda';
-    const option = '<div role="option">Jardim Alice, Indaiatuba<br>Jardim Alice, SP · 1.562 número</div>';
-    const render = rows => page.setContent(`<input aria-label="Localização" role="combobox" aria-controls="places" aria-expanded="true" value="${query}"><div role="listbox" id="places" onclick="window.clicked=(window.clicked||0)+1">${rows}</div>`);
-    await render(`<div role="option">${option}</div>`);
-    let input = await page.$('input');
-    assert.equal((await selectSuggestion(page, input, query, 'Indaiatuba')).ok, true);
-    assert.equal(await page.evaluate(() => window.clicked), 1);
-    await input.dispose();
-    await render(option + option);
-    await page.evaluate(() => { window.clicked = 0; });
-    input = await page.$('input');
-    assert.deepEqual(await selectSuggestion(page, input, query, 'Indaiatuba'), { ok: false, reason: 'autocomplete_no_matching_option' });
-    assert.equal(await page.evaluate(() => window.clicked || 0), 0);
+    const query = 'florianopolis, sc', chosen = 'Florianópolis, Centro';
+    await page.setContent('<input role="combobox" aria-label="Localização" aria-controls="places" aria-expanded="true">' +
+      '<div id="places" role="listbox"><div id="first" role="option"><div role="option">Florianópolis, Centro</div></div>' +
+      '<div role="option">Outra sugestão</div></div><button disabled>Avançar</button>');
+    await page.evaluate(({ query, chosen }) => {
+      const input = document.querySelector('input');
+      input.value = query;
+      window.steps = [];
+      input.addEventListener('keydown', event => {
+        window.steps.push(event.key);
+        if (event.key === 'ArrowDown') input.setAttribute('aria-activedescendant', 'first');
+        if (event.key === 'Enter' && input.getAttribute('aria-activedescendant') === 'first') {
+          input.value = chosen;
+          input.setAttribute('aria-expanded', 'false');
+          document.querySelector('#places').hidden = true;
+          document.querySelector('button').disabled = false;
+        }
+      });
+      input.focus();
+    }, { query, chosen });
+    const input = await page.$('input');
+    assert.deepEqual(await selectSuggestion(page, input, query), { ok: true, method: 'keyboard' });
+    assert.deepEqual(await waitSelection(page, { timeoutMs: 5000 }), { ok: true, value: chosen });
+    assert.deepEqual(await page.evaluate(() => window.steps), ['ArrowDown', 'Enter']);
     await input.dispose();
   } finally { await browser.close(); }
 });
 
-test('keyboard commits only the verified highlighted row, with exact-row click if ArrowDown highlights another', async () => {
+test('does not press Enter if ArrowDown moves to another field or menu', async () => {
   const browser = await require('puppeteer').launch({ headless: true, args: ['--no-sandbox', '--disable-background-networking'] });
   try {
     const page = await browser.newPage();
-    const query = 'Parque Alto Taquaral';
-    for (const highlighted of ['correct', 'wrong']) {
-      await page.setContent(`<input role="combobox" aria-label="Localização" aria-controls="places" aria-expanded="true" value="${query}">
-        <div id="places" role="listbox"><div id="wrong" role="option">Jardim da Serra</div><div id="correct" role="option">Parque Alto Taquaral<br>Rua Sylvio Cotomacci · Parque Alto Taquaral, SP</div></div>`);
-      await page.evaluate(id => {
-        const input = document.querySelector('input');
-        window.steps = [];
-        input.addEventListener('keydown', event => {
-          if (event.key === 'ArrowDown') { window.steps.push('down'); input.setAttribute('aria-activedescendant', id); }
-          if (event.key === 'Enter') window.steps.push('enter:' + input.getAttribute('aria-activedescendant'));
-        });
-        for (const row of document.querySelectorAll('[role="option"]')) row.addEventListener('click', () => window.steps.push('click:' + row.id));
-        input.focus();
-      }, highlighted);
-      const input = await page.$('input');
-      const selected = await selectSuggestion(page, input, query, 'Campinas');
-      assert.equal(selected.ok, true);
-      assert.equal(selected.method, highlighted === 'correct' ? 'keyboard' : 'click');
-      assert.deepEqual(await page.evaluate(() => window.steps), ['down', highlighted === 'correct' ? 'enter:correct' : 'click:correct']);
-      await input.dispose();
-    }
+    await page.setContent('<input role="combobox" aria-label="Localização" aria-controls="places" aria-expanded="true" value="consulta">' +
+      '<div id="places" role="listbox"><div role="option">Resultado</div></div>' +
+      '<div role="listbox"><div id="outside" role="option">Outro menu</div></div>');
+    await page.evaluate(() => {
+      const input = document.querySelector('input');
+      input.focus();
+      window.keys = [];
+      input.addEventListener('keydown', event => {
+        window.keys.push(event.key);
+        if (event.key === 'ArrowDown') input.setAttribute('aria-activedescendant', 'outside');
+      });
+    });
+    const input = await page.$('input');
+    assert.deepEqual(await selectSuggestion(page, input, 'consulta'), { ok: false, reason: 'autocomplete_option_changed' });
+    assert.deepEqual(await page.evaluate(() => window.keys), ['ArrowDown']);
+    await input.dispose();
   } finally { await browser.close(); }
 });
 

@@ -3308,14 +3308,12 @@ async function preencherLocalizacao(page, cidade, locationScope = null, { nome, 
     try {
       await locationReadiness.replaceQuery(page, input, location);
       await cadence.pause(page, 600, 900);
-      const option = await locationReadiness.selectSuggestion(page, input, location, cidade);
+      const option = await locationReadiness.selectSuggestion(page, input, location);
       if (option.ok) {
-        const selection = await locationReadiness.waitSelection(page, {
-          expected: [location, option.label, location.split(/[,\n]/)[0], option.label?.split(/[,\n]/)[0]].filter(Boolean)
-        });
+        const selection = await locationReadiness.waitSelection(page);
         if (selection.ok) {
           try { await dismissOpenListbox(page); } catch {}
-          return { location, scope: selectedScope, source, method: option.method };
+          return { location, value: selection.value, scope: selectedScope, source, method: option.method };
         }
         option.reason = selection.rejected ? 'location_selection_rejected' : selection.error;
       }
@@ -5260,7 +5258,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
     await waitBeforeComposeAction(composePlan, 'before_location', { nome, attId, page });
     const selectedLocation = await preencherLocalizacao(page, cidadePerfil, postingLocationScope, { nome, attId });
     const localUsada = selectedLocation.location;
-    stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'location_ok', value: localUsada, source: selectedLocation.source, method: selectedLocation.method });
+    stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'location_ok', query: localUsada, value: selectedLocation.value, source: selectedLocation.source, method: selectedLocation.method });
     await waitBeforeComposeAction(composePlan, 'before_publish', { nome, attId, page });
 
     // —————— ALTERAÇÃO APLICADA: Rotina publicarEFechar5s no lugar do pós-publicação anterior ——————

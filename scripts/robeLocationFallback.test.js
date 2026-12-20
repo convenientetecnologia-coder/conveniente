@@ -93,15 +93,21 @@ test('the actual Robe location flow skips an empty scoped autocomplete and selec
         input.setAttribute('aria-expanded','true');
         if (input.value===${JSON.stringify(first)}) menu.innerHTML='<div role="status">Nenhum resultado encontrado</div>';
         if (input.value===${JSON.stringify(second)}) {
-          menu.innerHTML='<div role="option">Centro, São Paulo</div><div id="correct" role="option">Hauer, Curitiba - PR</div>';
-          menu.firstElementChild.onclick=()=>window.selected.push('wrong');
-          document.querySelector('#correct').onclick=()=>{
-            window.selected.push(input.value); input.value='Hauer, Curitiba - PR';
-            input.setAttribute('aria-expanded','false'); menu.replaceChildren();
-            document.querySelector('#advance').disabled=false;
-          };
+          menu.innerHTML='<div id="correct" role="option">Hauer, Curitiba - PR</div>';
         }
       };
+      input.addEventListener('keydown', event => {
+        if (event.key==='ArrowDown' && document.querySelector('#correct')) {
+          event.preventDefault();
+          input.setAttribute('aria-activedescendant','correct');
+        }
+        if (event.key==='Enter' && input.getAttribute('aria-activedescendant')==='correct') {
+          event.preventDefault();
+          window.selected.push(input.value); input.value='Hauer, Curitiba - PR';
+          input.setAttribute('aria-expanded','false'); menu.replaceChildren();
+          document.querySelector('#advance').disabled=false;
+        }
+      });
     </script></form>`);
   const source=fs.readFileSync(require.resolve('./robe'),'utf8');
   const begin=source.indexOf('async function preencherLocalizacao(');
@@ -122,7 +128,8 @@ test('the actual Robe location flow skips an empty scoped autocomplete and selec
   const result=await run(page,city,{scope:'directed',locationPool:[first]},{nome:'fixture',attId:'test'});
   assert.equal(result.location,second);
   assert.equal(result.source,'city_queue');
-  assert.equal(result.method,'click');
+  assert.equal(result.method,'keyboard');
+  assert.equal(result.value,'Hauer, Curitiba - PR');
   assert.equal(result.scope,null);
   assert.deepEqual(await page.evaluate(()=>window.selected),[second]);
   const misses=events.filter(event=>event.step==='location_candidate_skipped');
