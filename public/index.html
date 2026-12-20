@@ -3660,8 +3660,8 @@
           titleRow.append(pill);
         }
         if (Number(p.robeRateLimitedUntil) > Date.now()) {
-          const pill = buildPill('Robe: pausa por bloqueio temporário', 'warn');
-          pill.title = 'Até ' + new Date(p.robeRateLimitedUntil).toLocaleString('pt-BR') + '. Virtus continua lendo e respondendo sem navegação auxiliar.';
+          const pill = buildPill('Conta: pausa por bloqueio temporário', 'warn');
+          pill.title = 'Até ' + new Date(p.robeRateLimitedUntil).toLocaleString('pt-BR') + '. Atividades da conta pausadas sem novas tentativas durante a quarentena.';
           titleRow.append(pill);
         }
         if (p.robePostError === true || p.proxyPublishError === true) {

@@ -74,7 +74,7 @@ test('o conteúdo publicado é idêntico ao lote escolhido, inclusive ordem e ca
 
 test('cada ciclo lê todos os elegíveis uma só vez e respeita o porte também em letras minúsculas', () => {
   const raw = fs.readFileSync(OUTPUT);
-  assert.deepEqual(catalog.status(config.DEFAULTS), { ok:true, pack:'titulospadraobr', file:'titulospadraobr.json',
+  assert.deepEqual(catalog.status({...config.DEFAULTS,robe:{...config.DEFAULTS.robe,itemTitlesPack:'titulospadraobr'}}), { ok:true, pack:'titulospadraobr', file:'titulospadraobr.json',
     count:rows.length, sha256:createHash('sha256').update(raw).digest('hex') });
   for(const size of ['M','p','g']){
     const expected=rows.filter(t=>size==='M'||(size==='p'?!/mudança|caminhão/i.test(t):!/frete|utilitário|caminhonete|fiorino|kombi|van|pick up|carretinha/i.test(t)));
@@ -106,16 +106,16 @@ test('uma cópia incompleta ou alterada é recusada e o leitor recupera o arquiv
 });
 
 test('seleção real do Robe e painel preservam os dois legados e o padrão dos EUA', () => {
-  assert.equal(config.DEFAULTS.robe.itemTitlesPack, 'titulospadraobr');
-  assert.equal(config.pinItemTitlesPack('br', null), 'titulospadraobr');
+  assert.equal(config.DEFAULTS.robe.itemTitlesPack, 'tituloscampeoes');
+  assert.equal(config.pinItemTitlesPack('br', null), 'tituloscampeoes');
   assert.equal(config.pinItemTitlesPack('us', 'titulospadraobr'), 'titulosEUA');
   const specs = config.listItemTitlesPacks();
-  assert.equal(specs.filter(p=>p.countries.includes('br')).length,5);
+  assert.equal(specs.filter(p=>p.countries.includes('br')).length,7);
   assert.equal(specs.find(p => p.id === catalog.PACK).label, 'Padrão BR Novo (Validado)');
   const source = fs.readFileSync(path.join(__dirname, 'robe.js'), 'utf8');
   const panel = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
   const fn = source.slice(source.indexOf('function readJsonSafe('), source.indexOf('function writeJsonAtomic('));
-  assert.match(source, /const titulo = pickRandomItemTitulo\(photoSize\)/);
+  assert.match(source, /const titulo = pickRandomItemTitulo\(photoSize(?:[,)]|\s)/);
   for (const id of [catalog.PACK, 'titulos', 'titulosBR']) {
     assert.equal(config.pinItemTitlesPack('br', id), id);
     assert.ok(panel.includes('option value="' + id + '"'));

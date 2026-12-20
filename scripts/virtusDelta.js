@@ -681,11 +681,12 @@ async function humanPause(bucket, label, page = null) {
   return ms;
 }
 
-async function humanReactionDelay(fromNetworkLead, page = null) {
-  const ms = await humanPause("actionDispatch", fromNetworkLead ? "action_dispatch_new_lead" : "action_dispatch_dashboard", page);
-  if (fromNetworkLead) {
-    logDelta("QUEUE", `⏳ Movido para a fila humana. Aguardando delay de segurança...`, { ms });
-  }
+async function humanReactionDelay(fromNetworkLead, page = null, {account,thread} = {}) {
+  return require('./virtusReplyCadence').wait(account || page?.browser?.()?._convenienteNome,thread || 'pending',page,{
+    signal:page?.browser?.()?.__ctVirtusCadenceController?.signal,
+    guard:()=>{if(page?.__virtusDeltaHumanHold)throw Error('virtus_human_hold');require('./interactionLease').assert(page);},
+    onEvent:row=>{try{require('./provisionAudit').append({ts:Date.now(),nome:account,event:row.event,...row});}catch{}}
+  });
 }
 
 async function cadencedUiPause(page, min, max = min) {
@@ -1723,7 +1724,8 @@ async function clickAcceptMessageRequestIfPresent(page, ctx = {}) {
   return { ok: ready, clicked: true, composer_ready: ready };
 }
 
-async function ensureMarketplaceFilterActiveCore(page) {
+async function ensureMarketplaceFilterActiveCore(page, allowed = () => true) {
+  if(!allowed())return {ok:false,skipped:true,reason:'account_work_busy',active_after:false};
   const metaNotice=await require('./metaAccountArrivalNotice').dismiss(page);
   if(metaNotice.present&&!metaNotice.closed)return {ok:false,reason:'meta_notice_close_unconfirmed',active_after:false};
   const now = Date.now();
@@ -1828,7 +1830,8 @@ async function ensureMarketplaceFilterActiveCore(page) {
   if (remainingMs() > 4000) {
     await humanPause("preMarketplace", "pre_marketplace_click", page);
   }
-  const click = await clickMarketplaceFilterIfPresent(page);
+  if(!allowed())return {ok:false,skipped:true,reason:'account_work_busy',active_after:false};
+  const click = await clickMarketplaceFilterIfPresent(page,allowed);
   const clickTrusted = __marketplaceClickTrusted(click);
   try {
     page.__virtusDeltaMarketplaceGuard = {
@@ -1860,7 +1863,8 @@ async function ensureMarketplaceFilterActiveCore(page) {
   // Um retry curto so se ainda houver budget e o primeiro clique nao mudou nada.
   if (!activeAfter && !clickTrusted && !(click && click.changed) && remainingMs() > 10_000) {
     await waitForMarketplaceUiStable(page, "marketplace_safe_retry").catch(() => false);
-    const retry = await clickMarketplaceFilterIfPresent(page);
+    if(!allowed())return {ok:false,skipped:true,reason:'account_work_busy',active_after:false};
+    const retry = await clickMarketplaceFilterIfPresent(page,allowed);
     if (__marketplaceClickTrusted(retry) || (retry && retry.changed)) {
       activeAfter = true;
       trustReason = __marketplaceClickTrusted(retry) ? "retry_selected" : "retry_changed";
@@ -1926,7 +1930,7 @@ async function ensureMarketplaceFilterActiveCore(page) {
   };
 }
 
-async function ensureMarketplaceFilterActive(page) {
+async function ensureMarketplaceFilterActive(page, allowed = () => true) {
   if (!page) return { ok: false, error: "no_page" };
   const prev = page.__virtusDeltaMarketplaceQueue || Promise.resolve();
   let release;
@@ -1940,7 +1944,8 @@ async function ensureMarketplaceFilterActive(page) {
 
   await prev.catch(() => {});
   try {
-    return await ensureMarketplaceFilterActiveCore(page);
+    if(!allowed())return {ok:false,skipped:true,reason:'account_work_busy',active_after:false};
+    return await ensureMarketplaceFilterActiveCore(page,allowed);
   } finally {
     try { release(); } catch (_) {}
   }
@@ -1991,6 +1996,10 @@ function startMarketplacePresenceEnforcer(page, { scope = "worker" } = {}) {
       if (page && page.__virtusDeltaReplyInFlight) {
         return;
       }
+      if (!require('./enforcerWorkGuard').mayNavigate(page)) {
+        clearOutsideTimers(page.__virtusDeltaMarketplaceGuard || {});
+        return;
+      }
       // Humano invocado: browser é do operador. Nunca puxar de volta para /messages.
       // Flag na page sobrevive a orphan de setInterval se stopVirtus falhar/atrasar.
       if (isHumanBrowserHold()) {
@@ -2031,7 +2040,7 @@ function startMarketplacePresenceEnforcer(page, { scope = "worker" } = {}) {
         const outsideFor = now - outsideSince;
         if (outsideFor < DELTA_MARKETPLACE_RETURN_TO_MESSAGES_MS) return;
         // Re-checa hold imediatamente antes do goto (invoke pode ter armado no meio do tick).
-        if (isHumanBrowserHold() || stopped) {
+        if (isHumanBrowserHold() || stopped || !require('./enforcerWorkGuard').mayNavigate(page)) {
           clearOutsideTimers((page && page.__virtusDeltaMarketplaceGuard) || {});
           return;
         }
@@ -2041,6 +2050,8 @@ function startMarketplacePresenceEnforcer(page, { scope = "worker" } = {}) {
         try {
           const connectLane = require("./connectLane.js");
           await connectLane.withHeavyNav({ kind: "delta_return_messages", nome: String(scope || "").slice(0, 120) }, async () => {
+            if (stopped || !require('./enforcerWorkGuard').mayNavigate(page)) return;
+            require('./interactionLease').assert(page);
             await page.goto("https://www.facebook.com/messages", { waitUntil: "domcontentloaded", timeout: 45000 });
           });
         } catch (_) {}
@@ -2080,7 +2091,8 @@ function startMarketplacePresenceEnforcer(page, { scope = "worker" } = {}) {
       logInfo(
         `[virtusDelta][marketplace_enforcer] scope=${scope} action=reactivate reason=marketplace_inactive url=${currentUrl}`
       );
-      const out = await ensureMarketplaceFilterActive(page);
+      if(!require('./enforcerWorkGuard').mayNavigate(page))return;
+      const out = await require('./enforcerWorkGuard').run(page,()=>ensureMarketplaceFilterActive(page,()=>!stopped&&require('./enforcerWorkGuard').mayNavigate(page)));
       logInfo(`[virtusDelta][marketplace_enforcer] scope=${scope} result=${JSON.stringify(out)}`);
       if (!(out && out.active_after)) {
         const until = Date.now() + DELTA_MARKETPLACE_ENFORCER_FAIL_COOLDOWN_MS;
@@ -2261,7 +2273,9 @@ async function prepareDomForNetworkLead(page, threadKey, { fastMarketplace = fal
   return { ok: true, cardVisible, marketplace: mp };
 }
 
-async function clickMarketplaceFilterIfPresent(page) {
+async function clickMarketplaceFilterIfPresent(page, allowed = () => true) {
+  const checkOwner=()=>{if(!allowed())throw Error('enforcer_work_yield');require('./interactionLease').assert(page);};
+  checkOwner();
   const getSig = () =>
     page
       .evaluate(() => {
@@ -2342,12 +2356,16 @@ async function clickMarketplaceFilterIfPresent(page) {
           return { x: Math.floor(r.left + r.width / 2), y: Math.floor(r.top + r.height / 2) };
         }).catch(() => null);
         if (labelPoint && Number.isFinite(labelPoint.x) && Number.isFinite(labelPoint.y)) {
+          checkOwner();
+
           await page.mouse.click(labelPoint.x, labelPoint.y, { delay: clickDelayMs() });
         }
       } catch (_) {}
       try {
         const bb = await b.boundingBox();
         if (bb && bb.width > 8 && bb.height > 8) {
+          checkOwner();
+
           await page.mouse.click(
             Math.floor(bb.x + bb.width / 2),
             Math.floor(bb.y + bb.height / 2),
@@ -2355,8 +2373,11 @@ async function clickMarketplaceFilterIfPresent(page) {
           );
         }
       } catch (_) {}
+      checkOwner();
+
       await b.click({ delay: clickDelayMs() }).catch(() => {});
       // Algumas variações do Facebook exigem sequência de ponteiro para efetivar seleção.
+      checkOwner();
       const selectedAfterClick = await b.evaluate((el) => {
         const isSelected = () =>
           el.getAttribute("aria-current") === "page" ||
@@ -2378,7 +2399,11 @@ async function clickMarketplaceFilterIfPresent(page) {
       let selectedAfterKeyboard = false;
       if (!selectedAfterClick) {
         try {
+          checkOwner();
+
           await b.focus().catch(() => {});
+          checkOwner();
+
           await page.keyboard.press("Enter").catch(() => {});
           selectedAfterKeyboard = await b.evaluate((el) => {
             return (
@@ -2393,7 +2418,11 @@ async function clickMarketplaceFilterIfPresent(page) {
       let selectedAfterDoubleClick = false;
       if (!selectedAfterClick && !selectedAfterKeyboard) {
         try {
+          checkOwner();
+
           await b.click({ delay: clickDelayMs() }).catch(() => {});
+          checkOwner();
+
           await b.click({ delay: clickDelayMs() }).catch(() => {});
           selectedAfterDoubleClick = await b.evaluate((el) => {
             return (
@@ -2475,6 +2504,8 @@ async function clickMarketplaceFilterIfPresent(page) {
         return spans.some((s) => String(s.innerText || s.textContent || '').trim().toLowerCase() === 'marketplace');
       });
       if (ok) {
+        checkOwner();
+
         await a.click({ delay: clickDelayMs() }).catch(() => {});
         await humanPause("domSettle", "marketplace_anchor_click", page);
         const after = await getSig();
@@ -2501,6 +2532,8 @@ async function clickMarketplaceFilterIfPresent(page) {
         return label.includes('marketplace') || txt === 'marketplace' || txt.includes('marketplace') || href.includes("folder=marketplace");
       });
       if (ok) {
+        checkOwner();
+
         await b.click({ delay: clickDelayMs() }).catch(() => {});
         await humanPause("domSettle", "marketplace_button_click", page);
         const after = await getSig();
@@ -2527,6 +2560,8 @@ async function clickMarketplaceFilterIfPresent(page) {
     try {
       const selected = await isSelectedHandle(b);
       if (selected) return { ok: true, changed: false, strategy: "svg_already_selected" };
+      checkOwner();
+
       await b.click({ delay: clickDelayMs() }).catch(() => {});
       await humanPause("domSettle", "marketplace_svg_fallback", page);
       const after = await getSig();
@@ -3156,41 +3191,16 @@ async function ensureComposerFocused(page, ctx = {}) {
 
 async function typeHumanized(page, textoResposta) {
   const full = String(textoResposta || "").replace(/\r/g, "");
-  logDelta("TYPING", `⌨️ Injetando fatiador combinatório do atendimentodelta.json caractere por caractere.`, { chars: full.length });
   if (!full) return { ok: true, mode: "empty", chars: 0 };
-
-  // Caminho primário (blindado): injeção atômica elimina risco de quebra por Shift+Enter
-  // em cenários de alta carga de CPU/DOM.
-  try {
-    await page.keyboard.insertText(full);
-    return { ok: true, mode: "insert_text_atomic", chars: full.length };
-  } catch (_) {}
-
-  for (const ch of full) {
-    const keyDelayMs = randomBetween(70, 120);
-    try {
-      await page.keyboard.insertText(ch);
-    } catch (_) {
-      if (ch === "\n") {
-        try {
-          await page.keyboard.down("Shift");
-          await page.keyboard.press("Enter");
-          await page.keyboard.up("Shift");
-        } catch (_) {}
-        await humanPause("lineBreak", "shift_enter_fallback", page);
-        continue;
-      }
-      try {
-        await page.keyboard.type(ch, { delay: keyDelayMs });
-      } catch (_) {
-        try {
-          await page.keyboard.sendCharacter(ch);
-        } catch (_) {}
-        await sleep(keyDelayMs);
-      }
-    }
-  }
-  return { ok: true, mode: "insert_text_char_fallback", chars: full.length };
+  return require('./humanTyping').type(page,full,{
+    allowTypo:true,typoChance:.05,signal:page.browser()?.__ctVirtusCadenceController?.signal,
+    beforeKey:async()=>{
+      const focused=await page.evaluate(()=>{const e=document.activeElement;return !!e&&(e.matches('[contenteditable="true"],textarea')||!!e.closest('[contenteditable="true"]'));});
+      if(!focused)throw Error('composer_focus_lost');
+    },
+    guard:()=>{if(page.__virtusDeltaHumanHold)throw Error('virtus_human_hold');require('./interactionLease').assert(page);},
+    onEvent:row=>{try{require('./provisionAudit').append({ts:Date.now(),nome:page.browser()?._convenienteNome,...row});}catch{}}
+  });
 }
 
 async function scrollSidebarShort(page) {
@@ -4754,9 +4764,7 @@ async function sendReplyFlow({ page, threadKey, textoResposta, clientMessageId =
   logInfo(`[virtusDelta][reply] start thread_key=${t} chars=${String(textoResposta || "").length} from_network=${fromNetworkLead ? "sim" : "nao"}`);
   try { if (page) page.__virtusDeltaReplyInFlight = true; } catch (_) {}
   try {
-    if (!skipActionDispatch) {
-      await humanReactionDelay(fromNetworkLead, page);
-    }
+    await humanReactionDelay(fromNetworkLead, page, {account:forensicAccountLogin,thread:t});
 
     // Proteção anti-freeze: expurga seleção residual do mouse antes de qualquer automação.
     try {
@@ -5134,7 +5142,7 @@ async function sendReplyFlow({ page, threadKey, textoResposta, clientMessageId =
     if(page.browser().__ctVirtusProxy)await page.browser().__ctVirtusProxy.confirmSend();
     // Metadata collection cannot postpone delivery verification.
     if (!canUseOpenLineFastPath || fromNetworkLead || typeof onItemLink === "function") {
-      const handsPath = !!skipActionDispatch && !fromNetworkLead;
+      const handsPath = !fromNetworkLead;
       const itemLinkAttempts = handsPath
         ? Math.max(1, Number(process.env.VIRTUS_DELTA_ITEM_LINK_ATTEMPTS || 2) || 2)
         : Math.max(2, Number(process.env.VIRTUS_DELTA_ITEM_LINK_ATTEMPTS || 4) || 4);
@@ -7508,6 +7516,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
       }catch(error){return {ok:false,status:'reconciliation_required',error:error.message,delivery_confidence:'unconfirmed'}}
     }
     if (!t || !msg) return { ok: false, error: "missing_thread_key_or_texto_resposta" };
+    await humanReactionDelay(false,page,{account:ACCOUNT_LOGIN,thread:t});
     // Melhor primeiro; pessoal 1000… por último. Até 12 candidatos.
     const normalizedCandidates = __deltaRankThreadKeyCandidatesLocal([
       t,
@@ -7586,6 +7595,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
         e === "composer_text_not_registered" ||
         e === "thread_content_unavailable" ||
         e.includes("thread_content_unavailable") ||
+        e.includes("account_rate_limited") ||
         e.includes("id_virtus")
       );
     };
@@ -7735,7 +7745,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
           fromNetworkLead: false,
           forensicAccountLogin: ACCOUNT_LOGIN,
           continuityProbe,
-          skipActionDispatch: true
+          skipActionDispatch: false
         });
         lastOut = r && typeof r === "object" ? r : { ok: true };
         if (lastOut && lastOut.ok) {
@@ -7975,7 +7985,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
         fromNetworkLead: true,
         onItemLink: (link) => resolveItemLink(link),
         forensicAccountLogin: ACCOUNT_LOGIN,
-        skipActionDispatch: true,
+        skipActionDispatch: false,
       });
       if (sendOut && sendOut.item_link) {
         resolveItemLink(sendOut.item_link);

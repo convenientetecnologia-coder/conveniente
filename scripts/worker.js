@@ -1102,6 +1102,7 @@ function proxyHealthCheckFor(browser,nome){
 }
 
 function startVirtusByEngine(browser, nome, autoMode, cfg = {}) {
+  if (browser?.__ctAccountQuarantine?.until > Date.now()) throw require('./accountRateLimitGuard').error(browser.__ctAccountQuarantine.until);
   if(['cadastro','account-work'].includes(browser?.__ctNetworkPurpose))return null;
   if (isAccountProvisioningPending(nome) || controllers.get(nome)?.configurando === true || isProfileHumanHeld(nome)) {
     const deferredCtrl = controllers.get(nome);
@@ -8779,6 +8780,8 @@ function releaseDetachedOpenSlot(token, { nome = '', result = 'ok' } = {}) {
 }
 
 async function activateOnce(nome, source = '', operator = '', {networkPurpose='auto'} = {}) {
+  const quarantineUntil = require('./accountRateLimitGuard').forAccount(nome,await manifestStore.read(nome));
+  if (quarantineUntil) return {ok:false,deferred:true,error:'account_rate_limited',retryAt:quarantineUntil};
   if(isAccountProvisioningPending(nome)&&!['cadastro','human'].includes(networkPurpose)&&!/^stock_provision(?::|$)/i.test(String(operator||'')))return {ok:false,error:'account_configure_pending'};
   const boot = await __deltaAwaitHostBootReady();
   if(accountHost.workPending(nome))return {ok:false,deferred:true,error:'account_network_handoff'};
@@ -12588,7 +12591,13 @@ logger.info('[WORKER][BROWSER] disconnected', { nome });
 if(browser.__ctPlannedLifecycleClose){
   browser.__ctVirtusDirectSession?.stop();
   const plannedCtrl=controllers.get(nome);
-  if(plannedCtrl?.browser===browser){controllers.delete(nome);stopPruneLoop(nome);}
+  if(plannedCtrl?.browser===browser){
+    plannedCtrl.trabalhando=false;
+    plannedCtrl.deltaCdpClosing=true;
+    try { if(plannedCtrl.virtus) await _stopVirtusRunnerMaybePromise(plannedCtrl.virtus); } catch {}
+    try { await __deltaDetachCdpSession(nome,{expectedCtrl:plannedCtrl}); } catch {}
+    if(controllers.get(nome)===plannedCtrl){controllers.delete(nome);stopPruneLoop(nome);}
+  }
   return;
 }
 try { robeQueue.skip && robeQueue.skip(nome); } catch {}
@@ -12877,7 +12886,7 @@ async function runDirectVirtusNavigation(nome, browser, page, phase, action, tim
   }
   const ctrl = controllers.get(nome);
   const ownsPage = () => controllers.get(nome) === ctrl && ctrl?.browser === browser && browser.isConnected?.() && !page.isClosed?.();
-  const owned = () => !_shuttingDown && ownsPage() && !ctrl.configurando && !ctrl.humanControl && !isRobeBusy(nome) && !accountHost.workPending(nome);
+  const owned = () => !_shuttingDown && ownsPage() && !(browser.__ctAccountQuarantine?.until > Date.now()) && !ctrl.configurando && !ctrl.humanControl && !isRobeBusy(nome) && !accountHost.workPending(nome);
   const pending = () => !!(browser._sendLock?.active || ctrl?.mainPage?.__virtusDeltaReplyInFlight ||
     admitDeltaReply.pending(nome) || __deltaReplyIngressIdsByAccount.get(nome)?.size || browser.__ctVirtusRouteRunner?.hasReplyPending?.());
   if (!owned() || pending() || browser.__ctVirtusNavigation?.active) return { ok: false, skipped: true, started: false, elapsedMs: 0, reason: 'navigation_owner_busy' };
@@ -13179,6 +13188,8 @@ function automationAllowed(ctrl, { operator, ignoreTrabalhando } = {}) {
 }
 
 async function start_work({ nome, operator }) {
+  const quarantineUntil = require('./accountRateLimitGuard').forAccount(nome,await manifestStore.read(nome));
+  if (quarantineUntil) return {ok:false,deferred:true,error:'account_rate_limited',retryAt:quarantineUntil};
   const boot = await __deltaAwaitHostBootReady();
   if (!boot.ready) return { ok: false, error: 'host_boot_not_ready' };
   return lockProfileAction(nome, async () => {
@@ -18596,7 +18607,7 @@ const robeSessionSummary = await (async () => {
   }
 })();
 
-const accountWork=require('./accountWorkStatus').assess({ctrl:controllers.get(nome),want:desiredSnap?.perfis?.[nome]||{},flags:{...man?.accountFlags,loginRequired,loginReason,loginRemediateFailed,loginRemediateFailedReason},loginFlow:man?.loginFlow,stockAccountId,authenticatedAt:man?.lastRobeSubmission?.confirmedAt,batchHeld:require('./proxyOpenBatch').holds(nome)});
+const accountWork=require('./accountWorkStatus').assess({ctrl:controllers.get(nome),want:desiredSnap?.perfis?.[nome]||{},flags:{...man?.accountFlags,loginRequired,loginReason,loginRemediateFailed,loginRemediateFailedReason},loginFlow:man?.loginFlow,stockAccountId,authenticatedAt:man?.lastRobeSubmission?.confirmedAt,batchHeld:require('./proxyOpenBatch').holds(nome),quarantineUntil:require('./accountRateLimitGuard').forAccount(nome,man)});
 perfis.push({
   nome,
   label: p.label || null,
@@ -18607,7 +18618,7 @@ perfis.push({
     (accountWork.reason==='automation_stopped' && !controllers.get(nome)?.humanControl && Date.now()-(robeMeta[nome]?.activatedAt||0)<60000)),
   profileRetry: !controllers.has(nome)&&desiredSnap?.perfis?.[nome]?.active&&!desiredSnap?.perfis?.[nome]?.humanHold?robeMeta[nome]?.profileRetry||null:null,
   trabalhando: accountWork.working,
-  workStatus: !controllers.has(nome)&&directScheduleEnabled()&&!directVirtusScheduler.mayOpen(nome)?'virtus_rest_scheduled':accountWork.reason,
+  workStatus: accountWork.reason!=='rate_limited_quarantine'&&!controllers.has(nome)&&directScheduleEnabled()&&!directVirtusScheduler.mayOpen(nome)?'virtus_rest_scheduled':accountWork.reason,
   browserNetwork: (()=>{
     const b=controllers.get(nome)?.browser;
     if(!b?.isConnected?.())return null;
@@ -18728,7 +18739,7 @@ perfis.push({
   marketplaceDocErrorReason,
   marketplaceDocErrorText,
   robePostError,
-  robeRateLimitedUntil: require('./robeRateLimit').until(man),
+  robeRateLimitedUntil: require('./accountRateLimitGuard').forAccount(nome,man),
   robePostErrorAt,
   robePostErrorReason,
   robePostErrorText,
@@ -30939,6 +30950,9 @@ async function __deltaAttachCdpEar(nome, page) {
         // Only committed inbound messages count. Thread previews, old watermarks and
         // insert/upsert mirrors can all pass the early network signal above.
         const noteDirectInbound = () => {
+          if ((op === 'insertMessage' || op === 'upsertMessage') && !['outbound','outgoing','sent','self'].includes(directionNormalized)) {
+            require('./virtusReplyCadence').incoming(nome, threadKey, {id:dedupMetaId,at:Date.now()});
+          }
           if (ctrl.browser?.__ctVirtusProxy || ctrl.browser?.__ctNetworkPurpose !== 'virtus') return;
           if (op !== 'insertMessage' && op !== 'upsertMessage') return;
           if (['outbound','outgoing','sent','self'].includes(directionNormalized)) return;

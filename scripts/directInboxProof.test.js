@@ -81,8 +81,8 @@ test('worker recovery owns one FIFO slot and yields to an inbound queued while c
   if(competing)other=q(async()=>42,'reply');
   return {ok:true};
  }})};
- const env={directScheduleEnabled:()=>true,controllers:new Map([['a',ctrl]]),directVirtusScheduler:{attach:o=>(opt=o,{stop(){}})},readJsonFile:()=>({perfis:{a:{active:true}}}),desiredPath:'test',isRobeBusy:()=>false,accountHost:{workPending:()=>false},require:k=>k==='./virtusInboxRoute'?route:require(k),Date};
- const install=vm.runInNewContext(source.slice(source.indexOf('async function installDirectVirtusSchedule('),source.indexOf('\nfunction installHybridAccountLifecycle('))+';installDirectVirtusSchedule',env);
+ const env={directScheduleEnabled:()=>true,directVirtusRoutePlan:()=>({mode:'runtime_only'}),controllers:new Map([['a',ctrl]]),directVirtusScheduler:{attach:o=>(opt=o,{stop(){}})},readJsonFile:()=>({perfis:{a:{active:true}}}),desiredPath:'test',isRobeBusy:()=>false,accountHost:{workPending:()=>false},require:k=>k==='./virtusInboxRoute'?route:require(k),Date};
+ const install=vm.runInNewContext(source.slice(source.indexOf('async function installDirectVirtusSchedule('),source.indexOf('\nconst directRouteLastAt'))+';installDirectVirtusSchedule',env);
  await install('a',browser,runner);
  at=home;
  assert.equal((await opt.probe()).needsRoute,true);

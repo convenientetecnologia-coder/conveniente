@@ -395,7 +395,7 @@ async function applyLimitPostingAndAbort({ page, nome, attId, where, overlaySnap
   if (rateLimit.temporaryBlockText([overlaySnapshot?.h2, overlaySnapshot?.body, overlaySnapshot?.snippet].filter(Boolean).join(' '))) {
     page.__ctRobeRateLimited = true;
     require('./interactionBudget').setPageDeadline(page, Date.now());
-    await rateLimit.pause(nome, { source: where, onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row }) });
+    await require('./accountRateLimitGuard').trip(page,nome, { source: where, onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row }) });
     page.__ctRobeRateLimitedPersisted = true;
     try { await safeClosePage(page); } catch {}
     throw Object.assign(Error('robe_rate_limited'), { ROBE_RATE_LIMITED: true });
@@ -3132,35 +3132,14 @@ async function pickPostingCityForRun(nome) {
 async function humanTypeText(page, inputHandle, text, {
   minDelayMs,
   maxDelayMs,
-  allowTypo = false,
-  typoChance = 0.2
+  allowTypo = true,
+  typoChance = 0.05
 } = {}) {
   const payload = String(text || '');
   if (!payload) return;
-  const min = Math.max(1, Number(minDelayMs) || 1);
-  const max = Math.max(min, Number(maxDelayMs) || min);
-  const shouldTypo = !!allowTypo && payload.length >= 6 && Math.random() < typoChance;
-  if (!shouldTypo) {
-    await inputHandle.type(payload, { delay: jitter(min, max) });
-    return;
-  }
-
-  const typoChars = 'aeioubcdfghjklmnpqrstvwxyz';
-  const typoIndex = Math.max(1, Math.min(payload.length - 1, jitter(2, Math.min(10, payload.length - 1))));
-  const prefix = payload.slice(0, typoIndex);
-  const suffix = payload.slice(typoIndex);
-  const typoChar = typoChars[Math.floor(Math.random() * typoChars.length)];
-
-  await inputHandle.type(prefix, { delay: jitter(min, max) });
-  await inputHandle.type(typoChar, { delay: jitter(min, max) });
-  await sleep(jitter(120, 380));
-  try {
-    await inputHandle.press('Backspace');
-  } catch {
-    try { await page.keyboard.press('Backspace'); } catch {}
-  }
-  await sleep(jitter(90, 260));
-  await inputHandle.type(suffix, { delay: jitter(min, max) });
+  return require('./humanTyping').type(page,payload,{allowTypo,typoChance,
+    beforeKey:async()=>{if(!await inputHandle.evaluate(el=>document.activeElement===el))throw Error('navigation_input_focus_lost');},
+    write:char=>inputHandle.type(char,{delay:0})});
 }
 
 // Preenche Título e confere (timings otimizados)
@@ -3940,18 +3919,18 @@ async function openCreateItemPageRobust(browser, nome, coords, baseAttId, eviden
         if (attempt < 3) {
           // Reativa suppress só para a próxima tentativa (goto create)
           armBlankSuppress(browser, nome, 150_000);
-          await new Promise(r => setTimeout(r, 600 * attempt));
+          await require('./uiCadence').wait({browser:()=>browser},jitter(3000,8000));
           continue;
         }
       }
       if (e && e.ROBE_PROBE_FAILED === true) {
         armBlankSuppress(browser, nome, 150_000);
-        await new Promise(r => setTimeout(r, 350));
+        await require('./uiCadence').wait({browser:()=>browser},jitter(3000,8000));
         continue; // retry da ação sem classificar como login_required
       }
       if (/detached|Target closed|Execution context was destroyed|Protocol error.*Target closed/i.test(msg)) {
         armBlankSuppress(browser, nome, 150_000);
-        await new Promise(r => setTimeout(r, 300));
+        await require('./uiCadence').wait({browser:()=>browser},jitter(3000,8000));
         continue; // retry
       }
       throw e;
@@ -5522,7 +5501,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
           if (result.reason === 'rate_limited') {
             postManagementRateLimited = true;
             rateLimitedHit = true;
-            await require('./robeRateLimit').pause(nome, { source: prefix, onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row }) });
+            await require('./accountRateLimitGuard').trip(page,nome, { source: prefix, onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row }) });
             break;
           }
         } catch (error) {
@@ -5583,7 +5562,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
   } catch (e) {
     if (page?.__ctRobeRateLimited || e?.ROBE_RATE_LIMITED === true || /marketplace_rate_limit_1675004|\b1675004\b/.test(String(e?.message || ''))) {
       rateLimitedHit = true;
-      if (!page?.__ctRobeRateLimitedPersisted && e?.ROBE_RATE_LIMITED !== true) await require('./robeRateLimit').pause(nome, { source: 'publish_rate_limit', onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row }) });
+      if (!page?.__ctRobeRateLimitedPersisted && e?.ROBE_RATE_LIMITED !== true) await require('./accountRateLimitGuard').trip(page,nome, { source: 'publish_rate_limit', onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row }) });
       return { ok: published, published, city: cidadePerfil, reason: 'rate_limited', batchStop: 'rate_limited', postPublishId: postPublishIdResult };
     }
     if(!postFlowStarted&&e?.message==='proxy_runtime_recovery_priority'){

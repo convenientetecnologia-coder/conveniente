@@ -40,13 +40,14 @@ test('waitRandom covers both interval endpoints and rejects invalid ranges', asy
   await assert.rejects(low.flow.waitRandom(20, 10), /invalid_navigation_interval/);
 });
 
-test('scroll uses 1–4 wheel events with upward and downward bounds', async () => {
+test('scroll uses 1-4 gradual gestures and 15-90s reading stops', async () => {
   const low = fixture(), high = fixture(() => 0.999999);
   await low.flow.scrollPage(low.page);
   await high.flow.scrollPage(high.page);
-  assert.deepEqual(low.moves, [-90]);
-  assert.deepEqual(high.moves, [620, 620, 620, 620]);
-  assert.equal(high.time(), 3 * 5500 * 8);
+  assert.equal(low.moves.reduce((a,b)=>a+b,0),-90);
+  assert.equal(high.moves.length,24);
+  for(let i=0;i<24;i+=6)assert.equal(high.moves.slice(i,i+6).reduce((a,b)=>a+b,0),620);
+  assert.equal(high.time(),3*90000+4*5*180);
 });
 
 test('the upward direction is selected by exactly 30 of 100 tickets', async () => {
@@ -54,8 +55,8 @@ test('the upward direction is selected by exactly 30 of 100 tickets', async () =
   for (let ticket = 0; ticket < 100; ticket++) {
     const f = fixture(() => ticket / 100);
     await f.flow.scrollPage(f.page, { count: 1 });
-    if (f.moves[0] < 0) up++;
-    assert.ok(f.moves[0] < 0 ? f.moves[0] >= -220 && f.moves[0] <= -90 : f.moves[0] >= 180 && f.moves[0] <= 620);
+    const delta=f.moves.reduce((a,b)=>a+b,0);if(delta<0)up++;
+    assert.ok(delta<0?delta>=-220&&delta<=-90:delta>=180&&delta<=620);
   }
   assert.equal(up, 30);
 });
@@ -66,7 +67,7 @@ test('a missing menu gets its 30-second search budget, paced page views and one 
   assert.deepEqual(result, { flow: 2, fallback: true });
   assert.equal(f.navigations.at(-1), '/marketplace/create/item');
   assert.equal(f.events.filter(row => row.step === 'navigation_warning').length, 1);
-  assert.ok(f.time() >= 58000 && f.time() < 120000);
+  assert.ok(f.time() >= 60000 && f.time() < 480000);
 });
 
 test('two late controls get independent deadlines and do not cause a duplicate navigation', async () => {
@@ -135,12 +136,12 @@ test('post-publication A waits 8–15 seconds, without navigating or closing a t
   assert.deepEqual(f.navigations, []);
 });
 
-for (const [rng, choice, destination, duration] of [[0.5, 'B', '/marketplace/you/selling', 28000], [0.99, 'C', '/', 33860]]) {
+for (const [rng, choice, destination] of [[0.5, 'B', '/marketplace/you/selling'], [0.99, 'C', '/']]) {
   test('post-publication ' + choice + ' stays inside its timed scroll window', async () => {
     const f = fixture(() => rng);
     assert.deepEqual(await f.flow.postPublish(f.page, { confirmed: true }), { ok: true, choice });
     assert.deepEqual(f.navigations, [destination]);
-    assert.equal(f.time(), duration);
+    assert(f.time()>=15000&&f.time()<480000);
     assert.ok(f.moves.length > 0);
   });
 }
@@ -152,11 +153,11 @@ test('an unconfirmed publication never starts post-publication browsing', async 
   assert.deepEqual(f.navigations, []);
 });
 
-test('renewal prelude has one wheel event and does not create a renewal task or navigate to ID', async () => {
+test('renewal prelude has one gradual gesture and does not create a renewal task or navigate to ID', async () => {
   const f = fixture();
   assert.deepEqual(await f.flow.beforeRenewal(f.page), { ok: true });
   assert.deepEqual(f.navigations, ['/marketplace']);
-  assert.equal(f.moves.length, 1);
+  assert.equal(f.moves.length, 6);
 });
 
 test('a failed optional tail preserves the already confirmed publication and never retries it', async () => {

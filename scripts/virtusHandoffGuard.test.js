@@ -30,7 +30,8 @@ test('a new job behind the idle probe still inhibits closure',async()=>{
    probe:()=>q(async()=>{if(++reads===2)q(()=>task,{priority:'reply'});return {ready:true,pending:false}}),
    close:async()=>{closed++;}});
  await h.tick();now+=16000;await h.tick();assert.equal(closed,0);
- release();await tick();await h.tick();assert.equal(closed,1);
+ release();await tick();await h.tick();assert.equal(closed,0);
+ now+=16000;await h.tick();assert.equal(closed,1);
 });
 test('a drain fences new actions and lets the running send finish before pause',async()=>{
  const q=makeQueue(),events=[];let finish;

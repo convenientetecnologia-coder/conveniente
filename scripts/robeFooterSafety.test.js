@@ -42,6 +42,7 @@ test('a video input before the image input cannot receive the photo',async()=>{
 test('a changed Next button is rediscovered before any click, without duplicate advance or unarmed publish',async()=>{
  const changes=[],rows=[];let lookups=0,proofs=0,armed=0;
  const clickFlow=vm.runInNewContext(take('async function clickFlowExactRetry(','// --- O PATCH PRINCIPAL')+';clickFlowExactRetry',{
+  require:id=>id==='./uiCadence'?{pause:async()=>{}}:require(id),
   dismissListingError:async()=>false,dismissOpenListbox:async()=>{},findFooterAction:async()=>({kind:++lookups===1?'avancar':'publicar',handle:{dispose:async()=>{}}}),
   clickOnce:async(_page,_handle,expected)=>{changes.push(expected);return expected==='avancar'?{clicked:false,actualKind:'publicar'}:{clicked:true,actualKind:'publicar'}},
   sleep:async()=>{},stepLog:{appendJSONL:(_name,_flow,row)=>rows.push(row)}

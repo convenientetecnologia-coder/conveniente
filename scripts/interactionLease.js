@@ -1,6 +1,8 @@
 'use strict';
 // Local check only: no network requests and no new chair acquisition here.
 function assert(page){
+ require('./enforcerWorkGuard').assertCurrent(page);
+ require('./accountRateLimitGuard').assert(page);
  if(require('./interactionBudget').pageDeadline(page)<=Date.now()){
   const error=Error('robe_cycle_watchdog');error.code='robe_cycle_watchdog';throw error;
  }

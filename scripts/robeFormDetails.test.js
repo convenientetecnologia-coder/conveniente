@@ -170,7 +170,7 @@ test('actual shuffled composer verifies the same selected description after cate
   assert.equal(fills, 2); assert.ok(rows.some(row => row.step === 'description_revalidated' && !row.repaired));
 });
 
-test('480 characters at the actual maximum typing delay survive beyond the 18-second readiness timer; repair reuses the same text', { timeout: 160000 }, () => fixture(`<form>${title}<button type="button" aria-expanded="false" onclick="this.setAttribute('aria-expanded','true');document.querySelector('#more').hidden=false">Mais detalhes</button><section id="more" hidden><textarea aria-label="Descrição"></textarea></section></form>`, async page => {
+test('480 characters at the actual maximum typing delay survive beyond the 18-second readiness timer; repair reuses the same text', { timeout: 360000 }, () => fixture(`<form>${title}<button type="button" aria-expanded="false" onclick="this.setAttribute('aria-expanded','true');document.querySelector('#more').hidden=false">Mais detalhes</button><section id="more" hidden><textarea aria-label="Descrição"></textarea></section></form>`, async page => {
   const source = fs.readFileSync(path.join(__dirname, 'robe.js'), 'utf8');
   const a = source.indexOf('async function preencherDescricaoItem('), b = source.indexOf('function _normCategory(', a);
   const value = 'A'.repeat(480), slow = require('./robeNavigationFlow').createNavigationFlow({ random: () => .9999999 });
@@ -187,7 +187,7 @@ test('480 characters at the actual maximum typing delay survive beyond the 18-se
   });
   const started = Date.now(), result = await run(page);
   const elapsed = Date.now() - started;
-  assert.equal(result.ok, true); assert.equal(result.len, 480); assert.ok(elapsed >= 67200, String(elapsed));
+  assert.equal(result.ok, true); assert.equal(result.len, 480); assert.ok(elapsed >= 124800, String(elapsed));
   assert.equal(await page.$eval('textarea', element => element.value), value);
   const unchanged = await run(page, result.value);
   assert.equal(unchanged.typed, false); assert.equal(typingCalls, 1);

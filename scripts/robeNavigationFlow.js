@@ -121,18 +121,34 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     }
     return fields;
   }
+  async function readingPause(page) {
+    const left=navigationTimeLeft(page,Infinity),reserve=30000;
+    if(left<15000+reserve)return 0;
+    const ms=integer(15000,Math.min(90000,left-reserve));
+    const options={onEvent:scopes.getStore()?.onEvent};
+    emit(options,'reading_pause_start',{durationMs:ms});
+    await pause(page,ms,ms,false);
+    emit(options,'reading_pause_done',{durationMs:ms});
+    return ms;
+  }
   async function scrollPage(page, { count = integer(1, 4) } = {}) {
     const total = Math.max(1, Math.min(4, Math.floor(count)));
     const moves = [];
     for (let i = 0; i < total; i++) {
       if (i) {
         const left = navigationTimeLeft(page, Infinity);
-        if (left < cadence.range(1500, 5500).min + 1000) break;
-        await pause(page, 1500, 5500);
+        if (left < 45000) break;
+        await readingPause(page);
       }
       await guard(page);
       const deltaY = integer(0, 99) < 30 ? -integer(90, 220) : integer(180, 620);
-      await page.mouse.wheel({ deltaY });
+      const weights=[1,2,3,3,2,1];let sent=0;
+      for(let n=0;n<weights.length;n++){
+        await guard(page);
+        const part=n===weights.length-1?deltaY-sent:Math.round(deltaY*weights[n]/12);
+        await page.mouse.wheel({deltaY:part});sent+=part;
+        if(n<weights.length-1)await pause(page,100,180,false);
+      }
       moves.push(deltaY);
     }
     return moves;
@@ -172,11 +188,13 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
       await page.keyboard.down('Control');
       try { await page.keyboard.press('A'); } finally { await page.keyboard.up('Control'); }
       await page.keyboard.press('Backspace');
-      for (const character of String(text ?? '')) {
-        await guard(page);
-        if (!await handle.evaluate(el => document.activeElement === el)) throw failure('navigation_input_focus_lost');
-        await handle.type(character, { delay: integer(45, 140) });
-      }
+      await require('./humanTyping').type(page,String(text??''),{
+        random,clock,sleep,allowTypo:true,typoChance:.05,signal:scopes.getStore()?.signal,
+        guard:()=>{checkScope();lease.assert(page);},
+        beforeKey:async()=>{await guard(page);if(!await handle.evaluate(el=>document.activeElement===el))throw failure('navigation_input_focus_lost');},
+        write:character=>handle.type(character,{delay:0}),
+        onEvent:row=>emit({onEvent:scopes.getStore()?.onEvent},row.event,row)
+      });
       const actual = await handle.evaluate(el => el.value ?? el.textContent ?? '');
       if (!await valueMatches(actual, String(text ?? ''))) throw failure('navigation_input_value_unconfirmed');
       return { ok: true, length: String(text ?? '').length };
@@ -187,7 +205,8 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     await page.goto(new URL(pathname, origin).href, { waitUntil: 'domcontentloaded', timeout: Math.max(1, navigationTimeLeft(page, 120000)) });
     await guard(page);
     await page.waitForFunction(() => document.readyState !== 'loading' && !!document.body, { timeout: Math.max(1, navigationTimeLeft(page, 120000)) });
-    await pause(page, 1000, 2000);
+    if(/^\/reels?(?:\/|$)/.test(new URL(pathname,origin).pathname))await pause(page,1000,2000,false);
+    else await readingPause(page);
   }
   // Only fixed tags go to logs. No URLs, search parameters, profile or listing ids.
   function routeState(page) {
@@ -503,10 +522,8 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
     }
     if (flow === 6 || flow === 9) {
       await goto(page, flow === 9 ? '/reels' : '/reel');
-      for (let i = 0, count = integer(1, 3); i < count; i++) {
-        await pause(page, 8000, 15000);
-        await scrollPage(page, { count: 1 });
-      }
+      await pause(page,5000,8000,false);
+      await scrollPage(page,{count:1});
       return;
     }
     await goto(page, '/marketplace');
@@ -589,6 +606,7 @@ function createNavigationFlow({ random = Math.random, sleep = ms => new Promise(
       } else {
         // browseFlow has no createItem call, including its flow 7 path.
         await browseFlow(page, flow, options);
+        if([6,9].includes(flow))await goto(page,'/marketplace');
       }
       if (targetMs) {
         const until = Math.min(started + targetMs, (scopes.getStore()?.deadlineAt ?? Infinity) - 1000);

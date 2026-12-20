@@ -36,7 +36,7 @@ async function startFixture() {
   return { server, baseUrl: 'http://127.0.0.1:' + server.address().port, visits, resources };
 }
 
-test('all seven navigation routes run in real Chrome on Aba 1; Aba 0/session and media remain intact', { timeout: 120000 }, async () => {
+test('all ten navigation routes run in real Chrome on Aba 1; Aba 0/session and media remain intact', { timeout: 120000 }, async () => {
   const fixture = await startFixture();
   const browser = await require('puppeteer').launch({ headless: true, executablePath: require('./fileStore').findChromeStablePath(), args: ['--disable-background-networking'] });
   try {
@@ -44,7 +44,7 @@ test('all seven navigation routes run in real Chrome on Aba 1; Aba 0/session and
     await work.setViewport({ width: 1280, height: 900 });
     await main.goto(fixture.baseUrl + '/messages');
     await main.evaluate(() => { window.virtusDocument = 'preserved'; });
-    for (const [ticket, expected] of [[0, 1], [.25, 2], [.5, 3], [.7, 4], [.85, 5], [.9, 6], [.95, 7]]) {
+    for (const [ticket, expected] of [[.01,1],[.2,2],[.4,3],[.55,4],[.65,5],[.75,6],[.83,7],[.89,8],[.94,9],[.98,10]]) {
       let time = 0, first = true;
       const flow = createNavigationFlow({ baseUrl: fixture.baseUrl, random: () => { if (first) { first = false; return ticket; } return .6; }, clock: () => time, sleep: async ms => { time += ms; } });
       const before = fixture.visits.length, result = await flow.prePublish(work);
@@ -55,6 +55,8 @@ test('all seven navigation routes run in real Chrome on Aba 1; Aba 0/session and
       if (expected === 4) assert.ok(visited.includes('/marketplace/search'));
       if (expected === 5) assert.ok(visited.includes('/friends'));
       if (expected === 6) assert.ok(visited.includes('/reel'));
+      if (expected === 9) assert.ok(visited.includes('/reels'));
+      if (expected === 10) assert.equal(visited.filter(p=>p==='/marketplace/item/123456').length,2);
       assert.equal(await work.evaluate(() => !!window.forbiddenAction), false);
       assert.equal(browser.process().pid, pid);
       assert.equal((await browser.pages()).length, 2);
@@ -138,7 +140,8 @@ test('real Chrome runs the three confirmed-publication tails and renewal prelude
       assert.equal(await main.evaluate(() => window.virtusDocument), 'preserved');
       assert.equal(main.url(), fixture.baseUrl + '/messages');
     }
-    const flow = createNavigationFlow({ baseUrl: fixture.baseUrl });
+    let renewalTime=0;
+    const flow = createNavigationFlow({ baseUrl: fixture.baseUrl, clock:()=>renewalTime, sleep:async ms=>{renewalTime+=ms;} });
     assert.equal((await flow.beforeRenewal(work)).ok, true);
     assert.ok(['/', '/marketplace'].includes(new URL(work.url()).pathname));
     await work.close();

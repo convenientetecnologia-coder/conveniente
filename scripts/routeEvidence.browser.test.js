@@ -43,7 +43,8 @@ test('functional form destinations in real Chrome including late dialogs, altern
   });
   for(const scenario of ['heading','aria','modal','embedded','absent','blocked']){
    mode=scenario;fallbackCount=0;const events=[];
-   const f=createNavigationFlow({baseUrl,random:()=>.25,sleep:ms=>new Promise(resolve=>setTimeout(resolve,Math.min(50,ms)))});
+   let clock=Date.now();
+   const f=createNavigationFlow({baseUrl,random:()=>.25,clock:()=>clock,sleep:async ms=>{clock+=ms;await new Promise(resolve=>setTimeout(resolve,2));}});
    const call=f.prePublish(page,{onEvent:x=>events.push(x)});
    if(scenario==='blocked'){
     await assert.rejects(call,/navigation_restricted/);
@@ -74,7 +75,8 @@ test('the actual item link opens its own document in the work tab, without leavi
    else return req.abort();
    return req.respond({status:200,contentType:'text/html; charset=UTF-8',body});
   });
-  const flow=createNavigationFlow({baseUrl,random:()=>.25,sleep:ms=>new Promise(r=>setTimeout(r,Math.min(50,ms)))});
+  let clock=Date.now();
+  const flow=createNavigationFlow({baseUrl,random:()=>.25,clock:()=>clock,sleep:async ms=>{clock+=ms;await new Promise(r=>setTimeout(r,2));}});
   const result=await flow.prePublish(page,{onEvent:e=>events.push(e)});
   assert.equal(result.fallback,false);
   assert.deepEqual(requests,['/marketplace','/marketplace/create',item]);

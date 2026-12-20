@@ -62,7 +62,7 @@ test('manage mode requires a rendered Select all control instead of a hidden tem
 test('scroll stops before touching the page when manage mode is lost', async () => {
  let touched=false;
  const scroll=extract('scrollToAgeThreshold','async function scrollToTop(',{
-  SCROLL_STOP_AGE_DAYS:30,SCROLL_STUCK_TICKS_LIMIT:3,now:Date.now,progress:async()=>{},
+  SCROLL_STOP_AGE_DAYS:30,SCROLL_STUCK_TICKS_LIMIT:3,SCROLL_TOTAL_BUDGET_MS:480000,now:Date.now,progress:async()=>{},
   labelPresent:async()=>false,waitForLabel:async()=>false,safeEvaluate:async()=>{touched=true}
  });
  const result=await scroll({}, {requireManageMode:true});

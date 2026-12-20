@@ -1493,10 +1493,14 @@ async function bindAccountIdentity(browser, nome, opts = {}) {
   } catch {}
 
   const manifest = await manifestStore.read(who).catch(() => null);
+  require('./accountRateLimitGuard').hydrate(browser, manifest);
   try { await syncStealthFromManifest(who, manifest || {}); } catch {}
   const gatewayResolved = { enabled: false };
 
   const setDefaults = async (p) => {
+    await require('./accountRateLimitGuard').install(p, who, {
+      onEvent: row => provisionAudit.append({ ts: Date.now(), nome: who, event: row.step, ...row })
+    });
     try {
       if (gatewayResolved && gatewayResolved.enabled && gatewayResolved.auth) {
         try {
@@ -2595,6 +2599,8 @@ async function maximizeAccountWindow(page) {
  * Ativar perfil: abre browser dedicado.
  */
 async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, ctrl=undefined, openingMap=undefined, networkPurpose='auto', signal } = {}) {
+  const quarantineUntil = require('./accountRateLimitGuard').forAccount(nome,manifest);
+  if (quarantineUntil) throw require('./accountRateLimitGuard').error(quarantineUntil);
   let browser = null;
   let pruneTimer = null;
   let directSwitch = null;

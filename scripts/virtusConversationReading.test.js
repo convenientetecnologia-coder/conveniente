@@ -57,16 +57,18 @@ test('post-open positioning runs only on successful, matching conversations and 
 test('both accepted worker paths count inbound events, after filtering, without previews, sent messages or proxy traffic',()=>{
   const src=fs.readFileSync(require.resolve('./worker'),'utf8');
   const block=excerpt(src,'const noteDirectInbound = () => {','if (fromWaitingRead) {');
-  const calls=[];
+  const calls=[],reactions=[];
   const ctx={ctrl:{browser:{__ctNetworkPurpose:'virtus'}},directScheduleEnabled:()=>true,
     directVirtusScheduler:{incoming:(...args)=>calls.push(args)},threadKey:'t',nome:'a',tsForWindow:100000,
-    dedupMetaId:'id',directionNormalized:'inbound',op:'insertMessage'};
+    dedupMetaId:'id',directionNormalized:'inbound',op:'insertMessage',Date,
+    require:id=>{assert.equal(id,'./virtusReplyCadence');return {incoming:(...args)=>reactions.push(args)}}};
   const note=vm.runInNewContext(block+';noteDirectInbound',ctx);
   note();assert.deepEqual(calls,[['a',100000,'t','id']]);
   ctx.op='updateThreadSnippet';note();
   ctx.op='upsertMessage';ctx.directionNormalized='outbound';note();
   ctx.directionNormalized='inbound';ctx.ctrl.browser.__ctVirtusProxy={};note();
   assert.equal(calls.length,1);
+  assert.equal(reactions.length,2);assert.equal(reactions[0][0],'a');assert.equal(reactions[1][1],'t');
   assert.match(src,/noteDirectInbound\(\);\s*__deltaQueueActiveChatDebouncedDispatch\(/);
   assert.match(src,/if \(msg\) noteDirectInbound\(\);/);
   assert.equal((src.match(/noteDirectInbound\(\);/g)||[]).length,2);

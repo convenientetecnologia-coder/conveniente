@@ -13,7 +13,7 @@ test('a confirmed rest across restart does not keep the fleet waiting, initial j
 });
 test('sleeping Virtus does not freeze the independent Robe clock or postpone a due posting',async()=>{
  const a=source.indexOf('async function normalizeCooldown('),b=source.indexOf('\nfunction _robeBlockedByFromMeta',a);let man={robeCooldownUntil:Date.now()+60000},writes=0;
- const normalize=vm.runInNewContext(source.slice(a,b)+';normalizeCooldown',{Date,Math,Number,controllers:new Map(),robeMeta:{},directRobeClockRuns:()=>true,manifestStore:{read:async()=>man,update:async(n,fn)=>{writes++;man=fn(man)}},require:()=>({holdUntil:()=>0}),issues:{append:async()=>{}},releaseLimitPostingIfExpired:async()=>{}});
+ const normalize=vm.runInNewContext(source.slice(a,b)+';normalizeCooldown',{Date,Math,Number,controllers:new Map(),robeMeta:{},directRobeClockRuns:()=>true,manifestStore:{read:async()=>man,update:async(n,fn)=>{writes++;man=fn(man)}},require:id=>id==='./robeRhythm'?{ownsCooldown:()=>false}:id==='./marketplaceIdentityState'?{holdUntil:()=>0}:require(id),issues:{append:async()=>{}},releaseLimitPostingIfExpired:async()=>{}});
  assert(await normalize('fixture')>=58);assert.equal(writes,0);assert(man.robeCooldownUntil>0);
  man={robeCooldownUntil:0,robeCooldownRemainingMs:5000};assert(await normalize('fixture')<=5);assert.equal(man.robeCooldownRemainingMs,0);assert(man.robeCooldownUntil>Date.now());
  man={robeCooldownUntil:Date.now()-1000};assert.equal(await normalize('fixture'),0);

@@ -5,23 +5,23 @@ test('both temporary-block phrases are recognized without treating arbitrary blo
   for (const phrase of ['Você está bloqueado temporariamente', 'Você está temporariamente bloqueado']) assert.equal(rate.temporaryBlockText(phrase), true);
   assert.equal(rate.temporaryBlockText('Produto bloqueado e disponível temporariamente'), false);
 });
-test('quarantine lasts exactly four hours and leaves Virtus, credentials and identity untouched', () => {
+test('quarantine draws 60-120 minutes and preserves credentials and identity', () => {
   const manifest = { virtus: 'on', accountFlags: {}, fp: { stable: true }, cookies: ['fixture'], robeCooldownUntil: now + 60000 };
-  const result = rate.apply(manifest, { now, source: 'seller' });
-  assert.equal(result.robeRateLimitedUntil, now + 4 * 3600000);
+  const result = rate.apply(manifest, { now, source: 'seller',random:()=>0 });
+  assert.equal(result.robeRateLimitedUntil, now + 3600000);
   assert.equal(result.robeCooldownUntil, result.robeRateLimitedUntil);
   assert.equal(rate.until(result, result.robeRateLimitedUntil), 0);
   assert.equal(result.virtus, 'on'); assert.deepEqual(result.accountFlags, {});
   assert.deepEqual(result.fp, { stable: true }); assert.deepEqual(result.cookies, ['fixture']);
 });
 test('repeated evidence cannot shorten quarantine or a longer independent hold', () => {
-  const m = rate.apply({ robeCooldownUntil: now + 24 * 3600000, robePauseReason: 'limit_posting' }, { now });
+  const m = rate.apply({ robeCooldownUntil: now + 24 * 3600000, robePauseReason: 'limit_posting' }, { now,random:()=>0 });
   assert.equal(m.robePauseReason, 'limit_posting'); assert.equal(m.robeCooldownUntil, now + 24 * 3600000);
-  rate.apply(m, { now: now + 60000 }); assert.equal(m.robeRateLimitedUntil, now + 60000 + rate.PAUSE_MS);
+  rate.apply(m, { now: now + 60000 }); assert.equal(m.robeRateLimitedUntil, now + rate.PAUSE_MS);
 });
 test('pause persists before reporting success and propagates persistence failure', async () => {
   const events = []; let m = {};
-  await rate.pause('account', { now, source: 'seller', store: { update: async (_, fn) => { m = fn(m); return m; } }, onEvent: e => events.push(e) });
+  await rate.pause('account', { now, source: 'seller',random:()=>0, store: { update: async (_, fn) => { m = fn(m); return m; } }, onEvent: e => events.push(e) });
   assert.equal(m.robeRateLimitedUntil, now + rate.PAUSE_MS); assert.equal(events.length, 1);
   await assert.rejects(rate.pause('account', { now, store: { update: async () => { throw Error('disk_failure'); } } }), /disk_failure/);
   await assert.rejects(rate.pause('account', { now, store: { update: async (_, fn) => { fn({}); } }, onEvent: e => events.push(e) }), /rate_limit_quarantine_persistence_unconfirmed/);
@@ -44,14 +44,14 @@ test('actual post-management integration stops before renewal and persists quara
   const ctx = { batch: { last: true, deadlineAt: Date.now() + 600000 }, published: true, page: {}, postPublishSource: {}, preserveCreatePageForHuman: false, postPublishIdResult: null,
     cycleDeadline: Date.now() + 1200000, SESSION_LIMIT_MS: 600000, Date, Math, rateLimitedHit: false, publicationHistorySaved: true, nome: 'account', attId: 'attempt',
     serverConfig: { readServerConfigEffective: () => ({ robe: {} }) }, pruneZeroClicks: async () => ({ reason: 'rate_limited' }), renewEngaged: async () => { renewCalls++; },
-    stepLog: { appendJSONL() {} }, require: name => { assert.equal(name, './robeRateLimit'); return { pause: async () => { pauses++; } }; } };
+    stepLog: { appendJSONL() {} }, require: name => { assert.equal(name, './accountRateLimitGuard'); return { trip: async () => { pauses++; } }; } };
   await vm.runInNewContext('(async()=>{' + source.slice(start, end) + '})()', ctx);
   assert.equal(pauses, 1); assert.equal(renewCalls, 0); assert.equal(ctx.rateLimitedHit, true);
 });
 
 test('operator Play cannot clear an active quarantine and becomes available after expiry', () => {
   const release = require('./robeManualRelease').releaseRobeCooldownForOperator;
-  const m = rate.apply({}, { now });
+  const m = rate.apply({}, { now,random:()=>0 });
   assert.equal(release(m, { now }).blockedReason, 'rate_limited');
   assert.equal(release(m, { now: now + rate.PAUSE_MS }).released, true);
 });
@@ -64,7 +64,7 @@ test('an asynchronous composer warning blocks subsequent interactions before per
   const pending = new Promise(resolve => { releaseWrite = resolve; });
   const budget = require('./interactionBudget');
   const run = vm.runInNewContext(body + '}\napplyLimitPostingAndAbort', { Date, Error, Object,
-    require: name => name === './interactionBudget' ? budget : { ...rate, pause: async () => pending },
+    require: name => name === './interactionBudget' ? budget : name==='./accountRateLimitGuard'?{trip:async()=>pending}:rate,
     stepLog: { appendJSONL() {} }, safeClosePage: async () => { closed = true; } });
   const executing = run({ page, nome: 'account', overlaySnapshot: { h2: 'Você está temporariamente bloqueado' } });
   assert.equal(page.__ctRobeRateLimited, true); assert.ok(budget.pageDeadline(page) <= Date.now());

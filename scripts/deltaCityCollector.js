@@ -1,6 +1,7 @@
 const path = require("path");
 const fs = require("fs");
 const { execFileSync } = require("child_process");
+const collectorCadence = require('./collectorCadence');
 
 let puppeteer = null;
 try {
@@ -1024,6 +1025,7 @@ async function extractCityFromListingPage(page, {
   let lastDiag = null;
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    collectorCadence.guard();
     const out = await page.evaluate((maxNodes) => {
       const clean = (s) => String(s || "").replace(/\s+/g, " ").trim();
       const bodyText = clean(document.body && document.body.innerText ? document.body.innerText : "");
@@ -1160,7 +1162,7 @@ async function extractCityFromListingPage(page, {
       const backoff = missingBlocks
         ? Math.min(2_400, intervalMs + 250 + (attempt * 180))
         : Math.min(1_600, intervalMs + (attempt * 80));
-      if (attempt < attempts) await sleep(backoff);
+      if (attempt < attempts) await collectorCadence.pause(backoff);
       continue;
     }
 
@@ -1226,7 +1228,7 @@ async function extractCityFromListingPage(page, {
       phase: "post_dual_no_strong_source",
     };
     if (attempt < attempts) {
-      await sleep(Math.min(2_000, intervalMs + 200));
+      await collectorCadence.pause(Math.min(2_000, intervalMs + 200));
     }
   }
   return {
@@ -1244,6 +1246,7 @@ async function extractCityFromListingPage(page, {
 
 async function dismissLoginOverlay(page) {
   if (!page) return { closed: false, escaped: false };
+  collectorCadence.guard();
   let closed = false;
   try {
     closed = await page.evaluate(() => {
@@ -1314,13 +1317,14 @@ async function dismissLoginOverlay(page) {
 
   // Sempre tenta Esc: no DOM real o X às vezes não fecha de primeira.
   let escaped = false;
+  collectorCadence.guard();
   try {
     await page.keyboard.press("Escape");
     escaped = true;
   } catch (_) {}
 
   if (closed || escaped) {
-    await sleep(randomBetween(350, 750));
+    await collectorCadence.pause(randomBetween(350, 750));
   }
   return { closed, escaped };
 }
@@ -1331,18 +1335,19 @@ async function dismissLoginOverlayPatient(page, { rounds = 3 } = {}) {
   let closed = false;
   let escaped = false;
   for (let i = 0; i < maxRounds; i += 1) {
+    collectorCadence.guard();
     const out = await dismissLoginOverlay(page);
     if (out && out.closed) closed = true;
     if (out && out.escaped) escaped = true;
     // Apos Esc/X, espera a pagina estabilizar antes da proxima rodada/scrape.
-    await sleep(randomBetween(800, 1500));
+    await collectorCadence.pause(randomBetween(800, 1500));
   }
   return { closed, escaped, rounds: maxRounds };
 }
 
 async function waitForListingHints(page, timeoutMs) {
   if (!page) return;
-  const timeout = Math.max(400, Number(timeoutMs || 0) || 1500);
+  const timeout = collectorCadence.timeout(Math.max(400, Number(timeoutMs || 0) || 1500));
   const started = Date.now();
   try {
     // Preferência: Anunciado E Localização (dual pronto). Fallback: qualquer âncora.
@@ -1362,6 +1367,7 @@ async function waitForListingHints(page, timeoutMs) {
     }, { timeout: Math.min(timeout, Math.max(2_500, Math.floor(timeout * 0.7))) });
   } catch (_) {
     // Fallback: aceita qualquer âncora se o dual completo não pintou a tempo.
+    collectorCadence.guard();
     const remain = Math.max(400, timeout - (Date.now() - started));
     try {
       await page.waitForFunction(() => {
@@ -1408,11 +1414,11 @@ async function createCollectorRuntime(accountLogin) {
     8_000,
     Math.min(60_000, Number(process.env.VIRTUS_DELTA_CITY_COLLECTOR_LAUNCH_TIMEOUT_MS || 25_000) || 25_000)
   );
-  // 75s default: fila serial + launch + nav sob pressão não pode virar pending cedo demais.
-  const jobTimeoutMs = Math.max(
+  // UI polling/settle is paced 8x; the bounded job budget grows by the same factor.
+  const jobTimeoutMs = collectorCadence.milliseconds(Math.max(
     20_000,
     Math.min(180_000, Number(process.env.VIRTUS_DELTA_CITY_COLLECTOR_JOB_TIMEOUT_MS || 110_000) || 110_000)
-  );
+  ));
 
   let browser = null;
   let page = null;
@@ -1808,6 +1814,7 @@ async function createCollectorRuntime(accountLogin) {
     return enqueue(async () => {
       let jobTimedOut = false;
       const runJob = async () => {
+      collectorCadence.guard();
       const itemLink = normalizeItemLink(item_link);
       const tk = String(thread_key || "").trim();
       const account = String(account_login || "").trim();
@@ -1851,14 +1858,16 @@ async function createCollectorRuntime(accountLogin) {
       let lastNavError = null;
       let sawLaunchFailure = false;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        collectorCadence.guard();
         try {
           // Code 21 / page morta => force relaunch com reclaim hard (zumbis+locks).
           const p = await ensurePage({ forceRelaunch: sawLaunchFailure });
           sawLaunchFailure = false;
           await applySessionCookies(p, session_cookies);
-          await p.goto(itemLink, { waitUntil: "domcontentloaded", timeout: navTimeoutMs });
+          collectorCadence.guard();
+          await p.goto(itemLink, { waitUntil: "domcontentloaded", timeout: Math.min(navTimeoutMs,collectorCadence.timeout(navTimeoutMs)) });
           // Settle longo: DOM do item ainda pinta Anunciado/Localização depois do domcontentloaded.
-          await sleep(randomBetween(1_200, 2_200));
+          await collectorCadence.pause(randomBetween(1_200, 2_200));
 
           // Guarda soberana: se o FB jogou pra login/?next=/marketplace/ (sem item),
           // não adianta varrer DOM — não é o anúncio.
@@ -1929,7 +1938,7 @@ async function createCollectorRuntime(accountLogin) {
           if (!extracted || !extracted.cidade) {
             // Segunda passada: fecha pop-up de novo, espera hidratar e relê o DOM.
             await dismissLoginOverlayPatient(p, { rounds: 3 });
-            await sleep(randomBetween(800, 1_400));
+            await collectorCadence.pause(randomBetween(800, 1_400));
             await waitForListingHints(p, 6_000);
             extracted = await extractCityFromListingPage(p, {
               maxAttempts: 14,
@@ -1941,6 +1950,7 @@ async function createCollectorRuntime(accountLogin) {
           }
           lastExtracted = extracted;
           if (extracted && extracted.cidade) {
+            collectorCadence.guard();
             if (itemId) {
               cityCacheSet(itemId, extracted.cidade, extracted.city_source || "collector_dom");
             }
@@ -1961,6 +1971,7 @@ async function createCollectorRuntime(accountLogin) {
             };
           }
         } catch (e) {
+          collectorCadence.guard();
           lastNavError = (e && e.message) ? String(e.message) : String(e);
           sawLaunchFailure = isChromiumLaunchFailure(e);
           log(
@@ -1983,7 +1994,7 @@ async function createCollectorRuntime(accountLogin) {
           }
         }
         if (attempt < maxAttempts) {
-          await sleep(sawLaunchFailure ? randomBetween(1400, 2400) : randomBetween(700, 1500));
+          await collectorCadence.pause(sawLaunchFailure ? randomBetween(1400, 2400) : randomBetween(700, 1500));
         }
       }
 
@@ -2037,17 +2048,10 @@ async function createCollectorRuntime(accountLogin) {
       // Hard cap: nunca deixa a fila serial (concurrency=1) eternamente travada
       // se o Chrome headed/headless pendurar no launch/nav.
       try {
-        const out = await Promise.race([
-          runJob(),
-          sleep(jobTimeoutMs).then(() => {
-            jobTimedOut = true;
-            return {
-              ok: false,
-              error: `city_collector_job_timeout_${jobTimeoutMs}ms`,
-              queue_serial: true,
-            };
-          }),
-        ]);
+        const out = await collectorCadence.run(jobTimeoutMs,runJob).catch(e=>{
+          if(!/city_collector_job_timeout|city_collector_budget_insufficient/.test(e.message))throw e;
+          jobTimedOut=true;return {ok:false,error:`city_collector_job_timeout_${jobTimeoutMs}ms`,queue_serial:true};
+        });
         if (jobTimedOut) {
           try {
             await invalidateBrowser("job_timeout", { reclaim: true, reclaimMode: "soft" });

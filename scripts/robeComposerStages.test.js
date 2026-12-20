@@ -4,10 +4,12 @@ test('mede Avançar e Publicar separadamente e preserva ordem do fluxo',async()=
  const source=fs.readFileSync(path.join(__dirname,'robe.js'),'utf8'),a=source.indexOf('async function clickFlowExactRetry('),b=source.indexOf('// --- O PATCH PRINCIPAL',a);
  const events=[],clicks=[],actions=[{kind:'avancar',handle:'next'},{kind:'publicar',handle:'publish'}];let n=0;
  const rail={trafficSnapshot:()=>({proxyUp:n++,proxyDown:100})};
- const run=vm.runInNewContext(source.slice(a,b)+'\nclickFlowExactRetry',{dismissListingError:async()=>{},dismissOpenListbox:async()=>{},findFooterAction:async()=>actions.shift(),clickOnce:async(_p,h)=>clicks.push(h),sleep:async()=>{},stepLog:{appendJSONL:(_n,_f,row)=>events.push(row)}});
- const result=await run({browser:()=>({__ctRobeRail:rail})},'fixture');
+ const run=vm.runInNewContext(source.slice(a,b)+'\nclickFlowExactRetry',{require:id=>id==='./uiCadence'?{pause:async()=>{}}:require(id),dismissListingError:async()=>{},dismissOpenListbox:async()=>{},findFooterAction:async()=>actions.shift(),clickOnce:async(_p,h)=>clicks.push(h),sleep:async()=>{},stepLog:{appendJSONL:(_n,_f,row)=>events.push(row)}});
+ const result=await run({browser:()=>({__ctRobeRail:rail}),url:()=>'/create',waitForFunction:async()=>({dispose:async()=>{}})},'fixture');
  assert.deepEqual(clicks,['next','publish']);assert.equal(result.publishClicked,true);
- assert.deepEqual(events.map(e=>e.action),['avancar','publicar']);assert.equal(events[1].sequence[0],'avancar');assert.equal(events[0].traffic.proxyUp,0);assert.equal(events[1].traffic.proxyUp,1);
+ const stages=events.filter(e=>e.step==='composer_stage_ready');
+ assert.deepEqual(stages.map(e=>e.action),['avancar','publicar']);assert.equal(stages[1].sequence[0],'avancar');assert.equal(stages[0].traffic.proxyUp,0);assert.equal(stages[1].traffic.proxyUp,1);
+ assert.equal(events.find(e=>e.step==='publish_click_attempt').advanced,true);
 });
 
 test('a single enabled footer below the viewport can be scrolled into view and clicked',async()=>{

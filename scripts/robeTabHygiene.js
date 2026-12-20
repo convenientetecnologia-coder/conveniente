@@ -1052,6 +1052,7 @@ async function probeBrowserHealth(browser, { nome = "", timeoutMs = 4000 } = {})
 }
 
 async function cureBrowserInPlace(browser, { nome = "", keepPage = null } = {}) {
+  if (require('./accountRateLimitGuard').active(browser)) return {ok:false,skipped:true,needReopen:false,action:'rate_limited'};
   if (isGateBusy(browser)) {
     return { ok: false, skipped: true, needReopen: false, action: "gate_busy" };
   }

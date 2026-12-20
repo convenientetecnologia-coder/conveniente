@@ -1,6 +1,16 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),{assess}=require('./accountWorkStatus');
 const ctrl=(inbox)=>({trabalhando:true,virtus:{},browser:{__ctVirtusProxy:{snapshot:()=>({lastInbox:inbox})}}});
+
+test('quarantine is explicit for an open or closed account and expires at its deadline',()=>{
+ const now=100000,until=now+3600000;
+ const open=ctrl({ok:true,at:now});
+ open.browser.__ctAccountQuarantine={until};
+ assert.equal(assess({ctrl:open,now}).reason,'rate_limited_quarantine');
+ assert.equal(assess({quarantineUntil:until,now}).reason,'rate_limited_quarantine');
+ assert.equal(assess({ctrl:open,now:until}).working,true);
+ assert.equal(assess({quarantineUntil:until,now:until}).reason,'browser_closed');
+});
 test('an open runtime alone never counts unresolved login, security hold or unverified inbox as working',()=>{
  assert.equal(assess({ctrl:ctrl({ok:false,reason:'hacked_review'}),loginFlow:{stage:'incomplete',at:100}}).working,false);
  assert.equal(assess({ctrl:ctrl(null)}).reason,'inbox_not_verified');

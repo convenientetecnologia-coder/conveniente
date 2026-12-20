@@ -47,15 +47,16 @@ test('legacy scroll continues past the old cap and stops within the eight-minute
 
 test('a seller rate limit ends the paired catalog operations and optional post navigation',async()=>{
  const start=src.indexOf('    let postManagementRateLimited = false;');
- const end=src.indexOf('    if(published&&robeRailHandle?.withStage',start);
+ const end=src.indexOf('    if((!batch||batch.last)&&published&&robeRailHandle',start);
  assert.ok(start>=0&&end>start);
  const calls=[];
  await vm.runInNewContext('(async()=>{'+src.slice(start,end)+'})()',{
-  published:true,page:{},postPublishSource:{},preserveCreatePageForHuman:false,postPublishIdResult:{ok:true},
+  published:true,page:{},postPublishSource:{},preserveCreatePageForHuman:false,postPublishIdResult:{ok:true},batch:{last:true,deadlineAt:Infinity},rateLimitedHit:false,
   postNavigation:true,publicationHistorySaved:true,nome:'fixture',attId:'test',Date,Math,SESSION_LIMIT_MS:600000,cycleDeadline:Infinity,
   serverConfig:{readServerConfigEffective:()=>({robe:{}})},stepLog:{appendJSONL(){}},
   pruneZeroClicks:async()=>{calls.push('prune');return {reason:'rate_limited'}},
-  renewEngaged:async()=>calls.push('renew'),robeNavigationFlow:{runStandaloneRoute:async()=>calls.push('navigate')}
+  renewEngaged:async()=>calls.push('renew'),robeNavigationFlow:{runStandaloneRoute:async()=>calls.push('navigate')},
+  require:id=>{assert.equal(id,'./accountRateLimitGuard');return {trip:async()=>calls.push('quarantine')}}
  });
- assert.deepEqual(calls,['prune']);
+ assert.deepEqual(calls,['prune','quarantine']);
 });

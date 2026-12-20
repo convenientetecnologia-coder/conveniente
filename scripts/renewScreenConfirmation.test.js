@@ -9,6 +9,7 @@ async function run(snapshot, timeoutMs = 20000) {
   const start = source.indexOf('async function waitRenewScreenStable(');
   const end = source.indexOf('\n/**', start);
   const fn = vm.runInNewContext(source.slice(start, end) + '\nwaitRenewScreenStable', {
+    require,
     now: () => clock,
     sleep: async ms => { clock += ms; },
     progress: async () => {},
@@ -73,13 +74,14 @@ test('slow list loading succeeds only after content and enabled control stabiliz
 test('scroll cannot turn missing DOM or perpetual loading into successful completion',async()=>{
  const a=source.indexOf('async function scrollToAgeThreshold('),b=source.indexOf('async function scrollToTop(',a);
  for(const snapshot of [null,{moved:false,loading:true,ageHit:false}]){
-  const fn=vm.runInNewContext(source.slice(a,b)+';scrollToAgeThreshold',{Date,Math,SCROLL_STOP_AGE_DAYS:46,SCROLL_STUCK_TICKS_LIMIT:2,SCROLL_STEP_PX:380,SCROLL_INTERVAL_MS:900,progress:async()=>{},safeEvaluate:async()=>snapshot,sleep:async()=>{}});
+  let clock=Date.now();
+  const fn=vm.runInNewContext(source.slice(a,b)+';scrollToAgeThreshold',{Date,Math,now:()=>clock,require:id=>id==='./uiCadence'?{wait:async(_,ms)=>{clock+=ms;}}:require(id),SCROLL_TOTAL_BUDGET_MS:480000,SCROLL_STOP_AGE_DAYS:46,SCROLL_STUCK_TICKS_LIMIT:2,SCROLL_STEP_PX:380,SCROLL_INTERVAL_MS:900,progress:async()=>{},safeEvaluate:async()=>snapshot,sleep:async()=>{}});
   const result=await fn({},{scrollStopAgeDays:20});assert.equal(result.ok,false);assert.equal(result.reason,'listing_scroll_budget_exhausted');
  }
 });
 test('scroll cancellation stops before reading or scrolling the DOM',async()=>{
  const a=source.indexOf('async function scrollToAgeThreshold('),b=source.indexOf('async function scrollToTop(',a);let reads=0;
- const fn=vm.runInNewContext(source.slice(a,b)+';scrollToAgeThreshold',{Date,Math,SCROLL_STOP_AGE_DAYS:46,SCROLL_STUCK_TICKS_LIMIT:2,progress:async()=>{},safeEvaluate:async()=>{reads++},sleep:async()=>{}});
+ const fn=vm.runInNewContext(source.slice(a,b)+';scrollToAgeThreshold',{Date,Math,now:Date.now,require,SCROLL_TOTAL_BUDGET_MS:480000,SCROLL_STOP_AGE_DAYS:46,SCROLL_STUCK_TICKS_LIMIT:2,progress:async()=>{},safeEvaluate:async()=>{reads++},sleep:async()=>{}});
  assert.equal((await fn({},{isAborted:()=>true})).ok,false);assert.equal(reads,0);
 });
 
