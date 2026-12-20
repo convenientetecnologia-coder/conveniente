@@ -10333,8 +10333,25 @@ async function robeFireArmed(nome, reason = 'arm_fire') {
  * Fase 4b/4c: elegibilidade de 1 perfil (controller-first — sem varrer perfis.json inteiro).
  * opts.forceRelease: Liberar Robe — ignora cooldown (acabou de zerar); ainda exige browser trabalhando.
  */
+async function restartExpiredRobeCooldownOutsideWindow(nome, { beforeStart = false } = {}) {
+  const n = String(nome || '');
+  if (!n || readDesiredHumanHoldFlag(n) || !beforeStart && (robeQueue.isActive(n) || robeMeta[n]?.emExecucao)) return;
+  try {
+    await normalizeCooldown(n);
+    const result = await require('./robeWindowCooldown').reschedule(n, { config: getRuntimeServerConfig()?.robe, store: manifestStore });
+    if (!result.changed) return;
+    robeUpdateMeta(n, { cooldownSec: Math.ceil((result.until - Date.now()) / 1000), robeCooldownUntilMem: result.until, emFila: false, estado: 'idle' });
+    try { provisionAudit.append({ ts: Date.now(), event: 'robe_cooldown_rerolled_outside_window', nome: n, ...result }); } catch {}
+  } catch (error) {
+    try { provisionAudit.append({ ts: Date.now(), event: 'robe_window_cooldown_error', nome: n, error: String(error.message).slice(0, 180) }); } catch {}
+  }
+}
+
 async function robeIsAutoEnqueueEligible(nome, opts = {}) {
-  if (!require('./robeBatchPolicy').windowOpen(getRuntimeServerConfig()?.robe)) return { ok: false, reason: 'posting_window_closed' };
+  if (!require('./robeBatchPolicy').windowOpen(getRuntimeServerConfig()?.robe)) {
+    await restartExpiredRobeCooldownOutsideWindow(nome);
+    return { ok: false, reason: 'posting_window_closed' };
+  }
   const n = String(nome || '');
   const forceRelease = !!(opts && opts.forceRelease);
   if (!n) return { ok: false, reason: 'no_nome' };
@@ -11549,7 +11566,10 @@ async function getRobeModuleFor(nome) {
 
 // Wrapper: startRobeDynamic (substitui hook global robeHelper.startRobe)
 async function startRobeDynamic(browser, nome, robePauseMs, workingNow, photoDeletePolicy = "after_all_working_posted") {
-  if (!require('./robeBatchPolicy').windowOpen(getRuntimeServerConfig()?.robe)) return { ok: false, skipped: true, reason: 'posting_window_closed', published: false };
+  if (!require('./robeBatchPolicy').windowOpen(getRuntimeServerConfig()?.robe)) {
+    await restartExpiredRobeCooldownOutsideWindow(nome, { beforeStart: true });
+    return { ok: false, skipped: true, reason: 'posting_window_closed', published: false };
+  }
   if(isProfileHumanHeld(nome))return {ok:false,error:'profile_in_human_mode'};
   const identityHold=require('./marketplaceIdentityState').holdUntil(await manifestStore.read(nome)||{});
   if(identityHold>Date.now())return {ok:false,skipped:true,reason:'identity_review_24h',nextAt:identityHold};
@@ -11633,6 +11653,7 @@ async function startRobeDynamic(browser, nome, robePauseMs, workingNow, photoDel
     try { provisionAudit.append({ ts: Date.now(), event: 'dbg_startRobeDynamic_before_module_start', nome: String(nome || ''), hasStartRobe: !!(mod && typeof mod.startRobe === 'function') }); } catch {}
     // #endregion
     const res = await mod.startRobe(browser, nome, robePauseMs, workingNow, photoDeletePolicy);
+    if (String(res?.reason || '').startsWith('posting_window_closed')) await restartExpiredRobeCooldownOutsideWindow(nome, { beforeStart: true });
     // #region agent log
     try { provisionAudit.append({ ts: Date.now(), event: 'dbg_startRobeDynamic_module_return', nome: String(nome || ''), ok: !!(res && res.ok), error: (res && res.error) ? String(res.error) : null }); } catch {}
     // #endregion
@@ -11939,6 +11960,7 @@ function attachPageCrashIsolate(nome, page) {
 
 async function robeQueuedCycle(nome, source = 'auto') {
   if (!require('./robeBatchPolicy').windowOpen(getRuntimeServerConfig()?.robe)) {
+    await restartExpiredRobeCooldownOutsideWindow(nome, { beforeStart: true });
     robeUpdateMeta(nome, { emFila: false, emExecucao: false, estado: 'idle' });
     return;
   }

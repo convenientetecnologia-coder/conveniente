@@ -1505,7 +1505,7 @@
               <label>Início<input type="time" id="srvPostingWindowStart" value="07:00" /></label>
               <label>Fim<input type="time" id="srvPostingWindowEnd" value="21:30" /></label>
             </div>
-            <div class="muted" style="margin-top:6px">Fora da janela não inicia lote novo. Um lote já iniciado pode concluir; esta janela não desliga o Virtus. Início maior que fim permite atravessar a meia-noite.</div>
+            <div class="muted" style="margin-top:6px">Se o cooldown vencer fora da janela, sorteia outro cooldown sem entrar na fila. Com postagem 24 horas, o vencimento libera a fila normalmente. Um lote já iniciado pode concluir; esta janela não desliga o Virtus. Início maior que fim permite atravessar a meia-noite.</div>
           </div>
           <div class="form-row">
             <label>Robe — preço do anúncio</label>
