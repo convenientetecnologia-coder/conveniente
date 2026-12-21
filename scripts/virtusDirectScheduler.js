@@ -84,7 +84,9 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
      if(s.settledAt===null){s.settledAt=clock();return;}
      if(clock()-s.settledAt<15000)return;
      if(await isBusy()||hasPending()||s.closed||revision!==s.revision){s.settledAt=null;return;}
-     const before=p.snapshot(),decision=p.checked({ready:true,pending:false,...await postingSchedule()});
+     const posting=await postingSchedule();
+     if(await isBusy()||hasPending()||s.closed||revision!==s.revision){s.settledAt=null;return;}
+     const before=p.snapshot(),decision=p.checked({ready:true,pending:false,...posting});
      if(decision.close){
       try{await close(decision);p.closed(decision);detach(nome,browser);persist(nome);onEvent({nome,event:'direct_virtus_rest',routeRecovered:s.recovered,...decision,nextOpenAt:p.snapshot().nextOpenAt,emptyStreak:p.snapshot().emptyStreak});}
       catch(error){if(revision===s.revision&&p.snapshot().lastInboundAt<=before.lastInboundAt){p.state=before;p.rhythm.state=p.state;}onEvent({nome,event:'direct_virtus_close_unconfirmed',error:String(error.message||error)});throw error;}

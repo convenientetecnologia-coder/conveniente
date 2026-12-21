@@ -2474,6 +2474,7 @@ function __edgeIsProfileRuntimeReadySync(nome) {
   if (!target) return false;
   try {
     // Fonte de verdade do painel: desired.active (start-closed zera tudo no boot).
+    let wanted;
     try {
       const desired = (fileStore && typeof fileStore.loadDesired === 'function')
         ? (fileStore.loadDesired() || {})
@@ -2481,11 +2482,18 @@ function __edgeIsProfileRuntimeReadySync(nome) {
       const d = desired && desired[target];
       if (d && d.active === true) return true;
       if (d && d.active === false) return false;
+      wanted = desired?.perfis?.[target];
     } catch {}
     const st = __readJsonFileSafe(path.join(__dirname, 'dados', 'status.json'));
     const perfis = (st && Array.isArray(st.perfis)) ? st.perfis : [];
     const p = perfis.find((x) => String(x && x.nome || '').trim() === target);
     if (!p) return false;
+    // A checked account in scheduled rest can be woken by the direct worker
+    // for a ready reply. Do not treat a paused or blocked account as awake.
+    if (p.workStatus === 'virtus_rest_scheduled' && p.virtusSchedule?.lastCheckAt > 0 &&
+        wanted?.active === true && wanted.virtus !== 'off' && !wanted.humanHold &&
+        !p.humanHold && !p.humanControl && !p.provisioningPending && !p.problem &&
+        require('./scripts/accountDirectSession').enabled()) return true;
     // Conta fechada/offline: não queimar 180s de IPC — refileira e segue a esteira.
     return !!(p.active === true || p.trabalhando === true);
   } catch {

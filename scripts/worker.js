@@ -12769,7 +12769,12 @@ async function installDirectVirtusSchedule(nome,browser,runner){
       !browser._sendLock?.active&&!page.isClosed?.()&&!browser.__ctVirtusProxy&&browser.__ctNetworkPurpose==='virtus';
   };
   const session=directVirtusScheduler.attach({nome,browser,
-    postingSchedule:async()=>{const m=await manifestStore.read(nome);return {robeAt:Number(m?.robeCooldownUntil)||0,postedAt:Number(m?.ultimaPostagemRobe)||0};},
+    postingSchedule:async()=>{
+      const manifest=await manifestStore.read(nome);
+      const nextBatchAt=Number(manifest?.robeCooldownUntil)||0;
+      const inPostingWindow=nextBatchAt>0&&require('./robeBatchPolicy').windowOpen(getRuntimeServerConfig()?.robe,nextBatchAt);
+      return {robeAt:inPostingWindow?nextBatchAt:0,postedAt:Number(manifest?.ultimaPostagemRobe)||0};
+    },
     hasPending:()=>directVirtusPendingWork(nome,browser,runner),
     isBusy:()=>!available()||runner.getQueueDepth?.()>0||runner.getSweepBusy?.()?.busy===true,
     probe:()=>runner.enqueueScheduleCheck(async()=>{
@@ -13092,7 +13097,7 @@ async function closeDirectVirtusForRest(nome,browser,decision){
   const before=directVirtusScheduler.snapshot(nome);
   if(directVirtusScheduler.hotActive(nome))throw Error('direct_virtus_inbound_before_close');
   const routePlan=directVirtusRoutePlan(nome,browser);
-  if(decision.reason!=='before_robe_rest'&&['runtime_then_exit','entry_runtime_exit'].includes(routePlan.mode)&&!routePlan.exitDone){
+  if(!['before_robe_rest','after_robe_rest'].includes(decision.reason)&&['runtime_then_exit','entry_runtime_exit'].includes(routePlan.mode)&&!routePlan.exitDone){
   let exitNavigationTimer;
   const exitNavigation = new AbortController(), exitDeadline = Date.now() + ROUTE_BUDGET_MS;
   try {
@@ -13124,9 +13129,12 @@ async function closeDirectVirtusForRest(nome,browser,decision){
     before:async()=>{
       const hold=await guardDirectWork(nome,ctrl,'rest');
       if(!hold.ok)throw Error(hold.reason);
-      if(directVirtusScheduler.hotActive(nome)){hold.release?.();throw Error('direct_virtus_inbound_before_close');}
+      if(directVirtusScheduler.hotActive(nome)||directVirtusPendingWork(nome,browser,ctrl.virtus)){
+        hold.release?.();
+        throw Error('direct_virtus_inbound_before_close');
+      }
       await stopVirtus(nome,{preserveRobeClock:true});
-      if(directVirtusScheduler.snapshot(nome).lastInboundAt>before.lastInboundAt){
+      if(directVirtusScheduler.snapshot(nome).lastInboundAt>before.lastInboundAt||directVirtusPendingWork(nome,browser)){
         ctrl.virtus=startVirtusByEngine(browser,nome,autoMode,{epoch:ctrl.virtusEpoch||0});ctrl.trabalhando=true;
         throw Error('direct_virtus_inbound_during_close');
       }

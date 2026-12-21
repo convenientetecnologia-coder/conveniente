@@ -1824,11 +1824,14 @@
       const sessionEnabledEl = box.querySelector('#srvSessionRhythmEnabled');
       const sessionFields = {};
       const sessionSpec = [
-        ['openMinMinutes','Sem postagem prevista — aberta no mínimo (min)',20],
-        ['openMaxMinutes','Sem postagem prevista — aberta no máximo (min)',40],
-        ['restMinMinutes','Descanso normal mínimo (min)',15],['restMaxMinutes','Descanso normal máximo (min)',30],
-        ['hotMinMinutes','Prorrogação por atendimento mínima (min)',40],['hotMaxMinutes','Prorrogação por atendimento máxima (min)',90],
-        ['restBeforeRobe','Descansar antes do próximo lote',true],
+        ['openMinMinutes','Conta fria fora do pico — tempo aberto mínimo (min)',20],
+        ['openMaxMinutes','Conta fria fora do pico — tempo aberto máximo (min)',40],
+        ['restMinMinutes','Conta fria fora do pico — descanso mínimo (min)',15],['restMaxMinutes','Conta fria fora do pico — descanso máximo (min)',30],
+        ['hotMinMinutes','Conta em atendimento — tempo mínimo após interação (min)',40],['hotMaxMinutes','Conta em atendimento — tempo máximo após interação (min)',90],
+        ['restAfterRobe','Descansar após o lote quando a caixa estiver livre',false],
+        ['afterRobeOpenMinMinutes','Após o lote — tempo aberto mínimo (min)',2],
+        ['afterRobeOpenMaxMinutes','Após o lote — tempo aberto máximo (min)',5],
+        ['restBeforeRobe','Vincular descanso ao próximo lote, se o descanso após o lote estiver desativado',true],
         ['beforeRobeRestMinMinutes','Descanso antes do lote mínimo (min)',20],['beforeRobeRestMaxMinutes','Descanso antes do lote máximo (min)',40],
         ['maxLinkedSessionMinutes','Maior cooldown para vincular o descanso ao lote (min)',360],
         ['keepOpenBeforeRobeMinutes','Evitar fechar quando faltar até este tempo para postar (min)',30],
@@ -1846,7 +1849,10 @@
         const field=document.createElement(typeof value==='boolean'?'select':Array.isArray(value)?'textarea':'input');
         field.id='srvSession_'+key;
         if(typeof value==='boolean')for(const [v,t]of [['0','Não'],['1','Sim']]){const option=document.createElement('option');option.value=v;option.textContent=t;field.append(option);}
-        else if(!Array.isArray(value)){field.type=typeof value==='number'?'number':'time';if(typeof value==='number'){field.min='1';field.step='1';}}
+        else if(!Array.isArray(value)){
+          field.type=typeof value==='number'?'number':'time';
+          if(typeof value==='number'){field.min=key.startsWith('afterRobeOpen')?'0':'1';field.step='1';}
+        }
         row.append(field);box.querySelector('#srvSessionRhythmFields').append(row);sessionFields[key]=field;
       }
       const readSessionRhythm=()=>{

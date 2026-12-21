@@ -29,5 +29,21 @@ test('a future transport retry does not hold a newer account behind it',async()=
  const f=fixture([{id:'waiting',nome:'ready',not_before:Date.now()+60000},{id:'adriana',nome:'other'}]);await f.run();
  assert.equal(f.sent.length,1);assert.equal(f.sent[0].id,'adriana');assert.equal(f.deferred.length,1);
 });
+test('the reply scanner can dispatch to a scheduled rest without reopening paused accounts',()=>{
+ const source=fs.readFileSync(require.resolve('../index'),'utf8');
+ const start=source.indexOf('function __edgeIsProfileRuntimeReadySync('),end=source.indexOf('const __EDGE_DELTA_REPLY_MAX_AGE_MS',start);
+ const wanted={active:true,virtus:'on'},profile={nome:'account',active:false,workStatus:'virtus_rest_scheduled',virtusSchedule:{lastCheckAt:1}};
+ const run=vm.runInNewContext(source.slice(start,end)+';__edgeIsProfileRuntimeReadySync',{
+  path:require('node:path'),__dirname,fileStore:{},__readJsonFileSafe:p=>p.endsWith('desired.json')?{perfis:{account:wanted}}:{perfis:[profile]},
+  require:()=>({enabled:()=>true})
+ });
+ assert.equal(run('account'),true);
+ wanted.humanHold=true;
+ assert.equal(run('account'),false);
+ wanted.humanHold=false;wanted.active=false;
+ assert.equal(run('account'),false);
+ wanted.active=true;profile.problem=true;
+ assert.equal(run('account'),false);
+});
 module.exports={fixture};
 

@@ -30,10 +30,12 @@ test('actual server panel session fields round-trip through real DOM and API nor
  const browser=await require('puppeteer').launch({headless:true,args:['--no-proxy-server','--disable-background-networking']});t.after(()=>browser.close());
  const page=(await browser.pages())[0];await page.setContent('<div id="box"><select id="srvSessionRhythmEnabled"><option value="0">No</option><option value="1">Yes</option></select><div id="srvSessionRhythmFields"></div></div>');
  await page.addScriptTag({content:'const box=document.getElementById("box");const virtusEngineEl={},cadastroProxyEl={},virtusProxyEl={},publishWithProxyEl={},dailyModeEl={};'+source+';window.readRhythm=readSessionRhythm;window.controls=sessionFields;window.enabled=sessionEnabledEl;for(const [k,,v]of sessionSpec)controls[k].value=k==="peakWindows"?"":typeof v==="boolean"?(v?"1":"0"):String(v);'});
- const initial=await page.evaluate(()=>{enabled.value='1';controls.peakEnabled.value='1';controls.peakWindows.value='08:00-12:00\n17:00-19:00';return readRhythm();});
+ const initial=await page.evaluate(()=>{enabled.value='1';controls.peakEnabled.value='1';controls.peakWindows.value='08:00-12:00\n17:00-19:00';
+  controls.restAfterRobe.value='1';controls.afterRobeOpenMinMinutes.value='0';return readRhythm();});
  const config=require('./serverConfig').buildNormalizedConfig({virtus:{sessionRhythm:initial}});
  assert.deepEqual(config.virtus.sessionRhythm,initial);assert.equal(initial.openMinMinutes,20);assert.equal(initial.beforeRobeRestMaxMinutes,40);
  assert.equal(initial.nightEnabled,true);assert.equal(initial.peakWindows.length,2);
+ assert.equal(initial.restAfterRobe,true);assert.equal(initial.afterRobeOpenMinMinutes,0);
  await assert.rejects(page.evaluate(()=>{controls.peakWindows.value='invalid';readRhythm();}),/Faixa de pico/);
  // Verify every inline script remains parseable after editing the modal.
  for(const match of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi))if(match[1].trim())new vm.Script(match[1]);

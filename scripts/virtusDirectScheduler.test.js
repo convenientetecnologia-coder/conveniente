@@ -47,3 +47,22 @@ test('a reply arriving during inbox read prevents rest using the second priority
  const session=api.attach({nome:'account',browser:b,hasPending:()=>pending,probe:async()=>{pending=true;return{ready:true,pending:false}},close:()=>{closes++}});
  await session.tick();now+=30000;await session.tick();assert.equal(closes,0);assert.equal(api.snapshot('account').emptyStreak,0);
 });
+
+test('a response arriving while reading the post-batch schedule prevents a cold closure',async()=>{
+ const M=60000,browser=new EventEmitter();
+ browser.isConnected=()=>true;
+ let now=Date.parse('2026-12-21T12:00:00-03:00'),pending=false,closes=0;
+ const postedAt=now+M;
+ const scheduler=create({clock:()=>now,random:()=>0,sessionConfig:()=>({enabled:true,restAfterRobe:true}),
+  readState:()=>({}),saveState(){},setTimer:()=>({unref(){}}),clearTimer(){}});
+ const session=scheduler.attach({nome:'account',browser,hasPending:()=>pending,
+  probe:async()=>({ready:true,pending:false}),postingSchedule:async()=>{
+   pending=true;
+   return {postedAt,robeAt:postedAt+200*M};
+  },
+  close:async()=>{closes++;}});
+ await session.tick();now+=5*M;await session.tick();
+ assert.equal(pending,true);
+ assert.equal(closes,0);
+ assert.equal(scheduler.snapshot('account').nextOpenAt,0);
+});

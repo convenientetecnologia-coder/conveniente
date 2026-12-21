@@ -110,3 +110,53 @@ test('a day-off cooldown never keeps Virtus closed or locks it open for a day',(
   f.advance(40*M);const r=f.rhythm.shouldRest({postedAt,robeAt:postedAt+1440*M});
   assert.equal(r.close,true);assert(r.nextOpenAt-f.now()<=30*M);
 });
+
+test('after a confirmed batch the cold account rests on its inbox schedule even with the next Robe hours away',()=>{
+  for (const edge of [0, 1]) {
+    const f=fixture({
+      restAfterRobe:true, peakEnabled:true, peakWindows:[{start:'09:00',end:'20:00'}],
+      peakOpenMinMinutes:15, peakOpenMaxMinutes:20, peakRestMinMinutes:8, peakRestMaxMinutes:12
+    },()=>edge);
+    f.rhythm.opened(f.now());
+    f.advance(30*M);
+    const postedAt=f.now(),robeAt=postedAt+250*M;
+    assert.equal(f.rhythm.shouldRest({postedAt,robeAt}).reason,'post_batch_check');
+    const until=f.state.postBatchUntil;
+    assert.equal(until-postedAt,(edge?5:2)*M);
+    f.advance(M);
+    assert.equal(f.rhythm.shouldRest({postedAt,robeAt}).close,false);
+    assert.equal(f.state.postBatchUntil,until);
+    f.set(until);
+    const decision=f.rhythm.shouldRest({postedAt,robeAt});
+    assert.equal(decision.reason,'after_robe_rest');
+    f.rhythm.closed(decision);
+    assert.equal(f.state.nextOpenAt-f.now(),(edge?12:8)*M);
+    f.set(f.state.nextOpenAt);
+    f.rhythm.opened(f.now());
+    assert.equal(f.rhythm.shouldRest({postedAt,robeAt}).reason,'session_active');
+  }
+});
+
+test('a hot account keeps its deadline and a nearly due batch reuses the already open window',()=>{
+  const f=fixture({restAfterRobe:true,afterRobeOpenMinMinutes:0,afterRobeOpenMaxMinutes:0,
+    hotMinMinutes:30,hotMaxMinutes:45,keepOpenBeforeRobeMinutes:8});
+  f.rhythm.opened(f.now());f.advance(30*M);
+  const postedAt=f.now();
+  f.rhythm.interaction();
+  assert.equal(f.rhythm.shouldRest({postedAt,robeAt:f.now()+200*M}).reason,'hot_session');
+  assert.equal(f.state.hotUntil,f.now()+30*M);
+  f.advance(30*M);
+  assert.equal(f.rhythm.shouldRest({postedAt,robeAt:f.now()+4*M}).reason,'robe_due_soon');
+  assert.equal(f.rhythm.shouldRest({postedAt,robeAt:f.now()+200*M}).reason,'after_robe_rest');
+});
+
+test('a panel change shortens a live cold session and releases an old cooldown-linked rest',()=>{
+  const f=fixture();
+  f.rhythm.opened(f.now());f.advance(15*M);
+  f.configure({openMinMinutes:10,openMaxMinutes:15,restAfterRobe:true});
+  assert.equal(f.rhythm.shouldRest().reason,'session_elapsed');
+  f.state.phase='rest';f.state.restKind='before_robe_rest';
+  f.state.nextOpenAt=f.state.restRobeAt=f.now()+40*M;
+  assert.equal(f.rhythm.mayOpen(),false);
+  assert.equal(f.state.nextOpenAt-f.now(),15*M);
+});

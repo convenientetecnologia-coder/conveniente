@@ -35,7 +35,7 @@ class Policy {
    this.expiresAt=Math.min(this.expiresAt,at+DAY);
   }
   this.historyDirty=legacyHot||(safe.inboundCount24h??0)!==this.events.size||(safe.inboundEvents24h?.length??0)!==this.events.size;
-  for(const key of ['sessionOpenedAt','sessionUntil','sessionRhythmVersion','sessionBand','sessionConfig','restRobeAt','restRobeMs','restKind','nightKey','morningKey','lastClosedAt'])if(safe[key]!==undefined)this.state[key]=safe[key];
+  for(const key of ['sessionOpenedAt','sessionUntil','sessionRhythmVersion','sessionBand','sessionConfig','restRobeAt','restRobeMs','restKind','nightKey','morningKey','lastClosedAt','postBatchAt','postBatchRange','postBatchUntil'])if(safe[key]!==undefined)this.state[key]=safe[key];
   this.rhythm=new (require('./virtusSessionRhythm').SessionRhythm)({state:this.state,clock,random,config:sessionConfig});
  }
  draw(min,max){return min+Math.floor(Math.max(0,Math.min(1-Number.EPSILON,Number(this.random())||0))*(max-min+1));}

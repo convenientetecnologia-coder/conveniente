@@ -14,6 +14,7 @@ const DEFAULTS = Object.freeze({
   nightEnabled: true, nightOpenMinMinutes: 20, nightOpenMaxMinutes: 40,
   nightRestMinMinutes: 15, nightRestMaxMinutes: 30,
   restBeforeRobe: true, beforeRobeRestMinMinutes: 20, beforeRobeRestMaxMinutes: 40,
+  restAfterRobe: false, afterRobeOpenMinMinutes: 2, afterRobeOpenMaxMinutes: 5,
   maxLinkedSessionMinutes: 360, keepOpenBeforeRobeMinutes:30
 });
 const NUMBERS = Object.freeze({
@@ -24,7 +25,9 @@ const NUMBERS = Object.freeze({
   peakRestMinMinutes: [1, 240], peakRestMaxMinutes: [1, 240],
   nightOpenMinMinutes: [1, 480], nightOpenMaxMinutes: [1, 480],
   nightRestMinMinutes: [1, 240], nightRestMaxMinutes: [1, 240],
-  beforeRobeRestMinMinutes: [1, 120], beforeRobeRestMaxMinutes: [1, 120], maxLinkedSessionMinutes: [30, 720],keepOpenBeforeRobeMinutes:[1,120]
+  beforeRobeRestMinMinutes: [1, 120], beforeRobeRestMaxMinutes: [1, 120],
+  afterRobeOpenMinMinutes: [0, 60], afterRobeOpenMaxMinutes: [0, 60],
+  maxLinkedSessionMinutes: [30, 720], keepOpenBeforeRobeMinutes: [1, 120]
 });
 const localTime = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'America/Sao_Paulo', hourCycle: 'h23',
@@ -40,11 +43,11 @@ function validate(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return ['sessionRhythm_invalido'];
   const errors = [], merged = { ...DEFAULTS, ...raw };
   for (const key of Object.keys(raw)) if (!(key in DEFAULTS)) errors.push('sessionRhythm.' + key + '_desconhecido');
-  for (const key of ['enabled', 'peakEnabled', 'nightEnabled', 'restBeforeRobe']) if (typeof merged[key] !== 'boolean') errors.push('sessionRhythm.' + key + '_invalido');
+  for (const key of ['enabled', 'peakEnabled', 'nightEnabled', 'restBeforeRobe', 'restAfterRobe']) if (typeof merged[key] !== 'boolean') errors.push('sessionRhythm.' + key + '_invalido');
   for (const [key, [low, high]] of Object.entries(NUMBERS)) {
     if (!Number.isSafeInteger(merged[key]) || merged[key] < low || merged[key] > high) errors.push('sessionRhythm.' + key + '_invalido');
   }
-  for (const base of ['open', 'rest', 'hot', 'peakOpen', 'peakRest', 'nightOpen', 'nightRest', 'beforeRobeRest']) {
+  for (const base of ['open', 'rest', 'hot', 'peakOpen', 'peakRest', 'nightOpen', 'nightRest', 'beforeRobeRest', 'afterRobeOpen']) {
     if (merged[base + 'MinMinutes'] > merged[base + 'MaxMinutes']) errors.push('sessionRhythm.' + base + '_intervalo_invalido');
   }
   for (const key of ['workStart', 'workEnd']) if (!Number.isFinite(minuteOf(merged[key]))) errors.push('sessionRhythm.' + key + '_invalido');
@@ -124,8 +127,14 @@ class SessionRhythm {
     if (!positive(s.sessionOpenedAt) || !positive(s.sessionUntil)) this.opened(now);
     const band = bandAt(now, cfg), signature = JSON.stringify(cfg);
     if (s.sessionBand === band && s.sessionConfig === signature) return;
-    if ((band !== 'night' || cfg.nightEnabled) && (band === 'peak' || s.sessionConfig !== signature)) {
-      s.sessionUntil = Math.max(positive(s.sessionUntil), now + this.range('open', band, cfg));
+    if (band !== 'night' || cfg.nightEnabled) {
+      if (s.sessionConfig !== signature) {
+        // A panel change applies to the current cold session from its actual
+        // start. Any already established conversation deadline takes priority.
+        s.sessionUntil = Math.max(s.sessionOpenedAt + this.range('open', band, cfg), positive(s.hotUntil));
+      } else if (band === 'peak') {
+        s.sessionUntil = Math.max(positive(s.sessionUntil), now + this.range('open', band, cfg));
+      }
     }
     s.sessionBand = band; s.sessionConfig = signature; this.changed();
   }
@@ -161,7 +170,7 @@ class SessionRhythm {
       s.nextOpenAt = Math.min(s.nextOpenAt, now + this.draw(0, 5 * MINUTE));
       s.morningKey = morningKey; this.changed();
     }
-    if(s.restKind==='before_robe_rest'&&s.nextOpenAt===s.restRobeAt&&band!=='night')return;
+    if (cfg.restBeforeRobe && !cfg.restAfterRobe && s.restKind === 'before_robe_rest' && s.nextOpenAt === s.restRobeAt && band !== 'night') return;
     const max = cfg[(band === 'peak' ? 'peakRest' : band === 'night' ? 'nightRest' : 'rest') + 'MaxMinutes'] * MINUTE;
     if (s.nextOpenAt > now + max) {
       s.nextOpenAt = now + this.range('rest', band, cfg);
@@ -177,9 +186,27 @@ class SessionRhythm {
     const now = this.clock(), cfg = this.settings(), s = this.state;
     this.syncOpen();
     const band = bandAt(now, cfg);
+    if (now < positive(s.hotUntil)) return { close: false, reason: 'hot_session', sessionUntil: s.hotUntil, band };
+    if (s.phase === 'hot') { s.phase = 'checking'; this.changed(); }
+    const postedThisSession = postedAt > 0 && postedAt <= now && positive(s.sessionOpenedAt) > 0 && postedAt >= s.sessionOpenedAt;
+    const robeDueSoon = band !== 'night' && robeAt > 0 && bandAt(robeAt, cfg) !== 'night' &&
+      robeAt >= now - 5 * MINUTE && robeAt - now <= cfg.keepOpenBeforeRobeMinutes * MINUTE;
+    if (cfg.restAfterRobe && postedThisSession && (band !== 'night' || cfg.nightEnabled)) {
+      const range = cfg.afterRobeOpenMinMinutes + ':' + cfg.afterRobeOpenMaxMinutes;
+      if (s.postBatchAt !== postedAt || s.postBatchRange !== range) {
+        s.postBatchAt = postedAt;
+        s.postBatchRange = range;
+        s.postBatchUntil = postedAt + this.draw(cfg.afterRobeOpenMinMinutes * MINUTE, cfg.afterRobeOpenMaxMinutes * MINUTE);
+        this.changed();
+      }
+      if (robeDueSoon) return { close: false, reason: 'robe_due_soon', band };
+      if (now < s.postBatchUntil) return { close: false, reason: 'post_batch_check', sessionUntil: s.postBatchUntil, band };
+      const restMs = this.range('rest', band, cfg);
+      return { close: true, reason: 'after_robe_rest', nextOpenAt: now + restMs, restMs, band };
+    }
     // Only a confirmed post starts the cooldown-linked session. A changed or
     // out-of-window Robe schedule falls back to Virtus' independent timer.
-    const usableRobe = cfg.restBeforeRobe && postedAt >= positive(s.sessionOpenedAt) && postedAt > 0 &&
+    const usableRobe = cfg.restBeforeRobe && !cfg.restAfterRobe && postedThisSession &&
       robeAt > postedAt && robeAt - postedAt <= cfg.maxLinkedSessionMinutes * MINUTE && bandAt(robeAt, cfg) !== 'night';
     if (usableRobe && band !== 'night') {
       if (s.restRobeAt !== robeAt) {
@@ -194,7 +221,7 @@ class SessionRhythm {
       if (robeAt - now < cfg.beforeRobeRestMinMinutes * MINUTE) return { close:false, reason:'robe_due_soon', band };
       return {close:true, reason:'before_robe_rest', nextOpenAt:robeAt, restMs:robeAt-now, robeAt, band};
     }
-    if(band!=='night'&&robeAt>0&&bandAt(robeAt,cfg)!=='night'&&robeAt>=now-5*MINUTE&&robeAt-now<=cfg.keepOpenBeforeRobeMinutes*MINUTE)return {close:false,reason:'robe_due_soon',band};
+    if (robeDueSoon) return { close: false, reason: 'robe_due_soon', band };
     if ((band !== 'night' || cfg.nightEnabled) && now < Math.max(positive(s.sessionUntil), positive(s.hotUntil))) {
       return { close: false, reason: now < positive(s.hotUntil) ? 'hot_session' : 'session_active', sessionUntil: s.sessionUntil, band };
     }
