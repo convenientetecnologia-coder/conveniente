@@ -440,6 +440,7 @@ async function fastClosePage(page) {
  * Aba 0 = messages. Aba 1 = create só com Robe. Aba 2+ fecha.
  */
 async function closeExtraPageTargets(browser, { nome = "", robeOn = false } = {}) {
+  if(browser.__ctUnifiedDirect)robeOn=false;
   const pageTargets = listPageTargets(browser);
   if (pageTargets.length <= 1) return { closed: 0 };
   const coletaOn = anuncioColetaHold(browser);
@@ -568,7 +569,7 @@ function isVirtusSwapping(browser, nome) {
 
 async function closeRedundantVirtusTabs(browser, { keepPage = null, nome = "", reason = "" } = {}) {
   if (!browser) return { ok: false, closed: 0, error: "no_browser" };
-  const robeOn = !!(browser && browser._robeActiveFor);
+  const robeOn = !browser.__ctUnifiedDirect && !!(browser && browser._robeActiveFor);
   const coletaOn = anuncioColetaHold(browser);
   const listed = await listPagesBounded(browser, 4000);
   if (listed.timedOut) {
@@ -576,6 +577,7 @@ async function closeRedundantVirtusTabs(browser, { keepPage = null, nome = "", r
     return { ok: true, closed: Number(viaTargets.closed || 0), timedOut: true, via: "targets" };
   }
   const pages = listed.pages || [];
+  if(browser.__ctUnifiedDirect?.page&&pages.includes(browser.__ctUnifiedDirect.page))keepPage=browser.__ctUnifiedDirect.page;
   if (pages.length <= 1) return { ok: true, closed: 0, kept: pages.length };
   const swapping = isVirtusSwapping(browser, nome);
   if (swapping && pages.length <= 2) {
@@ -730,6 +732,7 @@ async function listPagesBounded(browser, timeoutMs = 4000) {
 function isPrimaryWorkPage(page) {
   if (typeof page?.browser !== 'function') return false;
   const browser = page.browser();
+  if(browser?.__ctUnifiedDirect?.page===page)return true;
   return browser?.__ctNetworkPurpose === 'account-work' &&
     browser.__ctRobeRail?.primaryWorkPage === page;
 }

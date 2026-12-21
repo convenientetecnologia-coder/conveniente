@@ -1391,6 +1391,10 @@ async function newPageDaConta(browser, nome, opts = {}) {
   const who = String(nome || '').trim();
   if (!browser) throw new Error('newPageDaConta_no_browser');
   if (!who) throw new Error('newPageDaConta_nome_ausente');
+  if(browser.__ctUnifiedDirect){
+    if(browser.__ctUnifiedDirect.nome!==who)throw Error('unified_session_account_mismatch');
+    return browser.__ctUnifiedDirect.primaryPage();
+  }
   const source = String((opts && opts.source) || 'newPageDaConta').slice(0, 80);
   const tries = Math.max(1, Math.min(5, Number((opts && opts.tries) || NEWPAGE_CONTA_TRIES) || NEWPAGE_CONTA_TRIES));
   const errors = [];

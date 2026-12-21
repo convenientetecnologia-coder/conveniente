@@ -1,10 +1,10 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
 const {Policy}=require('./virtusSchedulePolicy');
-function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,random=Math.random,saveState,readState,setTimer=setInterval,clearTimer=clearInterval,onEvent=()=>{}}={}){
+function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,random=Math.random,saveState,readState,sessionConfig=()=>({}),setTimer=setInterval,clearTimer=clearInterval,onEvent=()=>{}}={}){
  const policies=new Map(),sessions=new Map();
  const file=nome=>{if(!/^[a-z0-9_-]+$/i.test(nome))throw Error('direct_schedule_invalid_account');return path.join(root,nome,'virtus_schedule.json')};
- const policy=nome=>{if(!policies.has(nome)){let state={};try{state=readState?readState(nome):JSON.parse(fs.readFileSync(file(nome)))}catch(error){if(error.code!=='ENOENT'&&!readState)onEvent({nome,event:'direct_schedule_state_unreadable'});}policies.set(nome,new Policy({state,clock,random}));}return policies.get(nome)};
+ const policy=nome=>{if(!policies.has(nome)){let state={};try{state=readState?readState(nome):JSON.parse(fs.readFileSync(file(nome)))}catch(error){if(error.code!=='ENOENT'&&!readState)onEvent({nome,event:'direct_schedule_state_unreadable'});}policies.set(nome,new Policy({state,clock,random,sessionConfig:()=>sessionConfig(nome)}));}return policies.get(nome)};
  const persist=nome=>{
   const p=policy(nome),state=p.serialize();
   if(saveState)saveState(nome,state);
@@ -42,8 +42,8 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
    return changed;
   },
   detach,register,
-  attach({nome,browser,probe,isBusy=()=>false,hasPending=()=>false,close,navigate,routeLost=()=>false}){
-   detach(nome);const p=policy(nome);p.opened();persist(nome);const s=register({nome,browser});
+  attach({nome,browser,probe,isBusy=()=>false,hasPending=()=>false,close,navigate,routeLost=()=>false,postingSchedule=()=>({})}){
+   detach(nome);const p=policy(nome);browser.__ctDirectSessionStartedAt=browser.__ctDirectSessionStartedAt||clock();p.opened(browser.__ctDirectSessionStartedAt);persist(nome);const s=register({nome,browser});
    let failures=0,nextCheck=0,routeFailures=0;
    const deferCheck=()=>{s.settledAt=null;nextCheck=clock()+Math.min(60000,15000*2**Math.min(2,failures++));};
    s.tick=async()=>{
@@ -84,10 +84,10 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
      if(s.settledAt===null){s.settledAt=clock();return;}
      if(clock()-s.settledAt<15000)return;
      if(await isBusy()||hasPending()||s.closed||revision!==s.revision){s.settledAt=null;return;}
-     const before=p.snapshot(),decision=p.checked({ready:true,pending:false});
+     const before=p.snapshot(),decision=p.checked({ready:true,pending:false,...await postingSchedule()});
      if(decision.close){
-      try{await close(decision);detach(nome,browser);persist(nome);onEvent({nome,event:'direct_virtus_rest',routeRecovered:s.recovered,...decision,emptyStreak:p.snapshot().emptyStreak});}
-      catch(error){if(revision===s.revision&&p.snapshot().lastInboundAt<=before.lastInboundAt)p.state=before;onEvent({nome,event:'direct_virtus_close_unconfirmed',error:String(error.message||error)});throw error;}
+      try{await close(decision);p.closed(decision);detach(nome,browser);persist(nome);onEvent({nome,event:'direct_virtus_rest',routeRecovered:s.recovered,...decision,nextOpenAt:p.snapshot().nextOpenAt,emptyStreak:p.snapshot().emptyStreak});}
+      catch(error){if(revision===s.revision&&p.snapshot().lastInboundAt<=before.lastInboundAt){p.state=before;p.rhythm.state=p.state;}onEvent({nome,event:'direct_virtus_close_unconfirmed',error:String(error.message||error)});throw error;}
      }
     }catch(error){deferCheck();onEvent({nome,event:'direct_virtus_check_failed',error:String(error.message||error)});}
     finally{s.busy=false;}

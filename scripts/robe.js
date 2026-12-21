@@ -2628,6 +2628,7 @@ async function clickOnce(page, handle, expectedKind = null, paced = false) {
 }
 
 async function openAccountWorkPage(browser, nome) {
+  if(browser.__ctUnifiedDirect){const main=await browser.__ctUnifiedDirect.primaryPage();return {main,work:main};}
   const listed = await browser.pages().catch(() => []);
   const live = (listed || []).filter((p) => {
     try { return !(p && typeof p.isClosed === 'function' && p.isClosed()); } catch { return false; }
@@ -3758,6 +3759,19 @@ async function installCreatePageGraphqlRateGuard(page, nome, attId) {
 }
 
 // —————— NOVA FUNÇÃO: Abertura robusta da página de criação com retries ——————
+async function navigateBeforeDirectForm(page, action, nome, baseAttId) {
+  const session=page.browser?.().__ctUnifiedDirect;
+  if(!session)return action({});
+  if(session.ui.pending())await session.ui.checkpoint();
+  try{return await action({allowed:()=>session.ui.pending()===0});}
+  catch(error){
+    if(error.code!=='navigation_scope_lost'||!session.ui.pending())throw error;
+    await session.ui.checkpoint();
+    stepLog.appendJSONL(nome,'robe',{attempt:baseAttId,step:'pre_navigation_yielded_to_reply'});
+    await page.goto('https://www.facebook.com/marketplace/create/item',{waitUntil:'domcontentloaded',timeout:120000});
+    return {flow:'reply_priority',fallback:false};
+  }
+}
 async function openCreateItemPageRobust(browser, nome, coords, baseAttId, evidence = {}) {
   return await connectLane.withHeavyNav({ kind: 'robe_create', nome }, async () => {
   let lastError = null;
@@ -3782,7 +3796,7 @@ async function openCreateItemPageRobust(browser, nome, coords, baseAttId, eviden
       try {
         const manifest = await manifestStore.read(nome);
         gatewayResolved = gatewayProxy.resolveProxyForProfile({ profileName: nome, manifest });
-        if (gatewayProxy.isStrictProxyRequired() && (!gatewayResolved || gatewayResolved.enabled !== true)) {
+        if (!browser.__ctUnifiedDirect && gatewayProxy.isStrictProxyRequired() && (!gatewayResolved || gatewayResolved.enabled !== true)) {
           const reason = String(gatewayResolved && gatewayResolved.reason || "proxy_unresolved").trim() || "proxy_unresolved";
           throw new Error(`gateway_proxy_required:${reason}`);
         }
@@ -3804,11 +3818,11 @@ async function openCreateItemPageRobust(browser, nome, coords, baseAttId, eviden
       }
       stepLog.appendJSONL(nome, 'robe', { attempt: baseAttId, step: 'goto_create', try: attempt });
       if (attempt <= 2 && evidence.batchContinue) {
-        evidence.route = await robeNavigationFlow.continueBatch(p, { onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: baseAttId, ...row }) });
+        evidence.route = await navigateBeforeDirectForm(p,options=>robeNavigationFlow.continueBatch(p, { ...options,onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: baseAttId, ...row }) }),nome,baseAttId);
       } else if (attempt <= 2 && evidence.preNavigation !== false) {
-        evidence.route = await robeNavigationFlow.prePublish(p, {
+        evidence.route = await navigateBeforeDirectForm(p,options=>robeNavigationFlow.prePublish(p, { ...options,
           onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: baseAttId, ...row })
-        });
+        }),nome,baseAttId);
       } else {
         evidence.route = evidence.preNavigation === false ? { direct: true, flow: 7, fallback: false } : { retry: true, flow: evidence.route?.flow };
         // A real navigation retry goes straight to the composer, never replays browsing.
@@ -4237,6 +4251,7 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
       },
       onPublishClick: async () => {
         gql.arm();
+        if(rail?.direct)publishByteBaseline=0;
         if (rail && typeof rail.bytesToProxy === 'function') publishByteBaseline = rail.bytesToProxy();
         if (rail && typeof rail.markPublishClick === 'function') await rail.markPublishClick();
         return { confirmed: !!gql.peek(), pending: gql.pending() };
@@ -4259,7 +4274,7 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
           const retained = typeof rail?.withStage === 'function';
           if (rail && !retained) try { await rail.destroy({ killFirst: true }); } catch {}
           return { ok: true, reason: 'creation_confirmed_after_ui_change', publishClicked: true,
-            proxySent: !!(rail && proved?.ok === true), nativePublicationEvidence: true,
+            proxySent: !!(rail && !rail.direct && proved?.ok === true), nativePublicationEvidence: true,
             confirmation: publicationProof.confirmation, listingId: publicationProof.listingId,
             robeClosed: !!(rail && !retained), bytes: 0, asn: proved?.asn || null, ip: proved?.ip || null };
         }
@@ -4274,12 +4289,12 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
     throw e;
   }
   if (rail && flowRes && flowRes.publishClicked === true && proved && proved.ok === true) {
-    const left = await waitPublishLeftProxy(rail, publishByteBaseline);
+    const left = rail.direct ? {ok:true,bytes:0} : await waitPublishLeftProxy(rail, publishByteBaseline);
     const transport = typeof rail.waitPublishTransport === 'function' ? await rail.waitPublishTransport() : { ok: true };
     const graphql = await gql.wait(2500);
     const publicationProof = await resolveCurrentPublication(page, titulo, graphql, transport);
     stepLog.appendJSONL(nome, 'robe', {
-      step: 'publish_left_proxy',
+      step: rail.direct ? 'publish_direct_evidence' : 'publish_left_proxy',
       ok: !!left.ok,
       bytes: left.bytes || 0,
       transport,
@@ -4293,9 +4308,9 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
       gql.cleanup && gql.cleanup();
       return {
         ok: true,
-        reason: 'sent_to_proxy',
+        reason: rail.direct ? 'native_creation_confirmed' : 'sent_to_proxy',
         publishClicked: true,
-        proxySent: true,
+        proxySent: !rail.direct,
         nativePublicationEvidence: true,
         confirmation: publicationProof.confirmation,
         robeClosed: !retained,
@@ -4511,11 +4526,11 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
   if (activeBatches.has(nome)) return { ok: false, skipped: true, reason: 'batch_already_active', published: false };
   activeBatches.add(nome);
   try {
-    if (require('./mobilePublishProxy').readSettings().enabled === true) {
+    if (browser.__ctUnifiedDirect || require('./mobilePublishProxy').readSettings().enabled === true) {
       rail = await require('./robeRail').openRobeRail({ nome, liveBrowser: browser, purpose: 'publish', batchSize: count });
       context.rail = rail; browser = rail.browser;
     }
-    require('./robeBatchSignal').begin(browser,nome);
+    if(!browser.__ctUnifiedDirect)require('./robeBatchSignal').begin(browser,nome);
     if (!batchPolicy.windowOpen(serverConfig.readServerConfigEffective().robe)) {
       await require('./robeWindowCooldown').reschedule(nome,{config:serverConfig.readServerConfigEffective().robe,store:manifestStore});
       return { ok: false, skipped: true, reason: 'posting_window_closed_after_admission', published: false };
@@ -4531,7 +4546,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     const result = await batchPolicy.executeBatch({
       count, onEvent: emit,
       shouldStop: async () => {
-        if (require('./robeBatchSignal').pending(browser)) return 'inbound_during_batch';
+        if (!browser.__ctUnifiedDirect && require('./robeBatchSignal').pending(browser)) return 'inbound_during_batch';
         if (!browser.isConnected?.()) return 'browser_disconnected';
         if (Date.now() >= context.deadlineAt) return 'batch_watchdog';
         const current = await manifestStore.read(nome);
@@ -4550,7 +4565,8 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       },
       afterConfirmed: async ({completedCount,remaining}) => {
         await rhythm.checkpoint(nome,admission.roundId,(admission.completedCount||0)+completedCount,{store:manifestStore});
-        if(require('./robeBatchSignal').pending(browser))return remaining?'inbound_during_batch':null;
+        if(browser.__ctUnifiedDirect)await browser.__ctUnifiedDirect.ui.checkpoint();
+        if(!browser.__ctUnifiedDirect&&require('./robeBatchSignal').pending(browser))return remaining?'inbound_during_batch':null;
         if(!remaining)return null;
         const current=await manifestStore.read(nome);
         if(require('./robeRateLimit').until(current))return 'rate_limited';
@@ -4568,7 +4584,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       }
     });
     emit({ step: 'robe_batch_done', target: count, publishedCount: result.publishedCount, partial: result.partial, reason: result.reason });
-    result.inboundDuringBatch=require('./robeBatchSignal').pending(browser);
+    result.inboundDuringBatch=!browser.__ctUnifiedDirect&&require('./robeBatchSignal').pending(browser);
     if(result.inboundDuringBatch){result.discardedCount=count-result.publishedCount;result.roundId=admission.roundId;}
     outcome = result;
     return result;
@@ -5296,10 +5312,10 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
         stepLog.appendJSONL(nome, 'robe', {attempt:attId,step:'publish_not_clicked',reason:pubRes.reason});
         throw new Error(pubRes.publishClicked === true ? 'publish_not_confirmed' : 'publish_click_unconfirmed');
       }
-      if (robeRailHandle && pubRes?.ok && (pubRes.publishClicked !== true || pubRes.proxySent !== true || (!pubRes.listingId && pubRes.nativePublicationEvidence !== true))) {
+      if (robeRailHandle && pubRes?.ok && (pubRes.publishClicked !== true || (robeRailHandle.direct ? pubRes.nativePublicationEvidence !== true : pubRes.proxySent !== true) || (!pubRes.listingId && pubRes.nativePublicationEvidence !== true))) {
         throw new Error('publish_transport_unconfirmed');
       }
-      if(pubRes?.proxySent&&!pubRes.robeClosed&&(pubRes.listingId||pubRes.nativePublicationEvidence)){await manifestStore.update(nome,m=>({...m,lastRobeSubmission:{listingId:pubRes.listingId||null,confirmedAt:Date.now(),confirmation:pubRes.confirmation||'graphql_transport',via:'phone_proxy',approvalState:'not_checked'}}));}
+      if((pubRes?.proxySent||robeRailHandle?.direct&&pubRes?.nativePublicationEvidence)&&!pubRes.robeClosed&&(pubRes.listingId||pubRes.nativePublicationEvidence)){await manifestStore.update(nome,m=>({...m,lastRobeSubmission:{listingId:pubRes.listingId||null,confirmedAt:Date.now(),confirmation:pubRes.confirmation||'graphql_transport',via:robeRailHandle?.direct?'direct_native':'phone_proxy',approvalState:'not_checked'}}));}
       if (pubRes && pubRes.robeClosed === true) {
         // Transporte confirmado não depende de aprovação comercial do anúncio.
         try { await flowAlertFlags.clearProxyPublishError(nome); } catch {}
@@ -5397,6 +5413,13 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
 
     // Confirmar localização usada (após publicar — mantém)
     try { await confirmUsedByLocationScope(cidadePerfil, localUsada, selectedLocation.scope); } catch {}
+
+    if(browser.__ctUnifiedDirect?.ui.pending()){
+      // The publication and local ledger are complete. Only now may Virtus
+      // navigate the principal tab; the next announcement remains in this batch.
+      await browser.__ctUnifiedDirect.ui.checkpoint();
+      if(page&&!page.isClosed()&&!/\/marketplace\/you\/selling/.test(page.url()))await page.goto('https://www.facebook.com/marketplace/you/selling',{waitUntil:'domcontentloaded',timeout:120000});
+    }
 
     // Pós-publish: dismiss upsell + verificação ID documento (1x/dia). Nunca invalida publish_ok.
     if (page && !require('./robeBatchSignal').pending(browser)) {
@@ -5535,10 +5558,12 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
       }
     }
 
-    // Account-work never opens or reads Messenger; the direct session owns chat I/O.
+    if(browser.__ctUnifiedDirect?.ui.pending())await browser.__ctUnifiedDirect.ui.checkpoint();
+    // Optional navigation yields to a CT reply already queued for this account.
     if ((!batch || batch.last && !postPublishIdResult?.marked) && !require('./robeBatchSignal').pending(browser) && postNavigation && !postManagementRateLimited && !preserveCreatePageForHuman && published && page && page !== postPublishSource && postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
       try {
         await robeNavigationFlow.runStandaloneRoute(page, {
+          ...(browser.__ctUnifiedDirect?{allowed:()=>browser.__ctUnifiedDirect.ui.pending()===0}:{}),
           onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row })
         });
       } catch (error) {

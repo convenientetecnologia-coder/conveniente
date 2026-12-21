@@ -252,6 +252,7 @@ function proveThroughRail(port, { target = 'oxylabs' } = {}) {
 }
 
 async function soleCreatePage(browser, nome) {
+  if(browser.__ctUnifiedDirect)return browser.__ctUnifiedDirect.primaryPage();
   const rail=browser.__ctRobeRail;
   if(rail?.workPage&&!rail.workPage.isClosed())return rail.workPage;
   const pages=await browser.pages();
@@ -283,6 +284,8 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
   const blocked=require('./accountSecurityGate').fromFlags(known?.accountFlags);if(blocked)throw Error('account_security:'+blocked);
   if(isolatedProfiles.has(profileKey))throw Error('isolated_flow_busy');
   const browser=require('./accountBrowserHost').requireBrowser(nome,liveBrowser);
+  if(browser.__ctUnifiedDirect)return require('./directAccountRail').open({nome,browser,purpose,batchSize,
+    onEvent:row=>stepLog.appendJSONL(nome,'robe',row)});
   if(!browser.__ctVirtusProxy&&proxyRequired){
     const handoff=await require('./accountBrowserHost').openWork(nome,browser,{purpose});
     try{

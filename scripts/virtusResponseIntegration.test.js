@@ -19,7 +19,7 @@ test('CT-ready reply prelude cancels the route and wakes the account without a r
  const object=vm.runInNewContext('({'+worker.slice(a,b)+"return {ok:true};}})",{
   controllers:new Map([['account',{browser:{__ctVirtusNavigation:{cancel:()=>canceled++}}}]]),String,__deltaAwaitHostBootReady:async()=>({ready:true}),
   manifestStore:{read:async()=>({})},accountHost:{workPending:()=>false},
-  require:name=>name==='./accountNetworkRest'?{until:()=>0}:name==='./deltaFinalCollectState'?{blocked:()=>false,issuedAt:()=>1}:name==='./proxyOpenBatch'?{holds:()=>false}:
+  require:name=>name==='./accountDirectSession'?{enabled:()=>false}:name==='./accountNetworkRest'?{until:()=>0}:name==='./deltaFinalCollectState'?{blocked:()=>false,issuedAt:()=>1}:name==='./proxyOpenBatch'?{holds:()=>false}:
     {eligibility:()=>assert.fail('ready reply must not be timed again')},
   wakeDirectForTask:async()=>wakes++
  });
@@ -32,7 +32,7 @@ test('a ready CT reply waits for the active 5G batch or network rest instead of 
  for(const [working,until]of [[true,0],[false,Date.now()+60000]]){
   const object=vm.runInNewContext('({'+worker.slice(a,b)+"return {ok:true};}})",{
    String,Date,manifestStore:{read:async()=>({})},controllers:new Map(),accountHost:{workPending:()=>working},
-   require:n=>{assert.equal(n,'./accountNetworkRest');return{until:()=>until}}});
+   require:n=>{if(n==='./accountDirectSession')return {enabled:()=>false};assert.equal(n,'./accountNetworkRest');return{until:()=>until}}});
   const result=await object['delta-reply-task']({nome:'account'});
   assert.equal(result.ok,false);assert.equal(result.error,'delta_runtime_not_ready');
  }
@@ -42,7 +42,7 @@ test('real worker admission keeps all Robe resumes outside the hot customer wind
  let hot=true,admissions=0;
  const run=vm.runInNewContext(worker.slice(a,b)+';robeAdmitRhythm',{readDesiredHumanHoldFlag:()=>false,
  directScheduleEnabled:()=>true,directVirtusScheduler:{hotActive:()=>hot,snapshot:()=>({hotUntil:12345})},
- require:()=>({admit:async()=>{admissions++;return{action:'post'}}}),getRuntimeServerConfig:()=>({robe:{}}),manifestStore:{},Date,
+ require:n=>n==='./accountDirectSession'?{enabled:()=>false}:({admit:async()=>{admissions++;return{action:'post'}}}),getRuntimeServerConfig:()=>({robe:{}}),manifestStore:{},Date,
  provisionAudit:{append(){}}});
  const wait=await run('a');assert.equal(wait.action,'wait');assert.equal(wait.nextAt,12345);assert.equal(admissions,0);
  hot=false;assert.equal((await run('a')).action,'post');assert.equal(admissions,1);

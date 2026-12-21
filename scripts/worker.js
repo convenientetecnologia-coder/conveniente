@@ -238,7 +238,7 @@ const { readCtConfig, writeCtConfig, normalizeCtBaseUrl, isNgrokCtBaseUrl } = re
 const serverConfig = require('./serverConfig.js');
 const itemTitleCatalog = require('./itemTitleCatalog.js');
 const accountHost=require('./accountBrowserHost');
-const directVirtusScheduler=require('./virtusDirectScheduler').create({onEvent:event=>{try{provisionAudit.append({ts:Date.now(),...event})}catch{}}});
+const directVirtusScheduler=require('./virtusDirectScheduler').create({sessionConfig:()=>serverConfig.readServerConfigEffective().virtus?.sessionRhythm,onEvent:event=>{try{provisionAudit.append({ts:Date.now(),...event})}catch{}}});
 function directScheduleEnabled(){return serverConfig.readServerConfigEffective().virtus?.proxyEnabled!==true&&readDesiredVirtusEngineRuntime()==='delta';}
 function directAccount(ctrl) {
   return ctrl?.browser?.__ctNetworkPurpose==='virtus' && !ctrl.browser.__ctVirtusProxy && directScheduleEnabled();
@@ -246,7 +246,8 @@ function directAccount(ctrl) {
 
 async function guardDirectWork(nome,ctrl,purpose) {
   if(!directAccount(ctrl))return {ok:true};
-  if(['publish','renew'].includes(purpose)&&directVirtusScheduler.hotActive(nome))return {ok:false,reason:'virtus_hot_session',retryAt:directVirtusScheduler.snapshot(nome).hotUntil};
+  const shared=!!ctrl.browser.__ctUnifiedDirect&&['publish','renew','id'].includes(purpose);
+  if(!shared&&['publish','renew'].includes(purpose)&&directVirtusScheduler.hotActive(nome))return {ok:false,reason:'virtus_hot_session',retryAt:directVirtusScheduler.snapshot(nome).hotUntil};
   const {browser,virtus,deltaForcedVirtus}=ctrl;
   const navigation = browser.__ctVirtusNavigation;
   if (navigation?.active) {
@@ -260,6 +261,7 @@ async function guardDirectWork(nome,ctrl,purpose) {
       return {ok:false,reason:'navigation_handoff_unconfirmed',retryAt:Date.now()+5000};
     }
   }
+  if(shared)return {ok:true};
   const result=await require('./virtusHandoffGuard').prepare({
     purpose,runners:[virtus,deltaForcedVirtus],
     state:()=>directVirtusScheduler.snapshot(nome),
@@ -305,6 +307,7 @@ async function _stopVirtusRunnerMaybePromise(v) {
 
 async function pauseVirtusForRobe(ctrl) {
   if (!ctrl) return false;
+  if(ctrl.browser?.__ctUnifiedDirect)return false;
   delete ctrl._virtusPausedForRobe;
   const current = ctrl.virtus;
   if (!current) return false;
@@ -542,7 +545,7 @@ async function runRenewListingsForProfile(nome, { mode = 'manual', closeAfter = 
       });
     } catch {}
     if(!ctrl.browser?.__ctIsolatedFlow?.humanBorrowed)try { await stopVirtus(n); } catch {}
-    }else{
+    }else if(!ctrl.browser?.__ctUnifiedDirect){
       try{await stopVirtus(n,{preserveRobeClock:true});}
       finally{renewGuard.release?.();}
     }
@@ -1119,6 +1122,7 @@ function startVirtusByEngine(browser, nome, autoMode, cfg = {}) {
     autoMode.engine = engFromDesired;
   }
   const eng = engFromDesired || currentVirtusEngine(autoMode);
+  if(eng==='delta')require('./accountDirectSession').install(browser,nome,{onEvent:row=>provisionAudit.append({ts:Date.now(),...row})});
   if(browser.__ctVirtusProxy&&eng!=='delta')throw Error('virtus_proxy_requires_delta_engine');
   try {
     const now = Date.now();
@@ -8781,7 +8785,7 @@ function releaseDetachedOpenSlot(token, { nome = '', result = 'ok' } = {}) {
 }
 
 async function activateOnce(nome, source = '', operator = '', {networkPurpose='auto'} = {}) {
-  const networkRestUntil=require('./accountNetworkRest').until(await manifestStore.read(nome),nome);
+  const networkRestUntil=require('./accountDirectSession').enabled()?0:require('./accountNetworkRest').until(await manifestStore.read(nome),nome);
   if(!['cadastro','account-work'].includes(networkPurpose)&&networkRestUntil>Date.now())return {ok:true,deferred:true,reason:'direct_network_rest',retryAt:networkRestUntil};
   const quarantineUntil = require('./accountRateLimitGuard').forAccount(nome,await manifestStore.read(nome));
   if (quarantineUntil) return {ok:false,deferred:true,error:'account_rate_limited',retryAt:quarantineUntil};
@@ -10442,7 +10446,7 @@ async function robeIsAutoEnqueueEligible(nome, opts = {}) {
 
 async function robeAdmitRhythm(nome) {
   if (readDesiredHumanHoldFlag(nome)) return {action:'held',reason:'human_hold'};
-  if(directScheduleEnabled()&&directVirtusScheduler.hotActive(nome))return {action:'wait',reason:'virtus_hot_session',nextAt:directVirtusScheduler.snapshot(nome).hotUntil};
+  if(!require('./accountDirectSession').enabled()&&directScheduleEnabled()&&directVirtusScheduler.hotActive(nome))return {action:'wait',reason:'virtus_hot_session',nextAt:directVirtusScheduler.snapshot(nome).hotUntil};
   try {
     const result = await require('./robeRhythm').admit(nome,getRuntimeServerConfig()?.robe,{store:manifestStore});
     if (result.changed && result.action !== 'post') {
@@ -11893,6 +11897,7 @@ async function shrinkRootPidAfterRobe(nome, ctrl) {
 }
 
 function kickFaxinaAndMaybeResumeVirtus(nome, ctrl, opts) {
+  if(ctrl?.browser?.__ctUnifiedDirect){clearOxyFaxinaHold(nome);return;}
   const reason = String((opts && opts.reason) || 'robe_cycle');
   const virtusWasRunning = !!(opts && opts.virtusWasRunning);
   const deltaSequentialResumeRequired = !!(opts && opts.deltaSequentialResumeRequired);
@@ -12747,6 +12752,7 @@ async function installDirectVirtusSchedule(nome,browser,runner){
       !browser._sendLock?.active&&!page.isClosed?.()&&!browser.__ctVirtusProxy&&browser.__ctNetworkPurpose==='virtus';
   };
   const session=directVirtusScheduler.attach({nome,browser,
+    postingSchedule:async()=>{const m=await manifestStore.read(nome);return {robeAt:Number(m?.robeCooldownUntil)||0,postedAt:Number(m?.ultimaPostagemRobe)||0};},
     hasPending:()=>directVirtusPendingWork(nome,browser,runner),
     isBusy:()=>!available()||runner.getQueueDepth?.()>0||runner.getSweepBusy?.()?.busy===true,
     probe:()=>runner.enqueueScheduleCheck(async()=>{
@@ -13069,7 +13075,7 @@ async function closeDirectVirtusForRest(nome,browser,decision){
   const before=directVirtusScheduler.snapshot(nome);
   if(directVirtusScheduler.hotActive(nome))throw Error('direct_virtus_inbound_before_close');
   const routePlan=directVirtusRoutePlan(nome,browser);
-  if(['runtime_then_exit','entry_runtime_exit'].includes(routePlan.mode)&&!routePlan.exitDone){
+  if(decision.reason!=='before_robe_rest'&&['runtime_then_exit','entry_runtime_exit'].includes(routePlan.mode)&&!routePlan.exitDone){
   let exitNavigationTimer;
   const exitNavigation = new AbortController(), exitDeadline = Date.now() + ROUTE_BUDGET_MS;
   try {
@@ -16276,7 +16282,7 @@ const handlers = {
 
   // Recebe resposta do Maestro :8088 via IPC e executa pelas MÃOS (virtusDelta) com fila serial.
   async ['delta-reply-task']({ nome, thread_key, texto_resposta, client_message_id, thread_key_candidates }) {
-    const networkRestUntil=require('./accountNetworkRest').until(await manifestStore.read(String(nome||'')),String(nome||''));
+    const networkRestUntil=require('./accountDirectSession').enabled()?0:require('./accountNetworkRest').until(await manifestStore.read(String(nome||'')),String(nome||''));
     if(accountHost.workPending(nome)||controllers.get(nome)?.browser?.__ctNetworkPurpose==='account-work'||networkRestUntil>Date.now())return {ok:false,error:'delta_runtime_not_ready',reason:'account_work_or_network_rest',retryAt:networkRestUntil||null};
     controllers.get(String(nome||''))?.browser?.__ctVirtusNavigation?.cancel?.('virtus_navigation_reply_command');
     if(require('./deltaFinalCollectState').blocked(String(nome||''),String(thread_key||''),require('./deltaFinalCollectState').issuedAt(client_message_id)))return {ok:false,status:'canceled_final_collect',error:'final_collect_deadline'};
@@ -18660,6 +18666,15 @@ perfis.push({
     return {purpose:b.__ctNetworkPurpose||null,route:direct===proxy?'unknown':direct?'direct':'proxy'};
   })(),
   virtusSchedule: directScheduleEnabled()?directVirtusScheduler.snapshot(nome):null,
+  browserSession:(()=>{
+    const ctrl=controllers.get(nome),b=ctrl?.browser,session=b?.__ctUnifiedDirect;
+    if(!session)return null;
+    return {version:1,mode:'unified_direct',pid:b.process?.()?.pid||null,
+      pageCount:(b.targets?.()||[]).filter(t=>t.type?.()==='page').length,
+      uiOwner:session.ui.workActive()?'account_work':'virtus',queuedReplies:session.ui.pending(),
+      lastSubmission:man?.lastRobeSubmission?{listingId:man.lastRobeSubmission.listingId||null,confirmedAt:man.lastRobeSubmission.confirmedAt||0,via:man.lastRobeSubmission.via||null}:null,
+      cdpListening:!!ctrl.deltaCdpSession&&ctrl.deltaCdpEarPage===ctrl.mainPage&&!ctrl.deltaCdpClosing};
+  })(),
   provisioningPending: readJsonFile(desiredPath,{perfis:{}})?.perfis?.[nome]?.provisioningPending===true,
   provisioningResult: readJsonFile(desiredPath,{perfis:{}})?.perfis?.[nome]?.provisioningResult||null,
   provisioningWaitReason:readJsonFile(desiredPath,{perfis:{}})?.perfis?.[nome]?.provisioningWaitReason||null,

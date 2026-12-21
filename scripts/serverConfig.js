@@ -7,6 +7,7 @@ const utils = require("./utils.js");
 const postSettings = require("./marketplacePostSettings");
 const batchPolicy = require("./robeBatchPolicy");
 const rhythmPolicy = require("./robeRhythm");
+const sessionRhythm = require("./virtusSessionRhythm");
 
 const CONFIG_PATH = path.join(__dirname, "..", "dados", "server_runtime_config.json");
 const LAST_GOOD_PATH = path.join(__dirname, "..", "dados", "server_runtime_config.last-good.json");
@@ -187,7 +188,7 @@ const DEFAULTS = Object.freeze({
     provisionSpikeMb: 1536
   },
   cadastro: { proxyEnabled: false },
-  virtus: { proxyEnabled: false },
+  virtus: { proxyEnabled: false, sessionRhythm: sessionRhythm.DEFAULTS },
   robe: {
     windowStartMin: 360,
     windowEndMin: 1380,
@@ -732,7 +733,7 @@ function buildNormalizedConfig(raw, { totalMemMB = getTotalMemMB(), source = "de
       provisionSpikeMb
     },
     cadastro: { proxyEnabled: cadastro.proxyEnabled === true },
-    virtus: { proxyEnabled: virtus.proxyEnabled === true },
+    virtus: { proxyEnabled: virtus.proxyEnabled === true, sessionRhythm: sessionRhythm.normalize(virtus.sessionRhythm) },
     robe: {
       windowStartMin,
       windowEndMin,
@@ -936,6 +937,10 @@ function validateServerConfigPayload(payload) {
   if (cadastro && cadastro.proxyEnabled !== undefined && typeof cadastro.proxyEnabled !== "boolean") errors.push("cadastro.proxyEnabled_invalido");
   if (p.virtus !== undefined && (!virtus || Array.isArray(p.virtus))) errors.push("virtus_invalido");
   if (virtus && virtus.proxyEnabled !== undefined && typeof virtus.proxyEnabled !== "boolean") errors.push("virtus.proxyEnabled_invalido");
+  if (virtus && virtus.sessionRhythm !== undefined) errors.push(...sessionRhythm.validate({
+    ...sessionRhythm.normalize(existingRaw.virtus?.sessionRhythm), ...virtus.sessionRhythm
+  }));
+  if (virtus && virtus.sessionRhythm !== undefined && (!virtus.sessionRhythm || typeof virtus.sessionRhythm !== 'object' || Array.isArray(virtus.sessionRhythm))) errors.push('sessionRhythm_invalido');
   if (p.proxyMode !== undefined) {
     const mode = String(p.proxyMode || "").trim();
     if (mode && mode !== "gen" && mode !== "phone") errors.push("proxyMode_invalido");
@@ -1190,7 +1195,9 @@ function validateServerConfigPayload(payload) {
     ...existingRaw,
     capacity: { ...DEFAULTS.capacity, ...(existingRaw.capacity || {}), ...(cap || {}) },
     cadastro: { ...DEFAULTS.cadastro, ...(existingRaw.cadastro || {}), ...(cadastro || {}) },
-    virtus: { ...DEFAULTS.virtus, ...(existingRaw.virtus || {}), ...(virtus || {}) },
+    virtus: { ...DEFAULTS.virtus, ...(existingRaw.virtus || {}), ...(virtus || {}), sessionRhythm: {
+      ...sessionRhythm.normalize(existingRaw.virtus?.sessionRhythm), ...virtus?.sessionRhythm
+    } },
     robe: {
       ...DEFAULTS.robe, ...(existingRaw.robe || {}), ...(robe || {}),
       ...Object.fromEntries(["pruneZeroClicks", "renewEngaged", "postingWindow", "price", "config_ritmo"].map(kind => [kind, {
@@ -1232,6 +1239,10 @@ function validateServerConfigPayload(payload) {
   const normalized = buildNormalizedConfig(merged, {
     source: existingProbe.persisted ? "file" : "default"
   });
+  if (normalized.virtus.sessionRhythm.enabled && (normalized.cadastro.proxyEnabled || normalized.virtus.proxyEnabled || normalized.robe.publishWithProxy)) {
+    return {ok:false,error:'validation_failed',details:['sessionRhythm_requer_cadastro_virtus_robe_sem_proxy']};
+  }
+  if(normalized.virtus.sessionRhythm.enabled&&normalized.dailyWindow.enabled)return {ok:false,error:'validation_failed',details:['sessionRhythm_requer_desativar_fechamento_global_noturno']};
   if (normalized.robe.windowEndMin <= normalized.robe.windowStartMin) {
     return { ok: false, error: "validation_failed", details: ["robe.window_intervalo_invalido"] };
   }
@@ -1295,7 +1306,7 @@ function writeServerConfigAtomic({ payload, updatedBy = "unknown" } = {}) {
       provisionSpikeMb: v.normalized.memory.provisionSpikeMb
     },
     cadastro: { proxyEnabled: v.normalized.cadastro.proxyEnabled },
-    virtus: { proxyEnabled: v.normalized.virtus.proxyEnabled },
+    virtus: { proxyEnabled: v.normalized.virtus.proxyEnabled, sessionRhythm: v.normalized.virtus.sessionRhythm },
     robe: {
       windowStartMin: v.normalized.robe.windowStartMin,
       windowEndMin: v.normalized.robe.windowEndMin,

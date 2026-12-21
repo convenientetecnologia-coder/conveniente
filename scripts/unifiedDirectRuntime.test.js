@@ -1,0 +1,33 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+const source=fs.readFileSync(require.resolve('./virtusDelta'),'utf8');
+function runtime(){
+ const a=source.indexOf('function createSerialQueue(opts)'),b=source.indexOf('\nasync function loadCookies(',a);
+ const factory=vm.runInNewContext('('+source.slice(a,b)+')',{Date,Promise,Error});
+ const x=source.indexOf("  const enqueue=(fn,intent='observe',options={})=>"),y=source.indexOf('\n',x);
+ const browser={__ctUnifiedDirect:{ui:require('./accountDirectUi').create()}};
+ const wrap=vm.runInNewContext('(serialQueue,proxySession)=>{'+source.slice(x,y)+';return enqueue}',{browser});
+ return {gate:browser.__ctUnifiedDirect.ui,queue:factory(),wrap};
+}
+test('real Virtus FIFO drains three ready CT replies between confirmed Robe items, never concurrent DOM',async()=>{
+ const r=runtime(),enqueue=r.wrap(r.queue,null),release=await r.gate.acquireWork();let active=0,max=0,sends=0;
+ const observe=await enqueue(()=>assert.fail('observation cannot navigate a form'));assert.equal(observe.skipped,true);
+ const jobs=[0,1,2].map(()=>enqueue(async()=>{active++;max=Math.max(max,active);await new Promise(setImmediate);sends++;active--;return {ok:true};},'reply'));
+ await new Promise(setImmediate);assert.equal(sends,0);
+ await r.gate.checkpoint();await release();
+ for(const result of await Promise.all(jobs))assert.equal(result.ok,true);
+ assert.equal(sends,3);assert.equal(max,1);assert.equal(r.gate.workActive(),false);assert.equal(r.queue.getDepth(),0);
+});
+test('real scheduler keeps an empty account open and persists a 40-minute rest before a scheduled Robe batch',async()=>{
+ const {EventEmitter}=require('node:events'),{create}=require('./virtusDirectScheduler'),M=60000;
+ let now=Date.parse('2026-12-21T09:00:00-03:00'),closed=false;const started=now,saved=new Map(),browser=new EventEmitter();browser.isConnected=()=>!closed;
+ const cfg={enabled:true};const api=create({clock:()=>now,random:()=>1,sessionConfig:()=>cfg,readState:n=>saved.get(n),saveState:(n,s)=>saved.set(n,s),setTimer:()=>({unref(){}}),clearTimer(){}});
+ const postedAt=started+M,robeAt=postedAt+220*M;
+ const session=api.attach({nome:'account',browser,probe:async()=>({ready:true,pending:false}),postingSchedule:()=>({postedAt,robeAt}),close:async()=>{closed=true;now+=M;browser.emit('disconnected');}});
+ await session.tick();now+=M;await session.tick();assert.equal(closed,false);
+ now=robeAt-40*M;await session.tick();assert.equal(closed,true);
+ assert.equal(saved.get('account').phase,'rest');assert.equal(saved.get('account').nextOpenAt,robeAt);
+ const restarted=create({clock:()=>now,random:()=>1,sessionConfig:()=>cfg,readState:n=>saved.get(n),saveState:(n,s)=>saved.set(n,s)});
+ assert.equal(restarted.mayOpen('account'),false);assert.equal(restarted.snapshot('account').nextOpenAt,robeAt);
+ now=robeAt;assert.equal(restarted.mayOpen('account'),true);
+});

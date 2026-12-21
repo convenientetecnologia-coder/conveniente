@@ -1681,6 +1681,11 @@
         </div>
 
         <div class="srv-cfg-panel" data-srv-cfg-panel="virtus">
+          <div class="form-row"><label>Sessão única na conexão normal</label>
+            <select id="srvSessionRhythmEnabled"><option value="0">Desativada</option><option value="1">Ativada</option></select>
+            <div class="muted" style="margin-top:6px;">Virtus e Robe compartilham o navegador e a aba principal. Atendimento pendente impede o descanso. A mudança de rede exige reabrir a conta.</div>
+          </div>
+          <div id="srvSessionRhythmFields"></div>
           <div class="form-row">
             <label>Virtus — Proxy</label>
             <select id="srvVirtusProxy"><option value="0">Não — conexão normal</option><option value="1">Sim — proxy por turnos</option></select>
@@ -1816,6 +1821,46 @@
       const virtusEngineEl = box.querySelector('#srvVirtusEngine');
       const cadastroProxyEl = box.querySelector('#srvCadastroProxy');
       const virtusProxyEl = box.querySelector('#srvVirtusProxy');
+      const sessionEnabledEl = box.querySelector('#srvSessionRhythmEnabled');
+      const sessionFields = {};
+      const sessionSpec = [
+        ['openMinMinutes','Sem postagem prevista — aberta no mínimo (min)',20],
+        ['openMaxMinutes','Sem postagem prevista — aberta no máximo (min)',40],
+        ['restMinMinutes','Descanso normal mínimo (min)',15],['restMaxMinutes','Descanso normal máximo (min)',30],
+        ['hotMinMinutes','Prorrogação por atendimento mínima (min)',40],['hotMaxMinutes','Prorrogação por atendimento máxima (min)',90],
+        ['restBeforeRobe','Descansar antes do próximo lote',true],
+        ['beforeRobeRestMinMinutes','Descanso antes do lote mínimo (min)',20],['beforeRobeRestMaxMinutes','Descanso antes do lote máximo (min)',40],
+        ['maxLinkedSessionMinutes','Maior cooldown para vincular o descanso ao lote (min)',360],
+        ['keepOpenBeforeRobeMinutes','Evitar fechar quando faltar até este tempo para postar (min)',30],
+        ['peakEnabled','Ativar horários de pico',false],['peakWindows','Faixas de pico no horário de São Paulo — uma por linha como 08:00-12:00',[]],
+        ['peakOpenMinMinutes','No pico — aberta no mínimo (min)',40],['peakOpenMaxMinutes','No pico — aberta no máximo (min)',60],
+        ['peakRestMinMinutes','No pico — descanso mínimo (min)',8],['peakRestMaxMinutes','No pico — descanso máximo (min)',15],
+        ['workStart','Início do período diurno','06:00'],['workEnd','Fim do período diurno','23:00'],
+        ['nightEnabled','Continuar atendimento noturno',true],
+        ['nightOpenMinMinutes','À noite — aberta no mínimo (min)',20],['nightOpenMaxMinutes','À noite — aberta no máximo (min)',40],
+        ['nightRestMinMinutes','À noite — descanso mínimo (min)',15],['nightRestMaxMinutes','À noite — descanso máximo (min)',30]
+      ];
+      for(const [key,label,value] of sessionSpec){
+        const row=document.createElement('div');row.className='form-row';
+        const caption=document.createElement('label');caption.textContent=label;row.append(caption);
+        const field=document.createElement(typeof value==='boolean'?'select':Array.isArray(value)?'textarea':'input');
+        field.id='srvSession_'+key;
+        if(typeof value==='boolean')for(const [v,t]of [['0','Não'],['1','Sim']]){const option=document.createElement('option');option.value=v;option.textContent=t;field.append(option);}
+        else if(!Array.isArray(value)){field.type=typeof value==='number'?'number':'time';if(typeof value==='number'){field.min='1';field.step='1';}}
+        row.append(field);box.querySelector('#srvSessionRhythmFields').append(row);sessionFields[key]=field;
+      }
+      const readSessionRhythm=()=>{
+        const result={enabled:sessionEnabledEl.value==='1'};
+        for(const [key,,fallback]of sessionSpec){
+          const value=sessionFields[key].value;
+          if(key==='peakWindows')result[key]=value.trim()?value.split(/\r?\n|;/).map(line=>{const parts=line.trim().match(/^(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})$/);if(!parts)throw Error('Faixa de pico inválida. Use 08:00-12:00, uma por linha.');return {start:parts[1],end:parts[2]};}):[];
+          else result[key]=typeof fallback==='boolean'?value==='1':typeof fallback==='number'?Number(value):value;
+        }
+        return result;
+      };
+      sessionEnabledEl.addEventListener('change',()=>{if(sessionEnabledEl.value==='1'){
+        cadastroProxyEl.value='0';virtusProxyEl.value='0';publishWithProxyEl.value='0';virtusEngineEl.value='delta';dailyModeEl.value='always_on_24h';
+      }});
       const countryIdEl = box.querySelector('#srvCountryId');
       const itemTitlesPackEl = box.querySelector('#srvItemTitlesPack');
       const useItemDescriptionInAdsEl = box.querySelector('#srvUseItemDescriptionInAds');
@@ -2109,6 +2154,10 @@
         }
         if (cadastroProxyEl) cadastroProxyEl.value = cfg.cadastro?.proxyEnabled === true ? '1' : '0';
         if (virtusProxyEl) virtusProxyEl.value = cfg.virtus?.proxyEnabled === true ? '1' : '0';
+        sessionEnabledEl.value=cfg.virtus?.sessionRhythm?.enabled===true?'1':'0';
+        for(const [key,,fallback]of sessionSpec){const value=cfg.virtus?.sessionRhythm?.[key]??fallback;
+          sessionFields[key].value=key==='peakWindows'?value.map(w=>w.start+'-'+w.end).join('\n'):typeof fallback==='boolean'?(value?'1':'0'):String(value);
+        }
         if (virtusEngineEl) virtusEngineEl.value = String(cfg.virtusEngine || 'delta') === 'delta' ? 'delta' : 'legacy';
         if (countryIdEl) {
           const cid = String((cfg.country && cfg.country.id) || 'br').trim().toLowerCase();
@@ -2550,7 +2599,7 @@
               })()
             },
             cadastro: { proxyEnabled: String(cadastroProxyEl?.value || '0') === '1' },
-            virtus: { proxyEnabled: String(virtusProxyEl?.value || '0') === '1' },
+            virtus: { proxyEnabled: String(virtusProxyEl?.value || '0') === '1', sessionRhythm:readSessionRhythm() },
             virtusEngine: String((virtusEngineEl && virtusEngineEl.value) || 'delta') === 'delta' ? 'delta' : 'legacy'
           };
           setBtnLoading(saveBtn, true, 'Salvando...');
