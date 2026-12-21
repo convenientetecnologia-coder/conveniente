@@ -118,6 +118,34 @@ test('an admission racing with begin persistence cannot mistake the current oper
  const starting=f.service.begin('a',r.roundId);await seen;
  assert.equal((await f.service.admit('a',cfg)).action,'busy');release();assert.equal((await starting).action,'started');
 });
+test('a paused balance survives a restart and consumes exactly the remaining confirmed slots',async()=>{
+ const cfg=robe({config_ritmo:{ativo:false}}),f=fixture({initial:{a:account()},values:[.9999,0]});
+ const r=await f.service.admit('a',cfg);assert.equal(r.count,10);await f.service.begin('a',r.roundId);
+ await f.service.checkpoint('a',r.roundId,3);await f.service.pause('a',r.roundId);
+ assert.equal(f.rows.get('a').robeCooldownUntil,0);
+ const reboot=f.restart('boot-b'),remaining=await reboot.admit('a',cfg);
+ assert.equal(remaining.count,7);assert.equal(remaining.completedCount,3);assert.equal(remaining.roundId,r.roundId);assert.equal(f.draws,1);
+ await reboot.begin('a',r.roundId);await reboot.checkpoint('a',r.roundId,10);
+ await reboot.complete('a',r.roundId,cfg);assert.equal(f.rows.get('a').robeRhythm.round,null);assert.equal(f.draws,2);
+});
+test('unconfirmed checkpoints and invalid pause ownership throw instead of authorizing a duplicate batch',async()=>{
+ const cfg=robe({config_ritmo:{ativo:false}}),f=fixture({initial:{a:account()},values:[0]});
+ const r=await f.service.admit('a',cfg);await f.service.begin('a',r.roundId);
+ await assert.rejects(f.service.checkpoint('a',r.roundId,4),/checkpoint_invalid/);
+ await assert.rejects(f.restart('other').checkpoint('a',r.roundId,1),/owner_changed/);
+ const update=f.store.update;f.store.update=async(name,patch)=>{patch(structuredClone(f.rows.get(name)));return undefined;};
+ await assert.rejects(f.service.checkpoint('a',r.roundId,1),/persistence_unconfirmed/);f.store.update=update;
+ assert.equal(f.rows.get('a').robeRhythm.round.completedCount,0);
+});
+test('a paused batch outside the posting window keeps its balance but redraws the normal cooldown',async()=>{
+ const cfg=robe({config_ritmo:{ativo:false}}),f=fixture({initial:{a:account()},values:[0,0]});
+ const r=await f.service.admit('a',cfg);await f.service.begin('a',r.roundId);await f.service.checkpoint('a',r.roundId,1);await f.service.pause('a',r.roundId);
+ f.time=Date.parse('2026-12-19T23:10:00-03:00');
+ const outside=await f.service.outside('a',cfg);assert.equal(outside.action,'outside');
+ assert.equal(f.rows.get('a').robeRhythm.round.remaining,2);assert.equal(f.rows.get('a').robeRhythm.round.state,'paused');
+ f.time=Date.parse('2026-12-20T08:00:00-03:00');
+ const resumed=await f.restart('boot-b').admit('a',cfg);assert.equal(resumed.count,2);assert.equal(resumed.roundId,r.roundId);
+});
 test('configuration validates partial updates, percentages, weekdays, and 24h Day-Off ceiling',()=>{
  for(const raw of [{dayoff_chance:0},{dayoff_chance:100},{modo_leve_dias_semana:[]},{modo_leve_dias_semana:['terça-feira','sabado']}])assert.deepEqual(rhythm.validationErrors(raw),[]);
  for(const raw of [{dayoff_chance:101},{pular_disparo_chance:-1},{modo_leve_chance_dias_normais:1.5},{dayoff_ativo:'true'},{dayoff_max_minutos:1560},{dayoff_min_minutos:1440,dayoff_max_minutos:1200},{modo_leve_dias_semana:['domingo','domingo']},{modo_leve_dias_semana:['feriado']},{typo:1},null,[]])assert(rhythm.validationErrors(raw).length,JSON.stringify(raw));

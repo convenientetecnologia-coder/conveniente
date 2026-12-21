@@ -25,11 +25,12 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
  function register({nome,browser}){
   const old=sessions.get(nome);if(old&&!old.closed&&old.browser===browser)return old;
   detach(nome);const s={browser,closed:false,busy:false,revision:0,settledAt:null,recoverAfter:0,recovered:false,verified:false,timer:null};sessions.set(nome,s);
-  s.handle={incoming:(at,key,messageId)=>api.incoming(nome,at,key,messageId),snapshot:()=>snapshot(nome),stop:()=>detach(nome,browser)};
+  s.handle={incoming:(at,key,messageId)=>api.incoming(nome,at,key,messageId),interaction:at=>api.interaction(nome,at),snapshot:()=>snapshot(nome),stop:()=>detach(nome,browser)};
   browser.__ctVirtusDirectSession=s.handle;s.onDisconnect=()=>detach(nome,browser);browser.once('disconnected',s.onDisconnect);return s;
  }
  const api={snapshot,
   hotActive:nome=>policy(nome).hotActive(),
+  interaction(nome,at=clock()){const changed=policy(nome).interaction(at);if(changed)persist(nome);return changed;},
   deferWork(nome,until){policy(nome).deferWork(until);persist(nome);},
   mayOpen(nome,{initial=false}={}){const p=policy(nome);if(snapshot(nome).phase==='new'&&initial){p.deferInitial();persist(nome);}return p.mayOpen();},
   resumeSoon(nome){const at=policy(nome).resumeSoon();persist(nome);return at;},
@@ -77,7 +78,8 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
      if(read?.ready!==true||typeof read.pending!=="boolean"){deferCheck();onEvent({nome,event:'direct_virtus_inbox_unconfirmed',reason:read?.reason||'not_ready'});return;}
      failures=0;routeFailures=0;s.recoverAfter=0;
      if(!s.verified){s.verified=true;onEvent({nome,event:'direct_virtus_route_checked',routeRecovered:s.recovered,pending:read.pending});}
-     if(read.pending){s.settledAt=null;nextCheck=clock()+15000;p.checked({ready:true,pending:true});persist(nome);return;}
+     if(read.pending){if(!s.pending)p.interaction(clock());s.pending=true;s.settledAt=null;nextCheck=clock()+15000;p.checked({ready:true,pending:true});persist(nome);return;}
+     s.pending=false;
      if(s.settledAt===null){s.settledAt=clock();return;}
      if(clock()-s.settledAt<15000)return;
      if(await isBusy()||s.closed||revision!==s.revision){s.settledAt=null;return;}

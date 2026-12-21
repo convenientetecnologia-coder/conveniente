@@ -17,7 +17,7 @@ test('loading, pending responses and busy work cannot be reported as a successfu
 test('an inbound during the cold settling period resets the streak and prevents closure',async()=>{
  const f=fixture();await f.handle.tick();f.advance(16000);f.api.incoming('account',f.now(),'thread');await f.handle.tick();assert.equal(f.closes(),0);assert.equal(f.api.snapshot('account').phase,'hot');
  f.advance(25*60000);await f.handle.tick();f.advance(16000);await f.handle.tick();assert.equal(f.closes(),0);
- f.advance(20*60000);await f.handle.tick();f.advance(16000);await f.handle.tick();assert.equal(f.closes(),1);assert.equal(f.api.snapshot('account').emptyStreak,1);
+ f.advance(40*60000);await f.handle.tick();f.advance(16000);await f.handle.tick();assert.equal(f.closes(),1);assert.equal(f.api.snapshot('account').emptyStreak,1);
 });
 test('healthy inbox does not leave Messenger before closing, even for a low random draw',async()=>{
  const f=fixture({random:.1});await f.handle.tick();f.advance(16000);await f.handle.tick();assert.equal(f.navs(),0);assert.equal(f.closes(),1);await f.handle.tick();assert.equal(f.closes(),1);assert.equal(f.navs(),0);

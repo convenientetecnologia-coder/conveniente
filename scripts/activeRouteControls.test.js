@@ -45,7 +45,7 @@ test('persistent route drift limits repeat navigation until an actual read; new 
  const browser=new EventEmitter();browser.isConnected=()=>true;
  let now=5000000,reads=false;const calls=[],events=[];
  const api=create({clock:()=>now,readState:()=>({}),saveState(){},setTimer:()=>({}),clearTimer(){},onEvent:e=>events.push(e)});
- const visit=api.attach({nome:'a',browser,probe:async()=>reads?{ready:true,pending:true}:{ready:false,needsRoute:true,reason:'messages_route_lost'},
+ const visit=api.attach({nome:'a',browser,routeLost:()=>!reads,probe:async()=>reads?{ready:true,pending:true}:{ready:false,needsRoute:true,reason:'messages_route_lost'},
   navigate:async()=>{calls.push(now);return {ok:true}},close:async()=>assert.fail('unexpected close')});
  for(let i=0;i<=8;i++){await visit.tick();now+=60000;}
  assert.deepEqual(calls.map(x=>(x-5000000)/60000),[0,2,6]);

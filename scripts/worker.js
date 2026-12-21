@@ -246,6 +246,7 @@ function directAccount(ctrl) {
 
 async function guardDirectWork(nome,ctrl,purpose) {
   if(!directAccount(ctrl))return {ok:true};
+  if(['publish','renew'].includes(purpose)&&directVirtusScheduler.hotActive(nome))return {ok:false,reason:'virtus_hot_session',retryAt:directVirtusScheduler.snapshot(nome).hotUntil};
   const {browser,virtus,deltaForcedVirtus}=ctrl;
   const navigation = browser.__ctVirtusNavigation;
   if (navigation?.active) {
@@ -10439,6 +10440,7 @@ async function robeIsAutoEnqueueEligible(nome, opts = {}) {
 
 async function robeAdmitRhythm(nome) {
   if (readDesiredHumanHoldFlag(nome)) return {action:'held',reason:'human_hold'};
+  if(directScheduleEnabled()&&directVirtusScheduler.hotActive(nome))return {action:'wait',reason:'virtus_hot_session',nextAt:directVirtusScheduler.snapshot(nome).hotUntil};
   try {
     const result = await require('./robeRhythm').admit(nome,getRuntimeServerConfig()?.robe,{store:manifestStore});
     if (result.changed && result.action !== 'post') {
@@ -11676,6 +11678,11 @@ async function startRobeDynamic(browser, nome, robePauseMs, workingNow, photoDel
     try { provisionAudit.append({ ts: Date.now(), event: 'dbg_startRobeDynamic_before_module_start', nome: String(nome || ''), hasStartRobe: !!(mod && typeof mod.startRobe === 'function') }); } catch {}
     // #endregion
     const res = await mod.startRobe(browser, nome, robePauseMs, workingNow, photoDeletePolicy);
+    if(res?.pausedForVirtus===true){
+      directVirtusScheduler.interaction(nome,Date.now());
+      robeArmNext(nome,directVirtusScheduler.snapshot(nome).hotUntil,'batch_customer_handoff');
+      provisionAudit.append({ts:Date.now(),event:'robe_batch_virtus_handoff',nome,roundId:res.roundId,remainingCount:res.remainingCount,reason:res.handoffReason,hotUntil:directVirtusScheduler.snapshot(nome).hotUntil});
+    }
     if (String(res?.reason || '').startsWith('posting_window_closed')) await restartExpiredRobeCooldownOutsideWindow(nome, { beforeStart: true });
     // #region agent log
     try { provisionAudit.append({ ts: Date.now(), event: 'dbg_startRobeDynamic_module_return', nome: String(nome || ''), ok: !!(res && res.ok), error: (res && res.error) ? String(res.error) : null }); } catch {}
@@ -12797,7 +12804,7 @@ function directRouteIdle(nome, browser, runner, {queued=false}={}) {
   return !_shuttingDown && directScheduleEnabled() && controllers.get(nome)?.browser===browser &&
     ctrl?.trabalhando===true && browser.isConnected?.() && !browser.__ctVirtusProxy && browser.__ctNetworkPurpose==='virtus' &&
     !ctrl.humanControl && !ctrl.configurando && !want?.humanHold && want?.active===true && want.virtus!=='off' &&
-    !isRobeBusy(nome) && !isOxyFaxinaHold(nome) && !accountHost.workPending(nome) && !browser.__ctVirtusNavigation?.active &&
+    !directVirtusScheduler.hotActive(nome) && !isRobeBusy(nome) && !isOxyFaxinaHold(nome) && !accountHost.workPending(nome) && !browser.__ctVirtusNavigation?.active &&
     !browser._sendLock?.active && !ctrl.mainPage?.__virtusDeltaReplyInFlight && !admitDeltaReply.pending(nome) &&
     !__deltaReplyIngressIdsByAccount.get(nome)?.size && !runner.hasReplyPending?.() &&
     !runner.isSweepPaused?.() && !sweepBusy && (runner.getQueueDepth?.()||0)<=(queued?1:0);
@@ -16251,6 +16258,10 @@ const handlers = {
     const boot = await __deltaAwaitHostBootReady();
     if (!boot.ready) return { ok: false, error: 'host_boot_not_ready' };
     if(require('./proxyOpenBatch').holds(nome))return {ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'};
+    if(String(nome||'').trim()&&String(thread_key||'').trim()){
+      const reaction=require('./virtusReplyCadence').eligibility(nome,thread_key);
+      if(!reaction.ready){directVirtusScheduler.interaction(nome,reaction.detectedAt);return {ok:false,status:'virtus_reaction_pending',error:'virtus_reaction_pending',retryAt:reaction.retryAt};}
+    }
     if(String(nome||'').trim()&&String(thread_key||'').trim()&&String(texto_resposta||'').trim())await wakeDirectForTask(String(nome).trim());
     return admitDeltaReply(nome,()=>priorityProfileAction(nome,'reply', async () => {
       if(require('./proxyOpenBatch').holds(nome))return {ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'};
@@ -30858,6 +30869,12 @@ async function __deltaAttachCdpEar(nome, page) {
         try {
           if (senderIdNormalized && accountUserIdNormalized && senderIdNormalized === accountUserIdNormalized) {
             try{ctrl.browser?.__ctVirtusProxy?.recordOutgoing({threadKey,text:texto,messageId:metaIds?.msgId,messageAt:metaTsMs})}catch{}
+            if (Number(metaTsMs)>Date.now()-60000 && Number(metaTsMs)<=Date.now()+5000) {
+              try {
+                require('./virtusReplyCadence').replied(nome,threadKey,{at:Number(metaTsMs)});
+                if (directScheduleEnabled()) directVirtusScheduler.interaction(nome,Date.now());
+              } catch { try{provisionAudit.append({ts:Date.now(),nome,event:'direct_reply_schedule_save_failed'});}catch{} }
+            }
             continue;
           }
           if (
@@ -30951,7 +30968,7 @@ async function __deltaAttachCdpEar(nome, page) {
         // insert/upsert mirrors can all pass the early network signal above.
         const noteDirectInbound = () => {
           if ((op === 'insertMessage' || op === 'upsertMessage') && !['outbound','outgoing','sent','self'].includes(directionNormalized)) {
-            require('./virtusReplyCadence').incoming(nome, threadKey, {id:dedupMetaId,at:Date.now()});
+            require('./virtusReplyCadence').incoming(nome, threadKey, {id:dedupMetaId,at:Date.now(),messageAt:Number(tsForWindow)});
           }
           if (ctrl.browser?.__ctVirtusProxy || ctrl.browser?.__ctNetworkPurpose !== 'virtus') return;
           if (op !== 'insertMessage' && op !== 'upsertMessage') return;

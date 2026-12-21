@@ -84,7 +84,7 @@ async function ensureField(page, field, { timeoutMs = 60000, allowNext = false, 
       if (!element) return false;
       const stable = await readiness.waitElement(page, element, { timeoutMs: Math.min(15000, remaining()), stableMs: 200, pollMs: 80 });
       if (!stable.ok) return false;
-      await cadence.pause(page, 250, 700, { clock, sleep: pause, deadlineAt: until });
+      await cadence.wait(page, 1200+Math.floor(Math.random()*1201), { clock, sleep: pause, deadlineAt: until });
       lease.assert(page);
       const current = await page.evaluate(inspect, field);
       if (current.fieldCount || current.busy || mode === 'expander' && current.expanded === 'open') return false;

@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const {restoreDirect,readDirect}=require('./virtusInboxRoute');
 const {inboxPending,create}=require('./virtusDirectScheduler');
 const {snapshot}=require('./virtusInboxReady');
-test('local Chrome: the dedicated tab returns to inbox, sees an unread row and confirms a settled idle state only after it clears',{timeout:45000},async()=>{
+test('local Chrome: unread discovery keeps the session hot even after the row clears, then permits a settled rest',{timeout:45000},async()=>{
  const browser=await require('puppeteer').launch({headless:true,executablePath:require('./fileStore').findChromeStablePath(),args:['--disable-background-networking']});
  try {
   const page=(await browser.pages())[0], hits=[];
@@ -30,6 +30,9 @@ test('local Chrome: the dedicated tab returns to inbox, sees an unread row and c
   assert.equal(events.filter(x=>x.event==='direct_virtus_route_checked'&&x.pending&&x.routeRecovered).length,1);
   await page.evaluate(()=>document.getElementById('unread').remove());
   time+=16000;await visit.tick();assert.equal(closes,0);
+  time+=16000;await visit.tick();assert.equal(closes,0);
+  assert.equal(scheduler.hotActive('fixture'),true);
+  time=scheduler.snapshot('fixture').hotUntil;await visit.tick();assert.equal(closes,0);
   time+=16000;await visit.tick();assert.equal(closes,1);
   assert.equal((await browser.pages()).length,1);
   assert.deepEqual(hits,['/','/messages/']);

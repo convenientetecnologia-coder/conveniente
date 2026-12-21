@@ -88,7 +88,7 @@ function assertProxyCapability(plan, count) {
 
 // Sequential execution is mandatory: a failed/unknown publication never
 // authorizes another click. The caller owns one browser/lease for this turn.
-async function executeBatch({ count, publish, between = async () => {}, shouldStop = async () => null, onEvent = () => {} }) {
+async function executeBatch({ count, publish, between = async () => {}, shouldStop = async () => null, afterConfirmed = async () => null, onEvent = () => {} }) {
   const results = [];
   let reason = 'completed';
   try {
@@ -106,6 +106,8 @@ async function executeBatch({ count, publish, between = async () => {}, shouldSt
     if (result?.ok !== true || result?.published !== true || result?.batchStop) {
       reason = result?.batchStop || result?.error || result?.reason || 'publication_unconfirmed'; break;
     }
+    const yieldReason=await afterConfirmed({index,result,completedCount:results.length,remaining:count-results.length});
+    if(yieldReason&&index<count-1){reason=yieldReason;break;}
   }
   } catch (error) {
     error.batchSummary = { requested: count, publishedCount: results.filter(r => r?.published === true).length };

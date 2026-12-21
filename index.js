@@ -2779,6 +2779,10 @@ async function __edgeDispatchDeltaReplySend(rec, cmdId) {
       { timeoutMs: 180000 }
     );
     const workerStatus = String((r && r.status) || '').trim().toLowerCase();
+    if(workerStatus==='virtus_reaction_pending'&&Number.isFinite(r.retryAt)&&r.retryAt>Date.now()&&r.retryAt<=Date.now()+20*60*1000){
+      if(!__edgeRequeueDeltaReplyRecordSync(rec,{cmdId,reason:'virtus_reaction_pending',error:'virtus_reaction_pending',burnRetry:false,notBefore:r.retryAt}))throw Error('virtus_reaction_persistence_failed');
+      __edgeScheduleDeltaReplyPumpRetry();return;
+    }
     if(workerStatus==='canceled_final_collect'||r?.ok!==true&&require('./scripts/deltaFinalCollectState').blocked(accountNome,threadKey,Number(rec.issued_at)||require('./scripts/deltaFinalCollectState').issuedAt(rec.client_message_id||rec.id))){
       require('./scripts/virtusDeliveryLedger').cancel({account:accountNome,id:String(rec.client_message_id||rec.id)});
       __edgeWriteAckSync(cmdId,{ok:true,status:'canceled_final_collect',sent_to_facebook:false});return;

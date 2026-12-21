@@ -681,10 +681,12 @@ async function humanPause(bucket, label, page = null) {
   return ms;
 }
 
-async function humanReactionDelay(fromNetworkLead, page = null, {account,thread} = {}) {
+async function humanReactionDelay(fromNetworkLead, page = null, {account,thread,beforeQueue=false} = {}) {
   return require('./virtusReplyCadence').wait(account || page?.browser?.()?._convenienteNome,thread || 'pending',page,{
     signal:page?.browser?.()?.__ctVirtusCadenceController?.signal,
-    guard:()=>{if(page?.__virtusDeltaHumanHold)throw Error('virtus_human_hold');require('./interactionLease').assert(page);},
+    guard:()=>{if(page?.__virtusDeltaHumanHold)throw Error('virtus_human_hold');
+      if(beforeQueue)require('./accountRateLimitGuard').assert(page);
+      else require('./interactionLease').assert(page);},
     onEvent:row=>{try{require('./provisionAudit').append({ts:Date.now(),nome:account,event:row.event,...row});}catch{}}
   });
 }
@@ -5140,6 +5142,12 @@ async function sendReplyFlow({ page, threadKey, textoResposta, clientMessageId =
 
     // A cleared composer is not confirmation: require correlated server evidence first.
     if(page.browser().__ctVirtusProxy)await page.browser().__ctVirtusProxy.confirmSend();
+    // Preserve the established delivery checks. This scheduling state is not a
+    // new delivery assertion; the worker separately observes server outbound.
+    try {
+      require('./virtusReplyCadence').replied(forensicAccountLogin || page.browser()._convenienteNome,t);
+      page.browser().__ctVirtusDirectSession?.interaction?.(Date.now());
+    } catch { logInfo('[virtusDelta][reply] delivery_observed_schedule_save_failed'); }
     // Metadata collection cannot postpone delivery verification.
     if (!canUseOpenLineFastPath || fromNetworkLead || typeof onItemLink === "function") {
       const handsPath = !fromNetworkLead;
@@ -8636,6 +8644,8 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
     known_city_source,
     known_item_link,
   } = {}) => {
+    const reaction=require('./virtusReplyCadence').eligibility(ACCOUNT_LOGIN,thread_key);
+    if(!reaction.ready)return Promise.resolve({ok:false,status:'virtus_reaction_pending',error:'virtus_reaction_pending',retryAt:reaction.retryAt});
     return enqueue(async () => {
       let ranHeavy = false;
       try {
@@ -8744,7 +8754,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
   };
 
   const enqueueDeltaGreetingFlow = ({ thread_key, mensagens_cliente }) => {
-    return enqueue(async () => {
+    return humanReactionDelay(false,page,{account:ACCOUNT_LOGIN,thread:thread_key,beforeQueue:true}).then(()=>enqueue(async () => {
       let out = null;
       try {
         out = await sendDeltaGreetingNow({
@@ -8766,7 +8776,7 @@ async function startVirtusDeltaWorkerRuntime(browser, nome, cfg = {}) {
       } finally {
         try { await faxinaAposCicloPesado("delta_greeting"); } catch (_) {}
       }
-    },'reply');
+    },'reply'));
   };
 
   return {

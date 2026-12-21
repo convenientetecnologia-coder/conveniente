@@ -2,7 +2,7 @@
 const test = require('node:test'), assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs');
 const source = fs.readFileSync(require.resolve('./robe'), 'utf8'), policy = require('./robeBatchPolicy');
 const start = source.indexOf('async function startRobe('), end = source.indexOf('async function startRobeItem(', start);
-function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = false, quarantineAfter = -1, baseCount = 4, light = false, flags = {ativo:false}, random = () => 0 } = {}) {
+function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = false, quarantineAfter = -1, baseCount = 4, light = false, flags = {ativo:false}, random = () => 0, pendingAfter=-1, unknownInbox=false } = {}) {
   const events = [], calls = [], counters = { open: 0, close: 0, cooldown: 0, pause: 0 };
   const manifest = { fp: {}, cookies: [], accountFlags: {} }, browser = { isConnected: () => true }, page = { isClosed: () => false };
   if (quarantined) manifest.robeRateLimitedUntil = Date.now() + require('./robeRateLimit').PAUSE_MS;
@@ -13,7 +13,8 @@ function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = fals
   const store = { read:async()=>manifest,update:async(_name,action)=>{const before=Number(manifest.robeCooldownUntil)||0;action(manifest);if(manifest.robeCooldownUntil>before)counters.cooldown++;return manifest;} };
   const rhythm = require('./robeRhythm').createRhythm({store,clock:()=>when,random,onEvent() {}});
   const active = new Set();
-  const rail = { browser, operationSnapshot: () => ({ healthy: true, batchSize: count }), beginPublication: i => events.push(['begin', i]), destroy: async () => { counters.close++; } };
+  let currentBatchSize=count;
+  const rail = { browser, operationSnapshot: () => ({ healthy: true, batchSize: currentBatchSize }), beginPublication: i => events.push(['begin', i]), destroy: async () => { counters.close++; } };
   const run = vm.runInNewContext(source.slice(start, end) + '\nstartRobe', {
     batchPolicy: { ...policy, windowOpen: c => policy.windowOpen(c, Date.parse('2026-12-19T03:00:00-03:00')) }, activeBatches: active,
     serverConfig: { readServerConfigEffective: () => ({ robe: cfg }) }, Date:{now:()=>when}, Math, sleep: async () => {},
@@ -30,15 +31,17 @@ function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = fals
       if (name === './robeWindowCooldown') return {reschedule:(account,options)=>require('./robeWindowCooldown').reschedule(account,{...options,clock:()=>when,random:()=>0,onEvent(){}})};
       if (name === './robeRateLimit') return require('./robeRateLimit');
       if (name === './mobilePublishProxy') return { readSettings: () => ({ enabled: true }) };
-      if (name === './robeRail') return { openRobeRail: async options => { counters.open++; assert.equal(options.batchSize, count); return rail; } };
+      if (name === './robeRail') return { openRobeRail: async options => { counters.open++; assert.equal(options.batchSize,manifest.robeRhythm.round.remaining||count);currentBatchSize=options.batchSize;return rail; } };
       if (name === './marketplaceIdentityState') return { holdUntil: () => 0 };
       if (name === './accountSecurityGate') return { fromFlags: () => null };
       if (name === './fileStore') return { desiredPath: 'fixture', readJsonSafe: () => ({ perfis: { account: { active: true } } }) };
-      if (name === './uiCadence') return { pause: async same => { assert.equal(same, page); counters.pause++; } };
+      if (name === './uiCadence') return { wait: async same => { assert.equal(same, page); counters.pause++; } };
+      if (name === './robeBatchInboxProbe') return {probe:async()=>({known:!unknownInbox,pending:unknownInbox||calls.length===pendingAfter+1})};
+      if (name === './virtusReplyCadence') return {hasPending:()=>false};
       throw Error(name);
-    }
+    },jitter:()=>2500
   });
-  return { run: () => run(browser, 'account', 3600000, []), calls, counters, active, events };
+  return { run: () => run(browser, 'account', 3600000, []), calls, counters, active, events,manifest };
 }
 test('actual Robe wrapper holds exactly one browser/rail for four confirmed items and applies cooldown once at the end', async () => {
   const f = fixture(), r = await f.run();
@@ -83,4 +86,18 @@ test('Day-Off and skip never acquire a proxy or open the posting form',async()=>
   const f=fixture({flags}),r=await f.run();assert.equal(r.skipped,true);assert.equal(r.published,false);
   assert.equal(f.counters.open,0);assert.equal(f.calls.length,0);assert.equal(f.counters.cooldown,1);
  }
+});
+
+test('a customer message pauses only after confirmation, saves the balance and releases 5G without drawing cooldown',async()=>{
+ const f=fixture({pendingAfter:0}),first=await f.run();
+ assert.equal(first.publishedCount,1);assert.equal(first.pausedForVirtus,true);assert.equal(first.remainingCount,3);
+ assert.equal(f.manifest.robeRhythm.round.state,'paused');assert.equal(f.manifest.robeRhythm.round.completedCount,1);
+ assert.equal(f.counters.cooldown,0);assert.equal(f.counters.close,1);assert.equal(f.active.size,0);
+ const resumed=await f.run();
+ assert.equal(resumed.publishedCount,3);assert.equal(resumed.complete,true);assert.equal(f.calls.length,4);
+ assert.equal(f.counters.cooldown,1);assert.equal(f.counters.open,2);assert.equal(f.counters.close,2);
+});
+test('an unconfirmed inbox cannot be silently treated as no customer waiting',async()=>{
+ const f=fixture({unknownInbox:true}),r=await f.run();
+ assert.equal(r.pausedForVirtus,true);assert.equal(r.handoffReason,'inbox_probe_unconfirmed');assert.equal(f.calls.length,1);assert.equal(f.counters.cooldown,0);
 });

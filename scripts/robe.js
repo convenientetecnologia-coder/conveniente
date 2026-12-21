@@ -254,11 +254,11 @@ const sleep = (ms) => new Promise(r => setTimeout(r, toHumanPauseMs(ms)));
 const jitter = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
 
 // Humanização da criação do classificado:
-// distribui budget (30..90s por padrão) em 8 timers ANTES das ações do formulário.
+// Readiness and typing already consume time; do not add eight dead waits on top.
 const ROBE_POST_HUMANIZE_ENABLED = String(process.env.ROBE_POST_HUMANIZE_ENABLED || '1').trim() !== '0';
-const ROBE_POST_COMPOSE_MIN_MS = Math.max(8_000, parseInt(process.env.ROBE_POST_COMPOSE_MIN_MS || '30000', 10) || 30000);
-const ROBE_POST_COMPOSE_MAX_MS = Math.max(ROBE_POST_COMPOSE_MIN_MS, parseInt(process.env.ROBE_POST_COMPOSE_MAX_MS || '90000', 10) || 90000);
-const ROBE_POST_PHASE_MIN_MS = Math.max(4000, parseInt(process.env.ROBE_POST_PHASE_MIN_MS || '4000', 10) || 4000);
+const ROBE_POST_COMPOSE_MIN_MS = Math.max(8_000, parseInt(process.env.ROBE_POST_COMPOSE_MIN_MS || '20000', 10) || 20000);
+const ROBE_POST_COMPOSE_MAX_MS = Math.max(ROBE_POST_COMPOSE_MIN_MS, parseInt(process.env.ROBE_POST_COMPOSE_MAX_MS || '40000', 10) || 40000);
+const ROBE_POST_PHASE_MIN_MS = Math.max(2000, parseInt(process.env.ROBE_POST_PHASE_MIN_MS || '2000', 10) || 2000);
 const ROBE_TITLE_TYPE_DELAY_MIN_MS = Math.max(20, parseInt(process.env.ROBE_TITLE_TYPE_DELAY_MIN_MS || '45', 10) || 45);
 const ROBE_TITLE_TYPE_DELAY_MAX_MS = Math.max(ROBE_TITLE_TYPE_DELAY_MIN_MS, parseInt(process.env.ROBE_TITLE_TYPE_DELAY_MAX_MS || '125', 10) || 125);
 const ROBE_PRICE_TYPE_DELAY_MIN_MS = Math.max(12, parseInt(process.env.ROBE_PRICE_TYPE_DELAY_MIN_MS || '35', 10) || 35);
@@ -313,6 +313,8 @@ function createComposeTimingPlan() {
     enabled: true,
     totalTargetMs: total,
     slots,
+    creditElapsed: true,
+    pacedTargetMs: 0,
     startedAt: 0
   };
 }
@@ -350,13 +352,16 @@ async function waitBeforeComposeAction(plan, phase, { nome = '', attId = '', pag
     await require('./uiCadence').pause(page, 250, 700);
     return;
   }
-  const plannedMs = Math.max(4000, Number((plan.slots && plan.slots[phase]) || 0));
+  const plannedMs = Math.max(plan.creditElapsed ? 2000 : 4000, Number((plan.slots && plan.slots[phase]) || 0));
+  const elapsedMs=plan.startedAt?Math.max(0,Date.now()-plan.startedAt):0;
+  if(plan.creditElapsed)plan.pacedTargetMs=(plan.pacedTargetMs||0)+plannedMs;
+  const neededMs=plan.creditElapsed?Math.max(0,plan.pacedTargetMs-elapsedMs):plannedMs;
   // Mandatory pacing keeps a reserve for typing and publication checks.
   // Never extend the connection authority's deadline or skip the pause.
   const reserveMs = phase === 'before_publish' ? 40000 : 90000;
-  const availableMs = page ? require('./interactionBudget').timeout(page, plannedMs + reserveMs) : plannedMs + reserveMs;
-  const waitMs = Math.min(plannedMs, Math.max(0, availableMs - reserveMs));
-  if (waitMs < 4000) {
+  const availableMs = page ? require('./interactionBudget').timeout(page, neededMs + reserveMs) : neededMs + reserveMs;
+  const waitMs = Math.min(neededMs, Math.max(0, availableMs - reserveMs));
+  if (waitMs < neededMs) {
     try { stepLog.appendJSONL(nome || 'system', 'robe', { attempt: attId || undefined,
       step: 'compose_pacing_budget', phase, plannedMs, reserveMs, reason: 'insufficient_paced_action_budget' }); } catch {}
     throw Object.assign(Error('ui_cadence_budget_insufficient'), { code: 'ui_cadence_budget_insufficient' });
@@ -4500,7 +4505,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
   if (admission.action !== 'post') return { ok:false,skipped:true,reason:`rhythm_${admission.reason || admission.action}`,published:false,nextAt:admission.nextAt };
   const count = admission.count;
   const batchId = stepLog.attemptId();
-  let rail = null, rhythmStarted = false, outcome = null;
+  let rail = null, rhythmStarted = false, rhythmPaused = false, outcome = null;
   const context = { accountBrowser: browser, rail: null, routing: { cities: [] }, page: null, deadlineAt: Infinity };
   const emit = row => stepLog.appendJSONL(nome, 'robe', { batchId, ...row });
   if (activeBatches.has(nome)) return { ok: false, skipped: true, reason: 'batch_already_active', published: false };
@@ -4521,7 +4526,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     const begun = await rhythm.begin(nome,admission.roundId,{store:manifestStore});
     if (begun.action !== 'started') return {ok:false,skipped:true,reason:'rhythm_round_changed',published:false};
     rhythmStarted = true;
-    emit({ step: 'robe_batch_start', target: count, baseCount:admission.baseCount, light:admission.light, roundId:admission.roundId, budgetMs: context.deadlineAt - Date.now(), proxy: !!rail });
+    emit({ step: 'robe_batch_start', target: count, resumed:admission.resumed===true, completedBefore:admission.completedCount||0, baseCount:admission.baseCount, light:admission.light, roundId:admission.roundId, budgetMs: context.deadlineAt - Date.now(), proxy: !!rail });
     const result = await batchPolicy.executeBatch({
       count, onEvent: emit,
       shouldStop: async () => {
@@ -4539,7 +4544,27 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         return null;
       },
       between: async () => {
-        if (context.page && !context.page.isClosed?.()) await require('./uiCadence').pause(context.page, 2500, 5000);
+        if (context.page && !context.page.isClosed?.()) await require('./uiCadence').wait(context.page, jitter(2500,5000));
+      },
+      afterConfirmed: async ({completedCount,remaining}) => {
+        await rhythm.checkpoint(nome,admission.roundId,(admission.completedCount||0)+completedCount,{store:manifestStore});
+        if(!remaining)return null;
+        const current=await manifestStore.read(nome);
+        if(require('./robeRateLimit').until(current))return 'rate_limited';
+        if(require('./marketplaceIdentityState').holdUntil(current||{})>Date.now())return 'identity_review_24h';
+        if(require('./accountSecurityGate').fromFlags(current?.accountFlags))return 'account_security';
+        const observe=()=>require('./robeBatchInboxProbe').probe({browser,account:nome,deadlineAt:Math.min(context.deadlineAt,Date.now()+60000),onEvent:emit});
+        const inbox=require('./virtusReplyCadence').hasPending(nome)
+          ?{known:true,pending:true,reason:'reply_pending_local'}
+          :context.deadlineAt-Date.now()<30000?{known:false,pending:true,reason:'inbox_probe_budget'}
+          :rail?.withStage?await rail.withStage('virtus',observe):await observe();
+        if(inbox.pending||!inbox.known){
+          context.handoffReason=inbox.known?'customer_message_pending':'inbox_probe_unconfirmed';
+          await rhythm.pause(nome,admission.roundId,{reason:context.handoffReason},{store:manifestStore});
+          rhythmPaused=true;
+          return 'virtus_handoff';
+        }
+        return null;
       },
       publish: async ({ index, last }) => {
         rail?.beginPublication(index + 1);
@@ -4551,11 +4576,12 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       }
     });
     emit({ step: 'robe_batch_done', target: count, publishedCount: result.publishedCount, partial: result.partial, reason: result.reason });
+    if(rhythmPaused){result.pausedForVirtus=true;result.remainingCount=count-result.publishedCount;result.roundId=admission.roundId;result.handoffReason=context.handoffReason;}
     outcome = result;
     return result;
   } finally {
     try {
-      if (rhythmStarted) {
+      if (rhythmStarted && !rhythmPaused) {
         await rhythm.complete(nome,admission.roundId,serverConfig.readServerConfigEffective().robe,
           {publishedCount:outcome?.publishedCount ?? null,reason:outcome?.reason || 'interrupted'},{store:manifestStore});
       }
@@ -5339,7 +5365,8 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
     }
 
     const publishedAt = Date.now();
-    stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'publish_ok', publishedAt });
+    stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'publish_ok', publishedAt,
+      formElapsedMs:composePlan?.startedAt?publishedAt-composePlan.startedAt:null,softTargetMinMs:150000,softTargetMaxMs:210000 });
     if (batch) {
       // Publication has its own 20-minute watchdog. Confirmed post phases use
       // their existing long ceilings inside the separately authorized batch.
@@ -5471,7 +5498,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
       // A confirmed item returns to the seller screen before the next form.
       const seller = require('./marketplaceSellerSession');
       if (!seller.sellingUrl(page.url())) {
-        await require('./uiCadence').pause(page, 1500, 2500);
+        await require('./uiCadence').wait(page, jitter(1500,2500));
         await page.goto('https://www.facebook.com/marketplace/you/selling', { waitUntil: 'domcontentloaded', timeout: 120000 });
       }
       try { stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'listing_click_history_observed', ...await listingHistory.refreshFromPage(page, nome) }); }

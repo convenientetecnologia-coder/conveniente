@@ -9,12 +9,12 @@ const { create } = require('./virtusDirectScheduler');
 const minute = 60000, day = 1440 * minute;
 const at = hm => Date.parse('2026-12-15T' + hm + ':00-03:00');
 
-test('local São Paulo bands use exact endpoints, including the unconfigured 07h hour', () => {
+test('local São Paulo bands use exact endpoints, including 06h and 22h boundaries', () => {
   const dawn = [[30,55],[80,130],[140,210]], previous = [[15,30],[45,75],[90,140]];
-  const business = [[10,22],[28,50],[55,85]], evening = [[15,30],[40,65],[75,115]];
+  const business = [[8,16],[8,16],[8,16]], evening = [[15,30],[40,65],[75,115]];
   for (const [time, ranges] of Object.entries({
-    '00:00':dawn, '06:59':dawn, '07:00':previous, '07:59':previous,
-    '08:00':business, '19:59':business, '20:00':evening, '22:59':evening, '23:59':evening
+    '00:00':dawn, '05:59':dawn, '06:00':business, '07:59':business,
+    '08:00':business, '19:59':business, '20:00':business, '22:00':evening, '23:59':evening
   })) for (let streak=0;streak<4;streak++) for (const edge of [0,1]) {
     const now=at(time);
     const p=new Policy({clock:()=>now, random:()=>edge, state:{version:1,emptyStreak:streak}});
@@ -28,9 +28,9 @@ test('two unique messages extend the actual hot window and cap cold visits durin
     let now=at('12:00');
     const p=new Policy({clock:()=>now,random:()=>edge});
     assert.ok(p.incoming(now,'thread','one'));
-    assert.equal(p.snapshot().hotUntil-now,(edge?90:45)*minute);
+    assert.equal(p.snapshot().hotUntil-now,(edge?60:45)*minute);
     assert.ok(p.incoming(now,'thread','two'));
-    assert.equal(p.snapshot().hotUntil-now,(edge?100:60)*minute);
+    assert.equal(p.snapshot().hotUntil-now,(edge?60:45)*minute);
     assert.equal(p.snapshot().inboundCount24h,2);
     const end=p.snapshot().hotUntil;
     now=end-1;
@@ -38,7 +38,7 @@ test('two unique messages extend the actual hot window and cap cold visits durin
     assert.equal(p.checked({ready:true}).close,false);
     now=end;
     assert.equal(p.hotActive(),false);
-    for (const delay of edge?[22,40,40]:[10,28,40]) {
+    for (const delay of edge?[16,16,16]:[8,8,8]) {
       p.opened();
       assert.equal(p.checked({ready:true}).nextOpenAt-now, delay*minute);
       now=p.snapshot().nextOpenAt;
@@ -52,18 +52,18 @@ test('a priority window survives a restart, renews on a new message and still cl
   const p=new Policy(options);
   p.incoming(now,'t','1');
   now+=minute;p.incoming(now,'t','2');
-  now+=49*minute;
+  now+=39*minute;
   const restored=new Policy({...options,state:p.serialize()});
   restored.opened();assert.ok(restored.hotActive());
   assert.equal(restored.incoming(now,'t','2'),false);
   restored.incoming(now,'t','3');
-  assert.equal(restored.snapshot().hotUntil,now+60*minute);
-  now+=60*minute;
+  assert.equal(restored.snapshot().hotUntil,now+45*minute);
+  now+=45*minute;
   assert.ok(restored.checked({ready:true}).close);
 });
 
-test('priority ends at 23h and old received messages count without reopening a hot window', () => {
-  for(const [time, max] of [['08:00',40],['19:59',40],['20:00',40],['22:59',40],['23:00',115],['01:00',210]]) {
+test('old received messages count without reopening a hot window outside 06–22', () => {
+  for(const [time, max] of [['22:00',40],['22:59',40],['23:00',115],['01:00',210]]) {
     const now=at(time);
     const p=new Policy({clock:()=>now,random:()=>1,state:{version:1,emptyStreak:2}});
     for (const i of [91,92]) assert.equal(p.incoming(now-i*minute,'thread','id-'+i),false);
@@ -73,11 +73,12 @@ test('priority ends at 23h and old received messages count without reopening a h
   }
 });
 
-test('a rest scheduled before 08h cannot leave a priority account overdue all morning',()=>{
-  const now=at('06:59');
+test('a rest scheduled before 06h cannot leave a priority account overdue all morning',()=>{
+  let now=at('05:59');
   const p=new Policy({clock:()=>now,random:()=>1,state:{version:1,emptyStreak:2}});
   p.incoming(now-91*minute,'a');p.incoming(now-92*minute,'b');
-  assert.equal(p.checked({ready:true}).nextOpenAt,at('08:40'));
+  p.checked({ready:true});now=at('06:00');
+  assert.equal(p.snapshot().nextOpenAt,at('06:15'));
 });
 
 test('pending inbox, future, legacy lastInboundAt, replays and messages at the 24h cutoff never inflate the count',()=>{

@@ -69,6 +69,10 @@ function createRhythm({ store: suppliedStore, clock = Date.now, random = Math.ra
     if (blocked) return { action:'held',reason:blocked };
     if (Number(m.robeCooldownUntil)>now || Number(m.robeCooldownRemainingMs)>0) return { action:'wait',nextAt:Number(m.robeCooldownUntil)||0 };
     const round = m.robeRhythm?.round;
+    if (round?.state==='paused' && Number.isSafeInteger(round.remaining) && round.remaining>0 && round.remaining<=round.count) {
+      if(!batch.windowOpen(robe,now))return null;
+      return {action:'post',roundId:round.id,count:round.remaining,baseCount:round.baseCount,light:round.light,reused:true,resumed:true,completedCount:round.completedCount||0};
+    }
     if (round?.state==='running') return round.owner===owner && activeRounds.has(`${owner}:${round.id}`) ? { action:'busy' } : null;
     if (!batch.windowOpen(robe,now)) return null;
     if (round?.state==='ready' && round.dueAt===(Number(m.robeCooldownUntil)||0) && Number.isSafeInteger(round.count) && round.count>=1 && round.count<=batch.MAX_BATCH_SIZE) {
@@ -105,6 +109,12 @@ function createRhythm({ store: suppliedStore, clock = Date.now, random = Math.ra
       const again=peek(m,robe,now,{outsideOnly}); if(again)return again;
       const r=settings(robe), prior=m.robeRhythm?.round;
       if(prior?.state==='running') return saveNext(m,nextCooldown(robe,now,random),'recovery',now,{roundId:prior.id});
+      if(prior?.state==='paused'&&!batch.windowOpen(robe,now)){
+        const next=nextCooldown(robe,now,random),row=event('outside',next,now,{preservedRoundId:prior.id});
+        m.robeCooldownUntil=next.nextAt;m.robeCooldownRemainingMs=0;
+        m.robeRhythm={...m.robeRhythm,revision:id(),proxima_rodada_leve:next.light,lastEvent:row};
+        return {action:'outside',changed:true,nextAt:next.nextAt,light:next.light,roundId:prior.id,row};
+      }
       if(!batch.windowOpen(robe,now)) return saveNext(m,nextCooldown(robe,now,random),'outside',now);
       if(r.ativo && r.dayoff_ativo && wins(r.dayoff_chance,random)) {
         const minutes=draw(r.dayoff_min_minutos,r.dayoff_max_minutos,random);
@@ -124,7 +134,8 @@ function createRhythm({ store: suppliedStore, clock = Date.now, random = Math.ra
     activeRounds.add(key);
     try { const result = await mutate(account,(m,now)=>{
       const round=m.robeRhythm?.round;
-      if(round?.id!==roundId || round.state!=='ready') return {action:'busy',changed:false};
+      if(round?.id!==roundId || !['ready','paused'].includes(round.state)) return {action:'busy',changed:false};
+      if(round.state==='ready'){round.completedCount=0;round.remaining=round.count;}
       round.state='running';round.owner=owner;round.startedAt=now;m.robeRhythm.revision=id();
       return {action:'started',changed:true,roundId,row:{step:'robe_rhythm_started',roundId,count:round.count,light:round.light,at:now}};
     });
@@ -139,10 +150,29 @@ function createRhythm({ store: suppliedStore, clock = Date.now, random = Math.ra
       return saveNext(m,nextCooldown(robe,now,random),round.light?'light':'normal',now,{...details,roundId,baseCount:round.baseCount,count:round.count});
     }); } finally { activeRounds.delete(`${owner}:${roundId}`); }
   }
-  return { admit,begin,complete,outside:(account,robe)=>admit(account,robe,{outsideOnly:true}) };
+  async function checkpoint(account,roundId,completedCount) {
+    return mutate(account,(m,now)=>{
+      const round=m.robeRhythm?.round;
+      if(round?.id!==roundId||round.state!=='running'||round.owner!==owner)throw Error('robe_batch_checkpoint_owner_changed');
+      if(!Number.isSafeInteger(completedCount)||completedCount<round.completedCount||completedCount>round.count)throw Error('robe_batch_checkpoint_invalid');
+      round.completedCount=completedCount;round.remaining=round.count-completedCount;m.robeRhythm.revision=id();
+      return {action:'checkpoint',changed:true,roundId,row:{step:'robe_batch_checkpoint',roundId,completedCount,remaining:round.remaining,at:now}};
+    });
+  }
+  async function pause(account,roundId,details={}) {
+    try{return await mutate(account,(m,now)=>{
+      const round=m.robeRhythm?.round;
+      if(round?.id!==roundId||round.state!=='running'||round.owner!==owner||!(round.remaining>0))throw Error('robe_batch_pause_invalid');
+      round.state='paused';round.pausedAt=now;round.pauseReason=String(details.reason||'customer_message_pending');
+      delete round.owner;m.robeRhythm.revision=id();
+      return {action:'paused',changed:true,roundId,remaining:round.remaining,row:{step:'robe_batch_paused',roundId,completedCount:round.completedCount,remaining:round.remaining,reason:round.pauseReason,at:now}};
+    });}finally{activeRounds.delete(`${owner}:${roundId}`);}
+  }
+  return { admit,begin,complete,checkpoint,pause,outside:(account,robe)=>admit(account,robe,{outsideOnly:true}) };
 }
 const runtime=createRhythm();
 const instance=options=>options?createRhythm(options):runtime;
 module.exports={DEFAULTS,DAYS,weekday,settings,validationErrors,nextCooldown,ownsCooldown,createRhythm,
   admit:(a,c,o)=>instance(o).admit(a,c),outside:(a,c,o)=>instance(o).outside(a,c),
-  begin:(a,id,o)=>instance(o).begin(a,id),complete:(a,id,c,details,o)=>instance(o).complete(a,id,c,details)};
+  begin:(a,id,o)=>instance(o).begin(a,id),complete:(a,id,c,details,o)=>instance(o).complete(a,id,c,details),
+  checkpoint:(a,id,n,o)=>instance(o).checkpoint(a,id,n),pause:(a,id,details,o)=>instance(o).pause(a,id,details)};
