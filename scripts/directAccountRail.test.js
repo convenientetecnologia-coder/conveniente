@@ -26,3 +26,17 @@ test('direct installation refuses a proxy process and refuses mixing another acc
  const b=new EventEmitter();b.__ctVirtusProxy={};assert.throws(()=>require('./accountDirectSession').install(b,'a',{config:{virtus:{sessionRhythm:{enabled:true}}}}),/requires_direct_browser/);
  const f=fixture();assert.throws(()=>require('./accountDirectSession').install(f.browser,'other',{config:{virtus:{sessionRhythm:{enabled:true}}}}),/account_mismatch/);
 });
+test('actual Robe publication branch never classifies a direct confirmation failure as unavailable proxy',async()=>{
+ const vm=require('node:vm'),source=fs.readFileSync(path.join(__dirname,'robe.js'),'utf8');
+ const start=source.indexOf('  if (rail && flowRes && flowRes.publishClicked'),end=source.indexOf('  if (rail && rail.backToDirect)',start);
+ assert(start>0&&end>start);
+ for(const confirmed of [true,false]){
+  const rail={direct:true,withStage:true,waitPublishTransport:async()=>({ok:confirmed}),backToDirect:async()=>{}};
+  const result=await vm.runInNewContext('(async()=>{'+source.slice(start,end)+'})()',{
+   rail,flowRes:{publishClicked:true},proved:{ok:true},publishByteBaseline:0,gql:{wait:async()=>null,cleanup(){}},
+   page:{},titulo:'title',nome:'account',stepLog:{appendJSONL(){}},resolveCurrentPublication:async()=>confirmed?{listingId:'12345678901',confirmation:'graphql_creation'}:null
+  });
+  assert.equal(result.ok,confirmed);assert.equal(result.proxySent,false);
+  if(!confirmed){assert.equal(result.proxyRequired,false);assert.equal(result.stopAttempt,true);assert.equal(result.reason,'publish_native_unconfirmed');}
+ }
+});

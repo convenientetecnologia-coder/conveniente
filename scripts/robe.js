@@ -4322,7 +4322,7 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
     }
     try { if (rail.backToDirect) await rail.backToDirect(); } catch {}
     gql.cleanup && gql.cleanup();
-    return { ok: false, reason: 'publish_not_left_proxy', publishClicked: true, proxyRequired: true, proxySent: false, bytes: left.bytes || 0 };
+    return { ok: false, reason: rail.direct?'publish_native_unconfirmed':'publish_not_left_proxy', publishClicked: true, proxyRequired: !rail.direct, proxySent: false, stopAttempt:!!rail.direct, bytes: left.bytes || 0 };
   }
   if (rail && rail.backToDirect) {
     try { await rail.backToDirect(); } catch {}
