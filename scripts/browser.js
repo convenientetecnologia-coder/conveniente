@@ -2644,6 +2644,7 @@ async function openBrowser(manifest, { robeMeta=undefined, nome=manifest.nome, c
     const cadastroRoute=require('./cadastroProxySession');
     const accountWorkOnly=networkPurpose==='account-work';
     const networkMode=accountWorkOnly?{cadastro:false,proxy:true}:cadastroRoute.mode({purpose:networkPurpose,pending:networkPurpose==='auto'?cadastroRoute.pending(nome):false,config:require('./serverConfig').readServerConfigEffective()});
+    if(!networkMode.proxy)require('./accountNetworkRest').assertAllowed(manifest,nome);
     if(networkMode.cadastro&&networkMode.proxy)cadastroProxySession=await cadastroRoute.create({nome,onState:state=>{try{require('./stepLog').appendJSONL(nome,'cadastro-proxy',state)}catch{}}});
     if(!networkMode.cadastro&&networkMode.proxy)virtusProxySession = await require('./virtusProxySession').create({nome,workOnly:accountWorkOnly,onState:state=>{try{require('./stepLog').appendJSONL(nome,'virtus-proxy',state)}catch{}}});
     if(virtusProxySession&&!accountWorkOnly)await virtusProxySession.boot();

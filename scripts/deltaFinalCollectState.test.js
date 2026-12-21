@@ -11,3 +11,7 @@ test('canonical capture keeps all messages including a four-message batch, dedup
  state.capture('capture-test',tk,{text:'Detail 0',at:at-1000,meta_message_id:'m0'});
  assert.equal(state.messages('capture-test',tk,at-2000).length,4);assert.equal(state.messages('other',tk,at-2000).length,0);assert.equal(state.messages('capture-test',tk,at-999).length,3);
 });
+test('post-dispatch final acknowledgments carry a new issued timestamp and pass the existing cancellation gate',()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'final-ack-')),file=path.join(dir,'state.json'),at=Date.now(),tk='123456789012345';
+ try{state.mark('final-account',tk,at,file);const id=`md_final_ack:42:order-42:${at+1000}`;assert.equal(state.issuedAt(id),at+1000);assert.equal(state.blocked('final-account',tk,state.issuedAt(id),file),false);assert.equal(state.blocked('final-account',tk,state.issuedAt('md_ia_delta:42:'+at),file),true);}finally{fs.rmSync(dir,{recursive:true,force:true})}
+});

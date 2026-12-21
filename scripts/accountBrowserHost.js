@@ -227,6 +227,8 @@ async function openWork(nome,supplied,{
       }
       const current=browser||(get(nome)!==original?get(nome):null);
       if(current)await gate.step(opts=>close(current,opts));
+      // Persist the direct-network deadline before releasing this account lock.
+      if(current&&lifecycle.afterClose)await gate.step(()=>lifecycle.afterClose({browser:current,purpose}));
       return current;
     })().catch(error=>{
       closing=null;

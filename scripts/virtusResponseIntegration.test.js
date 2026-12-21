@@ -1,28 +1,41 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const worker=fs.readFileSync(require.resolve('./worker'),'utf8');
-test('unknown inbox yields for verification without inventing a 45-minute customer conversation',()=>{
- const a=worker.indexOf('    if(res?.pausedForVirtus===true){'),b=worker.indexOf('    if (String(res?.reason',a);
- for(const known of [false,true]){
-  let promoted=0,wakes=0,armed;
-  const run=vm.runInNewContext('(function(res){'+worker.slice(a,b)+'})',{
-   nome:'account',Date:{now:()=>100000},directVirtusScheduler:{interaction:()=>promoted++,resumeSoon:()=>wakes++,snapshot:()=>({hotUntil:4000000})},
-   robeArmNext:(_n,at,reason)=>{armed={at,reason}},provisionAudit:{append(){}}});
-  run({pausedForVirtus:true,handoffReason:known?'customer_message_pending':'inbox_probe_unconfirmed'});
-  assert.equal(promoted,known?1:0);assert.equal(wakes,known?0:1);assert.equal(armed.at,known?4000000:220000);
- }
+test('a passive batch signal records the persisted deadline without resuming partial balances or inventing a hot conversation',async()=>{
+ const a=worker.indexOf('    if(res?.inboundDuringBatch===true){'),b=worker.indexOf('    if (String(res?.reason',a);
+ assert.ok(a>=0&&b>a);
+ const events=[];
+ const run=vm.runInNewContext('(async function(res){'+worker.slice(a,b)+'})',{
+  nome:'account',Date:{now:()=>100000},manifestStore:{read:async()=>({})},
+  require:n=>{assert.equal(n,'./accountNetworkRest');return{until:()=>220000}},
+  provisionAudit:{append:e=>events.push(e)}});
+ await run({inboundDuringBatch:false});assert.equal(events.length,0);
+ await run({inboundDuringBatch:true,roundId:'batch',discardedCount:3});
+ assert.equal(events.length,1);assert.equal(events[0].notBefore,220000);assert.equal(events[0].discardedCount,3);
 });
 test('CT-ready reply prelude cancels the route and wakes the account without a reaction deadline',async()=>{
  const a=worker.indexOf("  async ['delta-reply-task']("),b=worker.indexOf('    return admitDeltaReply(',a);
  let canceled=0,wakes=0;
  const object=vm.runInNewContext('({'+worker.slice(a,b)+"return {ok:true};}})",{
   controllers:new Map([['account',{browser:{__ctVirtusNavigation:{cancel:()=>canceled++}}}]]),String,__deltaAwaitHostBootReady:async()=>({ready:true}),
-  require:name=>name==='./deltaFinalCollectState'?{blocked:()=>false,issuedAt:()=>1}:name==='./proxyOpenBatch'?{holds:()=>false}:
+  manifestStore:{read:async()=>({})},accountHost:{workPending:()=>false},
+  require:name=>name==='./accountNetworkRest'?{until:()=>0}:name==='./deltaFinalCollectState'?{blocked:()=>false,issuedAt:()=>1}:name==='./proxyOpenBatch'?{holds:()=>false}:
     {eligibility:()=>assert.fail('ready reply must not be timed again')},
   wakeDirectForTask:async()=>wakes++
  });
  const result=await object['delta-reply-task']({nome:'account',thread_key:'thread',texto_resposta:'fixture'});
  assert.equal(result.ok,true);assert.equal(canceled,1);assert.equal(wakes,1);assert.equal(result.retryAt,undefined);
+});
+
+test('a ready CT reply waits for the active 5G batch or network rest instead of sending from the wrong transport',async()=>{
+ const a=worker.indexOf("  async ['delta-reply-task']("),b=worker.indexOf('    controllers.get(String(nome',a);
+ for(const [working,until]of [[true,0],[false,Date.now()+60000]]){
+  const object=vm.runInNewContext('({'+worker.slice(a,b)+"return {ok:true};}})",{
+   String,Date,manifestStore:{read:async()=>({})},controllers:new Map(),accountHost:{workPending:()=>working},
+   require:n=>{assert.equal(n,'./accountNetworkRest');return{until:()=>until}}});
+  const result=await object['delta-reply-task']({nome:'account'});
+  assert.equal(result.ok,false);assert.equal(result.error,'delta_runtime_not_ready');
+ }
 });
 test('real worker admission keeps all Robe resumes outside the hot customer window',async()=>{
  const a=worker.indexOf('async function robeAdmitRhythm('),b=worker.indexOf('\nasync function robeSetAwaitingEnqueue',a);

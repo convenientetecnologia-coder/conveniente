@@ -24,6 +24,7 @@ function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = fals
       assert.equal(same, browser); batch.onPage(page); calls.push(batch);
       if (batch.index === throwAt) throw Error('test_throw');
       if (batch.index === quarantineAfter) manifest.robeRateLimitedUntil = Date.now() + require('./robeRateLimit').PAUSE_MS;
+      if (batch.index === pendingAfter) require('./robeBatchSignal').begin(browser,'account').inboundDuringBatch=true;
       return batch.index === failAt ? { ok: false, published: false, error: 'publish_not_confirmed' } : { ok: true, published: true, city: 'Curitiba' };
     },
     require: name => {
@@ -36,7 +37,8 @@ function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = fals
       if (name === './accountSecurityGate') return { fromFlags: () => null };
       if (name === './fileStore') return { desiredPath: 'fixture', readJsonSafe: () => ({ perfis: { account: { active: true } } }) };
       if (name === './uiCadence') return { wait: async same => { assert.equal(same, page); counters.pause++; } };
-      if (name === './robeBatchInboxProbe') return {probe:async()=>({known:!unknownInbox,pending:unknownInbox||calls.length===pendingAfter+1})};
+      if (name === './robeBatchInboxProbe') throw Error('inbox_probe_must_never_run');
+      if (name === './robeBatchSignal') return require('./robeBatchSignal');
       if (name === './virtusReplyCadence') return {hasPending:()=>false};
       throw Error(name);
     },jitter:()=>2500
@@ -88,16 +90,14 @@ test('Day-Off and skip never acquire a proxy or open the posting form',async()=>
  }
 });
 
-test('a customer message pauses only after confirmation, saves the balance and releases 5G without drawing cooldown',async()=>{
+test('a real signal finishes the current publication, discards the balance and draws cooldown before releasing 5G',async()=>{
  const f=fixture({pendingAfter:0}),first=await f.run();
- assert.equal(first.publishedCount,1);assert.equal(first.pausedForVirtus,true);assert.equal(first.remainingCount,3);
- assert.equal(f.manifest.robeRhythm.round.state,'paused');assert.equal(f.manifest.robeRhythm.round.completedCount,1);
- assert.equal(f.counters.cooldown,0);assert.equal(f.counters.close,1);assert.equal(f.active.size,0);
- const resumed=await f.run();
- assert.equal(resumed.publishedCount,3);assert.equal(resumed.complete,true);assert.equal(f.calls.length,4);
- assert.equal(f.counters.cooldown,1);assert.equal(f.counters.open,2);assert.equal(f.counters.close,2);
+ assert.equal(first.publishedCount,1);assert.equal(first.inboundDuringBatch,true);assert.equal(first.discardedCount,3);
+ assert.equal(f.manifest.robeRhythm.round,null);assert.equal(f.manifest.robeRhythm.lastEvent.publishedCount,1);
+ assert.equal(f.counters.cooldown,1);assert.equal(f.counters.close,1);assert.equal(f.active.size,0);
+ const next=await f.run();assert.equal(next.reason,'cooldown');assert.equal(f.calls.length,1);assert.equal(f.counters.open,1);
 });
-test('an unconfirmed inbox cannot be silently treated as no customer waiting',async()=>{
+test('no inbox query or DOM uncertainty can stop a batch without a real inbound signal',async()=>{
  const f=fixture({unknownInbox:true}),r=await f.run();
- assert.equal(r.pausedForVirtus,true);assert.equal(r.handoffReason,'inbox_probe_unconfirmed');assert.equal(f.calls.length,1);assert.equal(f.counters.cooldown,0);
+ assert.equal(r.inboundDuringBatch,false);assert.equal(r.complete,true);assert.equal(f.calls.length,4);assert.equal(f.counters.cooldown,1);
 });

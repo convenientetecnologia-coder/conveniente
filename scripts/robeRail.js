@@ -262,6 +262,7 @@ async function soleCreatePage(browser, nome) {
   const reuseRoot=!!rail&&browser.__ctNetworkPurpose==='account-work'&&pages.length===1&&
     !main.isClosed()&&main.url()==='about:blank';
   const page=reuseRoot?main:existing||await newPageDaConta(browser,nome,{source:'shared_account_work'});
+  if(browser.__ctAttachBatchSignal)await browser.__ctAttachBatchSignal(page);
   if(rail){
     rail.workPage=page;
     if(reuseRoot)rail.primaryWorkPage=page;
@@ -367,6 +368,7 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
           possibleSideEffect:()=>carrierOperation.possibleSideEffect('virtus'),confirm:()=>carrierOperation.confirm('virtus'),close:async()=>{}};
       },
       async checkVirtus(session){
+        if(browser.__ctNetworkPurpose==='account-work')return {ok:true,skipped:true,reason:'passive_signal_only'};
         if(!carrierOperation)return {ok:true,skipped:true,reason:'shared_lease_unavailable'};
         return api.withStage('virtus',async()=>{
           for(const work of await browser.pages())if(!/facebook\.com\/messages|messenger\.com\//i.test(work.url()))try{await work.setOfflineMode(true)}catch{}

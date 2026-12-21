@@ -8781,6 +8781,8 @@ function releaseDetachedOpenSlot(token, { nome = '', result = 'ok' } = {}) {
 }
 
 async function activateOnce(nome, source = '', operator = '', {networkPurpose='auto'} = {}) {
+  const networkRestUntil=require('./accountNetworkRest').until(await manifestStore.read(nome),nome);
+  if(!['cadastro','account-work'].includes(networkPurpose)&&networkRestUntil>Date.now())return {ok:true,deferred:true,reason:'direct_network_rest',retryAt:networkRestUntil};
   const quarantineUntil = require('./accountRateLimitGuard').forAccount(nome,await manifestStore.read(nome));
   if (quarantineUntil) return {ok:false,deferred:true,error:'account_rate_limited',retryAt:quarantineUntil};
   if(isAccountProvisioningPending(nome)&&!['cadastro','human'].includes(networkPurpose)&&!/^stock_provision(?::|$)/i.test(String(operator||'')))return {ok:false,error:'account_configure_pending'};
@@ -11678,13 +11680,8 @@ async function startRobeDynamic(browser, nome, robePauseMs, workingNow, photoDel
     try { provisionAudit.append({ ts: Date.now(), event: 'dbg_startRobeDynamic_before_module_start', nome: String(nome || ''), hasStartRobe: !!(mod && typeof mod.startRobe === 'function') }); } catch {}
     // #endregion
     const res = await mod.startRobe(browser, nome, robePauseMs, workingNow, photoDeletePolicy);
-    if(res?.pausedForVirtus===true){
-      const customerPending=res.handoffReason==='customer_message_pending';
-      if(customerPending)directVirtusScheduler.interaction(nome,Date.now());
-      else directVirtusScheduler.resumeSoon(nome);
-      const retryAt=customerPending?directVirtusScheduler.snapshot(nome).hotUntil:Date.now()+2*60000;
-      robeArmNext(nome,retryAt,customerPending?'batch_customer_handoff':'batch_inbox_verification');
-      provisionAudit.append({ts:Date.now(),event:'robe_batch_virtus_handoff',nome,roundId:res.roundId,remainingCount:res.remainingCount,reason:res.handoffReason,customerPending,retryAt,hotUntil:directVirtusScheduler.snapshot(nome).hotUntil});
+    if(res?.inboundDuringBatch===true){
+      provisionAudit.append({ts:Date.now(),event:'robe_batch_direct_pending',nome,roundId:res.roundId,discardedCount:res.discardedCount||0,reason:'inbound_during_batch',notBefore:require('./accountNetworkRest').until(await manifestStore.read(nome),nome)});
     }
     if (String(res?.reason || '').startsWith('posting_window_closed')) await restartExpiredRobeCooldownOutsideWindow(nome, { beforeStart: true });
     // #region agent log
@@ -13024,7 +13021,7 @@ function installHybridAccountLifecycle(nome,ctrl){
       signal?.throwIfAborted();
       await __deltaDetachCdpSession(nome,{expectedCtrl:ctrl});stopPruneLoop(nome);
     },
-    launch:async({signal}={})=>{
+    launch:async({purpose,signal}={})=>{
       const manifest=await manifestStore.read(nome);
       signal?.throwIfAborted();
       const browser=await browserHelper.openBrowser(manifest,{networkPurpose:'account-work',signal});
@@ -13035,14 +13032,22 @@ function installHybridAccountLifecycle(nome,ctrl){
       if(signal?.aborted){await accountHost.closeAndWait(browser);throw signal.reason;}
       ctrl.browser=browser;ctrl.mainPage=pages[0];ctrl.virtus=null;ctrl.trabalhando=false;
       controllers.set(nome,ctrl);attachBrowserLifecycle(nome,browser);installAccountTabGuards(nome,browser);
+      if(purpose==='publish'){
+        browser.__ctAttachBatchSignal=page=>__deltaAttachCdpEar(nome,page,{signalOnly:true,browser});
+        await browser.__ctAttachBatchSignal(ctrl.mainPage);
+      }
       robeMeta[nome]=robeMeta[nome]||{};robeMeta[nome].rootPid=browser.process?.()?.pid||null;
       return browser;
+    },
+    afterClose:async({browser,purpose})=>{
+      if(purpose==='publish')await require('./accountNetworkRest').afterClosed(nome,browser,{onEvent:row=>provisionAudit.append({ts:Date.now(),...row})});
     },
     resume:async({original,browser,error})=>{
       delete ctrl._hybridWork;
       if(original.isConnected?.()&&!browser){ctrl.browser=original;controllers.set(nome,ctrl);delete original.__ctPlannedLifecycleClose;}
       else if(controllers.get(nome)===ctrl&&!ctrl.browser?.isConnected?.())controllers.delete(nome);
       robeMeta[nome]=robeMeta[nome]||{};robeMeta[nome].reopenAt=directVirtusScheduler.resumeSoon(nome);
+      robeMeta[nome].reopenAt=Math.max(robeMeta[nome].reopenAt,require('./accountNetworkRest').until(await manifestStore.read(nome),nome));
       if(error)provisionAudit.append({ts:Date.now(),event:'hybrid_handoff_close_unconfirmed',nome,error:String(error.message||error)});
       if(restoreHuman&&!error){
         const opened=await activateOnce(nome,'manual_inspection','ui',{networkPurpose:'human'});
@@ -16271,6 +16276,8 @@ const handlers = {
 
   // Recebe resposta do Maestro :8088 via IPC e executa pelas MÃOS (virtusDelta) com fila serial.
   async ['delta-reply-task']({ nome, thread_key, texto_resposta, client_message_id, thread_key_candidates }) {
+    const networkRestUntil=require('./accountNetworkRest').until(await manifestStore.read(String(nome||'')),String(nome||''));
+    if(accountHost.workPending(nome)||controllers.get(nome)?.browser?.__ctNetworkPurpose==='account-work'||networkRestUntil>Date.now())return {ok:false,error:'delta_runtime_not_ready',reason:'account_work_or_network_rest',retryAt:networkRestUntil||null};
     controllers.get(String(nome||''))?.browser?.__ctVirtusNavigation?.cancel?.('virtus_navigation_reply_command');
     if(require('./deltaFinalCollectState').blocked(String(nome||''),String(thread_key||''),require('./deltaFinalCollectState').issuedAt(client_message_id)))return {ok:false,status:'canceled_final_collect',error:'final_collect_deadline'};
     const boot = await __deltaAwaitHostBootReady();
@@ -29769,7 +29776,7 @@ function __deltaExtractDeltaNewMessageEvents(root, accountUserId) {
   visit(root);
   return out;
 }
-function __deltaExtractWsMessageEvents(input, accountUserId = '') {
+function __deltaExtractWsMessageEvents(input, accountUserId = '', {signalOnly=false} = {}) {
   const seen = new Set();
   const out = [];
   const pushNormalizedEvent = (event) => {
@@ -29787,7 +29794,7 @@ function __deltaExtractWsMessageEvents(input, accountUserId = '') {
     const k = `${thread_key}|${message_text}|${operation}`;
     if (seen.has(k)) return;
     seen.add(k);
-    if (threadKeyCandidates.length > 1) {
+    if (!signalOnly && threadKeyCandidates.length > 1) {
       try {
         __forensicEdgeEmit({
           account_login: String(event && event.account_login || ''),
@@ -30263,7 +30270,7 @@ function __deltaEstimateWsPayloadBytes(payloadData, opcode, decoded = '') {
   try { return Buffer.byteLength(raw, 'utf8'); } catch { return raw.length; }
 }
 
-function __deltaExtractWsMessageEventsUniversal({ inner, decoded, payloadData, response } = {}, accountUserId = '') {
+function __deltaExtractWsMessageEventsUniversal({ inner, decoded, payloadData, response } = {}, accountUserId = '', options = {}) {
   const candidates = [];
   if (inner != null) candidates.push(inner);
   if (decoded != null && decoded !== inner) candidates.push(decoded);
@@ -30279,7 +30286,7 @@ function __deltaExtractWsMessageEventsUniversal({ inner, decoded, payloadData, r
   const seen = new Set();
   for (const c of candidates) {
     let arr = [];
-    try { arr = __deltaExtractWsMessageEvents(c, accountUserId) || []; } catch {}
+    try { arr = __deltaExtractWsMessageEvents(c, accountUserId, options) || []; } catch {}
     for (const ev of arr) {
       const tk = String(ev && ev.thread_key || '').trim();
       const tx = String(ev && ev.message_text || '').trim();
@@ -30294,7 +30301,7 @@ function __deltaExtractWsMessageEventsUniversal({ inner, decoded, payloadData, r
   return out;
 }
 
-function __deltaExtractHttpMessageEvents(bodyText, sourceUrl = '', accountUserId = '') {
+function __deltaExtractHttpMessageEvents(bodyText, sourceUrl = '', accountUserId = '', options = {}) {
   const raw = String(bodyText || '').trim();
   if (!raw) return [];
   let parsed = null;
@@ -30309,7 +30316,7 @@ function __deltaExtractHttpMessageEvents(bodyText, sourceUrl = '', accountUserId
 
   let events = [];
   if (parsed) {
-    try { events = __deltaExtractWsMessageEvents(parsed, accountUserId) || []; } catch {}
+    try { events = __deltaExtractWsMessageEvents(parsed, accountUserId, options) || []; } catch {}
   }
   if (!events.length) {
     try {
@@ -30408,7 +30415,17 @@ async function __deltaDetachCdpSession(
   }
 }
 
-async function __deltaAttachCdpEar(nome, page) {
+async function __deltaAttachCdpEar(nome, page, {signalOnly=false,browser:suppliedBrowser} = {}) {
+  const workBrowser=suppliedBrowser||controllers.get(nome)?.browser;
+  if(signalOnly||workBrowser?.__ctNetworkPurpose==='account-work'){
+    if(!page||!workBrowser||_shuttingDown)return;
+    const man=await manifestStore.read(nome);
+    const owner=String(controllers.get(nome)?.deltaAccountUserId||man?.cookies?.find?.(c=>c.name==='c_user')?.value||'');
+    return require('./robeBatchSignal').attach({browser:workBrowser,page,account:nome,owner,
+      parseWs:(response,uid)=>{const decoded=__deltaDecodeWebSocketPayload(response.payloadData,response.opcode);return __deltaExtractWsMessageEventsUniversal({response,payloadData:response.payloadData,decoded,inner:__deltaExtractInnerPayload(decoded)},uid,{signalOnly:true});},
+      parseHttp:(body,url,uid)=>__deltaExtractHttpMessageEvents(body,url,uid,{signalOnly:true}),
+      onEvent:row=>provisionAudit.append({ts:Date.now(),...row})});
+  }
   if (!__deltaIsHostBootReady()) return;
   if (!page || !page.target || typeof page.target !== 'function') return;
   const earAttachTs = Date.now();

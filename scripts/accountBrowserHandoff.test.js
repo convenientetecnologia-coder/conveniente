@@ -21,3 +21,8 @@ test('planned rest retains ownership through a transient close failure and retri
  await new Promise(setImmediate);assert(host.workPending(nome));assert.equal(before,1);
  failed=false;retry();await closing;assert.equal(before,1);assert.equal(host.workPending(nome),false);assert.equal(b.isConnected(),false);
 });
+test('the closed-5G rest deadline is persisted before the account reservation is released',async()=>{
+ const nome='handoff-rest-persist',a=browser(nome,50),b=browser(nome,51);host.register(nome,a);let persisted=false;
+ host.setWorkLifecycle(nome,{pause:async()=>{},launch:async()=>{host.register(nome,b);return b},afterClose:async({browser:closed})=>{assert.equal(closed,b);assert.equal(b.isConnected(),false);assert.equal(host.workPending(nome),true);persisted=true;},resume:async()=>{assert.equal(persisted,true);assert.equal(host.workPending(nome),false);}});
+ const turn=await host.openWork(nome,a,{close:async b=>b.close()});await turn.close();assert.equal(persisted,true);
+});

@@ -4505,7 +4505,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
   if (admission.action !== 'post') return { ok:false,skipped:true,reason:`rhythm_${admission.reason || admission.action}`,published:false,nextAt:admission.nextAt };
   const count = admission.count;
   const batchId = stepLog.attemptId();
-  let rail = null, rhythmStarted = false, rhythmPaused = false, outcome = null;
+  let rail = null, rhythmStarted = false, outcome = null;
   const context = { accountBrowser: browser, rail: null, routing: { cities: [] }, page: null, deadlineAt: Infinity };
   const emit = row => stepLog.appendJSONL(nome, 'robe', { batchId, ...row });
   if (activeBatches.has(nome)) return { ok: false, skipped: true, reason: 'batch_already_active', published: false };
@@ -4515,6 +4515,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       rail = await require('./robeRail').openRobeRail({ nome, liveBrowser: browser, purpose: 'publish', batchSize: count });
       context.rail = rail; browser = rail.browser;
     }
+    require('./robeBatchSignal').begin(browser,nome);
     if (!batchPolicy.windowOpen(serverConfig.readServerConfigEffective().robe)) {
       await require('./robeWindowCooldown').reschedule(nome,{config:serverConfig.readServerConfigEffective().robe,store:manifestStore});
       return { ok: false, skipped: true, reason: 'posting_window_closed_after_admission', published: false };
@@ -4530,6 +4531,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     const result = await batchPolicy.executeBatch({
       count, onEvent: emit,
       shouldStop: async () => {
+        if (require('./robeBatchSignal').pending(browser)) return 'inbound_during_batch';
         if (!browser.isConnected?.()) return 'browser_disconnected';
         if (Date.now() >= context.deadlineAt) return 'batch_watchdog';
         const current = await manifestStore.read(nome);
@@ -4548,22 +4550,12 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       },
       afterConfirmed: async ({completedCount,remaining}) => {
         await rhythm.checkpoint(nome,admission.roundId,(admission.completedCount||0)+completedCount,{store:manifestStore});
+        if(require('./robeBatchSignal').pending(browser))return remaining?'inbound_during_batch':null;
         if(!remaining)return null;
         const current=await manifestStore.read(nome);
         if(require('./robeRateLimit').until(current))return 'rate_limited';
         if(require('./marketplaceIdentityState').holdUntil(current||{})>Date.now())return 'identity_review_24h';
         if(require('./accountSecurityGate').fromFlags(current?.accountFlags))return 'account_security';
-        const observe=()=>require('./robeBatchInboxProbe').probe({browser,account:nome,deadlineAt:Math.min(context.deadlineAt,Date.now()+60000),onEvent:emit});
-        const inbox=require('./virtusReplyCadence').hasPending(nome)
-          ?{known:true,pending:true,reason:'reply_pending_local'}
-          :context.deadlineAt-Date.now()<30000?{known:false,pending:true,reason:'inbox_probe_budget'}
-          :rail?.withStage?await rail.withStage('virtus',observe):await observe();
-        if(inbox.pending||!inbox.known){
-          context.handoffReason=inbox.known?'customer_message_pending':'inbox_probe_unconfirmed';
-          await rhythm.pause(nome,admission.roundId,{reason:context.handoffReason},{store:manifestStore});
-          rhythmPaused=true;
-          return 'virtus_handoff';
-        }
         return null;
       },
       publish: async ({ index, last }) => {
@@ -4576,12 +4568,13 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
       }
     });
     emit({ step: 'robe_batch_done', target: count, publishedCount: result.publishedCount, partial: result.partial, reason: result.reason });
-    if(rhythmPaused){result.pausedForVirtus=true;result.remainingCount=count-result.publishedCount;result.roundId=admission.roundId;result.handoffReason=context.handoffReason;}
+    result.inboundDuringBatch=require('./robeBatchSignal').pending(browser);
+    if(result.inboundDuringBatch){result.discardedCount=count-result.publishedCount;result.roundId=admission.roundId;}
     outcome = result;
     return result;
   } finally {
     try {
-      if (rhythmStarted && !rhythmPaused) {
+      if (rhythmStarted) {
         await rhythm.complete(nome,admission.roundId,serverConfig.readServerConfigEffective().robe,
           {publishedCount:outcome?.publishedCount ?? null,reason:outcome?.reason || 'interrupted'},{store:manifestStore});
       }
@@ -5406,7 +5399,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
     try { await confirmUsedByLocationScope(cidadePerfil, localUsada, selectedLocation.scope); } catch {}
 
     // Pós-publish: dismiss upsell + verificação ID documento (1x/dia). Nunca invalida publish_ok.
-    if (page) {
+    if (page && !require('./robeBatchSignal').pending(accountBrowser)) {
       try {
         const idRes = await robePostPublishId.runRobeAutoId({
           page,
@@ -5446,7 +5439,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
       const blockAfterId = postPublishIdResult && (postPublishIdResult.marketplacePhoneConfirm === true || postPublishIdResult.humanRequired === true || postPublishIdResult.ok === false || batch && postPublishIdResult.marked === true);
       if (blockAfterId) stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_renew', skipped: true, reason: 'id_not_completed' });
       // O gate de horário da renovação roda antes de abrir o navegador isolado.
-      if (!blockAfterId && (!batch || batch.last)) {
+      if (!blockAfterId && !require('./robeBatchSignal').pending(accountBrowser) && (!batch || batch.last)) {
         try {
           await robePostPublishRenew.runRobeAutoRenewSafe({
             page,
@@ -5458,7 +5451,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
       }
       if (postPublishIdResult && postPublishIdResult.marketplacePhoneConfirm === true) {
         stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_anuncio', skipped: true, reason: 'marketplace_phone_confirm' });
-      } else if ((!batch || batch.last) && !blockAfterId) {
+      } else if ((!batch || batch.last) && !blockAfterId && !require('./robeBatchSignal').pending(accountBrowser)) {
         try {
           const deadline = Date.now() + (anuncioFlow.BUDGET_TOTAL_MS || (15 * 60 * 1000));
           const runAnuncio = work => anuncioFlow.runAuto({ page: work, nome, deadlineAt: deadline });
@@ -5490,12 +5483,13 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
         }
       }
     } else {
-      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_id', skipped: true, reason: 'page_gone' });
-      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_renew', skipped: true, reason: 'page_gone' });
-      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_anuncio', skipped: true, reason: 'page_gone' });
+      const reason=require('./robeBatchSignal').pending(accountBrowser)?'inbound_during_batch':'page_gone';
+      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_id', skipped: true, reason });
+      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_renew', skipped: true, reason });
+      stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_anuncio', skipped: true, reason });
     }
 
-    if (batch && published && !preserveCreatePageForHuman && page && postPublishIdResult?.ok !== false && !postPublishIdResult?.humanRequired && !postPublishIdResult?.marked) {
+    if (batch && published && !require('./robeBatchSignal').pending(accountBrowser) && !preserveCreatePageForHuman && page && postPublishIdResult?.ok !== false && !postPublishIdResult?.humanRequired && !postPublishIdResult?.marked) {
       // A confirmed item returns to the seller screen before the next form.
       const seller = require('./marketplaceSellerSession');
       if (!seller.sellingUrl(page.url())) {
@@ -5506,7 +5500,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
       catch (error) { stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'listing_click_history_error', reason: String(error.code || error.message) }); }
     }
     let postManagementRateLimited = false;
-    if ((!batch || batch.last && !postPublishIdResult?.marked) && published && page && page !== postPublishSource && !preserveCreatePageForHuman &&
+    if ((!batch || batch.last && !postPublishIdResult?.marked) && !require('./robeBatchSignal').pending(accountBrowser) && published && page && page !== postPublishSource && !preserveCreatePageForHuman &&
         postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
       const deadlineAt = Math.min(batch?.deadlineAt || cycleDeadline, Date.now() + SESSION_LIMIT_MS);
       const postConfig = serverConfig.readServerConfigEffective().robe;
@@ -5541,8 +5535,8 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
       }
     }
 
-    // Finish the optional work-tab tail before checkVirtus makes Aba 1 offline.
-    if ((!batch || batch.last && !postPublishIdResult?.marked) && postNavigation && !postManagementRateLimited && !preserveCreatePageForHuman && published && page && page !== postPublishSource && postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
+    // Account-work never opens or reads Messenger; the direct session owns chat I/O.
+    if ((!batch || batch.last && !postPublishIdResult?.marked) && !require('./robeBatchSignal').pending(accountBrowser) && postNavigation && !postManagementRateLimited && !preserveCreatePageForHuman && published && page && page !== postPublishSource && postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
       try {
         await robeNavigationFlow.runStandaloneRoute(page, {
           onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row })
@@ -5550,10 +5544,6 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
       } catch (error) {
         stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'navigation_warning', reason: 'post_publish_route_incomplete', cause: String(error.code || error.name || 'navigation_failed') });
       }
-    }
-    if((!batch||batch.last)&&published&&robeRailHandle?.withStage&&accountBrowser?.__ctVirtusProxy){
-      try{const visit=await robeRailHandle.checkVirtus(accountBrowser.__ctVirtusProxy);stepLog.appendJSONL(nome,'robe',{step:'post_publish_virtus',...visit});}
-      catch(error){stepLog.appendJSONL(nome,'robe',{step:'post_publish_virtus',ok:false,error:String(error.message||error)});}
     }
     if (!batch && !preserveCreatePageForHuman) {
       try { if (page !== postPublishSource) await closeAccountWorkPage(accountBrowser, page); } catch {}
