@@ -11679,9 +11679,12 @@ async function startRobeDynamic(browser, nome, robePauseMs, workingNow, photoDel
     // #endregion
     const res = await mod.startRobe(browser, nome, robePauseMs, workingNow, photoDeletePolicy);
     if(res?.pausedForVirtus===true){
-      directVirtusScheduler.interaction(nome,Date.now());
-      robeArmNext(nome,directVirtusScheduler.snapshot(nome).hotUntil,'batch_customer_handoff');
-      provisionAudit.append({ts:Date.now(),event:'robe_batch_virtus_handoff',nome,roundId:res.roundId,remainingCount:res.remainingCount,reason:res.handoffReason,hotUntil:directVirtusScheduler.snapshot(nome).hotUntil});
+      const customerPending=res.handoffReason==='customer_message_pending';
+      if(customerPending)directVirtusScheduler.interaction(nome,Date.now());
+      else directVirtusScheduler.resumeSoon(nome);
+      const retryAt=customerPending?directVirtusScheduler.snapshot(nome).hotUntil:Date.now()+2*60000;
+      robeArmNext(nome,retryAt,customerPending?'batch_customer_handoff':'batch_inbox_verification');
+      provisionAudit.append({ts:Date.now(),event:'robe_batch_virtus_handoff',nome,roundId:res.roundId,remainingCount:res.remainingCount,reason:res.handoffReason,customerPending,retryAt,hotUntil:directVirtusScheduler.snapshot(nome).hotUntil});
     }
     if (String(res?.reason || '').startsWith('posting_window_closed')) await restartExpiredRobeCooldownOutsideWindow(nome, { beforeStart: true });
     // #region agent log

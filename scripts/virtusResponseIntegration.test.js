@@ -1,6 +1,17 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const worker=fs.readFileSync(require.resolve('./worker'),'utf8');
+test('unknown inbox yields for verification without inventing a 45-minute customer conversation',()=>{
+ const a=worker.indexOf('    if(res?.pausedForVirtus===true){'),b=worker.indexOf('    if (String(res?.reason',a);
+ for(const known of [false,true]){
+  let promoted=0,wakes=0,armed;
+  const run=vm.runInNewContext('(function(res){'+worker.slice(a,b)+'})',{
+   nome:'account',Date:{now:()=>100000},directVirtusScheduler:{interaction:()=>promoted++,resumeSoon:()=>wakes++,snapshot:()=>({hotUntil:4000000})},
+   robeArmNext:(_n,at,reason)=>{armed={at,reason}},provisionAudit:{append(){}}});
+  run({pausedForVirtus:true,handoffReason:known?'customer_message_pending':'inbox_probe_unconfirmed'});
+  assert.equal(promoted,known?1:0);assert.equal(wakes,known?0:1);assert.equal(armed.at,known?4000000:220000);
+ }
+});
 test('real reply-command prelude defers before acquiring an account action or waiting on its UI queue',async()=>{
  const a=worker.indexOf("  async ['delta-reply-task']("),b=worker.indexOf('    return admitDeltaReply(',a);
  let interactions=0;
