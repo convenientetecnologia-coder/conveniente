@@ -80,6 +80,7 @@ class SessionRhythm {
     this.clock = clock;
     this.random = random;
     this.config = config;
+    this.live = false;
   }
   settings() { return normalize(this.config()); }
   enabled() { return this.settings().enabled; }
@@ -105,6 +106,7 @@ class SessionRhythm {
   opened(startedAt = this.clock()) {
     const now = this.clock(), cfg = this.settings(), s = this.state;
     if (!cfg.enabled) return;
+    this.live = true;
     if (positive(s.sessionOpenedAt) === startedAt && positive(s.sessionUntil)) return;
     const band = bandAt(now, cfg);
     s.sessionRhythmVersion = 1;
@@ -118,7 +120,7 @@ class SessionRhythm {
   }
   syncOpen() {
     const cfg = this.settings(), s = this.state, now = this.clock();
-    if (!cfg.enabled || ['rest', 'new'].includes(s.phase)) return;
+    if (!cfg.enabled || !this.live || ['rest', 'new'].includes(s.phase)) return;
     if (!positive(s.sessionOpenedAt) || !positive(s.sessionUntil)) this.opened(now);
     const band = bandAt(now, cfg), signature = JSON.stringify(cfg);
     if (s.sessionBand === band && s.sessionConfig === signature) return;
@@ -203,6 +205,7 @@ class SessionRhythm {
   }
   closed(decision) {
     const s = this.state, now = this.clock(), cfg = this.settings();
+    this.live = false;
     s.phase = 'rest'; s.sessionOpenedAt = 0; s.sessionUntil = 0;
     s.restKind=decision.reason;
     s.lastClosedAt = now;

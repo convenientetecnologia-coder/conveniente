@@ -31,3 +31,10 @@ test('real scheduler keeps an empty account open and persists a 40-minute rest b
  assert.equal(restarted.mayOpen('account'),false);assert.equal(restarted.snapshot('account').nextOpenAt,robeAt);
  now=robeAt;assert.equal(restarted.mayOpen('account'),true);
 });
+test('status of a closed legacy checking profile never fabricates an opening or a session deadline',()=>{
+ const {Policy}=require('./virtusSchedulePolicy');
+ const p=new Policy({clock:()=>100000,sessionConfig:()=>({enabled:true}),state:{version:1,phase:'checking',lastCheckAt:50000}});
+ const before=p.snapshot();assert.equal(before.sessionOpenedAt,undefined);assert.equal(before.sessionUntil,undefined);
+ p.serialize();assert.equal(p.snapshot().sessionOpenedAt,undefined);
+ p.opened();assert.equal(p.snapshot().sessionOpenedAt,100000);
+});

@@ -21,7 +21,7 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
   }
   return state;
  }
- function detach(nome,browser){const s=sessions.get(nome);if(s&&(!browser||s.browser===browser)){s.closed=true;clearTimer(s.timer);if(s.onDisconnect)s.browser.off?.('disconnected',s.onDisconnect);if(s.browser.__ctVirtusDirectSession===s.handle)delete s.browser.__ctVirtusDirectSession;sessions.delete(nome);}}
+ function detach(nome,browser){const s=sessions.get(nome);if(s&&(!browser||s.browser===browser)){policy(nome).rhythm.live=false;s.closed=true;clearTimer(s.timer);if(s.onDisconnect)s.browser.off?.('disconnected',s.onDisconnect);if(s.browser.__ctVirtusDirectSession===s.handle)delete s.browser.__ctVirtusDirectSession;sessions.delete(nome);}}
  function register({nome,browser}){
   const old=sessions.get(nome);if(old&&!old.closed&&old.browser===browser)return old;
   detach(nome);const s={browser,closed:false,busy:false,revision:0,settledAt:null,recoverAfter:0,recovered:false,verified:false,timer:null};sessions.set(nome,s);
