@@ -26,4 +26,12 @@ function install(browser, nome, { config, onEvent = () => {} } = {}) {
   browser.once('disconnected', () => ui.close());
   return session;
 }
-module.exports = { enabled, install };
+async function waitForRuntime(runtime,{timeoutMs=15000}={}){
+  let timer;
+  try{return await Promise.race([
+    Promise.resolve(runtime).catch(()=>null),
+    new Promise(resolve=>{timer=setTimeout(()=>resolve(null),timeoutMs);})
+  ]);}
+  finally{clearTimeout(timer);}
+}
+module.exports = { enabled, install, waitForRuntime };

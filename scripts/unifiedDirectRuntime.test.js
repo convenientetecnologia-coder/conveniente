@@ -38,3 +38,18 @@ test('status of a closed legacy checking profile never fabricates an opening or 
  p.serialize();assert.equal(p.snapshot().sessionOpenedAt,undefined);
  p.opened();assert.equal(p.snapshot().sessionOpenedAt,100000);
 });
+test('actual shared-page admission cannot race the initial Virtus boot navigation',async()=>{
+ const worker=fs.readFileSync(require.resolve('./worker'),'utf8'),a=worker.indexOf('async function guardDirectWork('),b=worker.indexOf('\nasync function prepareDirectPublication',a);
+ let resolveBoot,resolveForced,settled=false;const browser={__ctUnifiedDirect:{},isConnected:()=>true},ctrl={browser,virtus:new Promise(r=>{resolveBoot=r;}),deltaForcedVirtus:new Promise(r=>{resolveForced=r;})};
+ const run=vm.runInNewContext(worker.slice(a,b)+';guardDirectWork',{directAccount:()=>true,controllers:new Map([['account',ctrl]]),Date,Promise,setTimeout,clearTimeout,require:n=>require(n)});
+ const job=run('account',ctrl,'publish').then(value=>{settled=true;return value;});
+ await new Promise(setImmediate);assert.equal(settled,false,'Robe must not navigate while initial Messenger boot still owns the page');
+ resolveBoot({enqueueDeltaReply(){}});await new Promise(setImmediate);assert.equal(settled,false,'forced boot also must finish before Robe');
+ resolveForced({enqueueDeltaReply(){}});assert.equal((await job).ok,true);
+});
+test('a hung boot returns its local deadline instead of holding the server posting queue forever',async()=>{
+ const {waitForRuntime}=require('./accountDirectSession');
+ assert.equal(await waitForRuntime(new Promise(()=>{}),{timeoutMs:5}),null);
+ assert.equal(await waitForRuntime(Promise.reject(Error('boot failed')),{timeoutMs:5}),null);
+ const runner={};assert.equal(await waitForRuntime(Promise.resolve(runner),{timeoutMs:5}),runner);
+});

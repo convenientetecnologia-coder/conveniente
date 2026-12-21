@@ -261,7 +261,18 @@ async function guardDirectWork(nome,ctrl,purpose) {
       return {ok:false,reason:'navigation_handoff_unconfirmed',retryAt:Date.now()+5000};
     }
   }
-  if(shared)return {ok:true};
+  if(shared){
+    // Initial Messenger hydration runs before the normal runtime FIFO starts.
+    // Do not let a due Robe navigate the same principal tab during that boot.
+    const booting=[['virtus',virtus],['deltaForcedVirtus',deltaForcedVirtus]].filter(([,runtime])=>runtime&&typeof runtime.then==='function');
+    if(booting.length){
+      const ready=await require('./accountDirectSession').waitForRuntime(Promise.all(booting.map(([,runtime])=>runtime)));
+      if(!ready||ready.some(runtime=>!runtime))return {ok:false,reason:'direct_runtime_starting',retryAt:Date.now()+15000};
+      if(controllers.get(nome)!==ctrl||ctrl.browser!==browser||!browser.isConnected?.()||ctrl.configurando||
+          purpose==='publish'&&ctrl.humanControl||booting.some(([key,previous],i)=>ctrl[key]!==previous&&ctrl[key]!==ready[i]))return {ok:false,reason:'account_owner_changed',retryAt:Date.now()+15000};
+    }
+    return {ok:true};
+  }
   const result=await require('./virtusHandoffGuard').prepare({
     purpose,runners:[virtus,deltaForcedVirtus],
     state:()=>directVirtusScheduler.snapshot(nome),
