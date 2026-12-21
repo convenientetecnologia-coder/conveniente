@@ -34,4 +34,21 @@ async function waitForRuntime(runtime,{timeoutMs=15000}={}){
   ]);}
   finally{clearTimeout(timer);}
 }
-module.exports = { enabled, install, waitForRuntime };
+async function waitStartupLanding(page,{interrupt=()=>false,clock=Date.now,random=Math.random,
+  sleep=ms=>new Promise(r=>setTimeout(r,ms)),onEvent=()=>{}}={}){
+  const home=()=>{try{const u=new URL(page.url());return ['facebook.com','www.facebook.com','web.facebook.com'].includes(u.hostname)&&/^\/(?:home\.php)?$/.test(u.pathname);}catch{return false;}};
+  if(!home())return {waited:false,reason:'not_home'};
+  const started=clock(),durationMs=8000+Math.floor(Math.max(0,Math.min(.999999,random()))*6001);
+  const emit=row=>{try{onEvent({event:'direct_startup_landing_wait',...row});}catch{}};
+  emit({stage:'start',durationMs});
+  // This is a bounded pause on an already open page, never a route, reload or
+  // extra goto. Ready CT replies and operator control can preempt it every 250ms.
+  while(clock()-started<durationMs){
+    if(page.isClosed?.()||!home()||interrupt()){
+      const result={waited:false,reason:'priority_work',elapsedMs:clock()-started};emit({stage:'yield',...result});return result;
+    }
+    await sleep(Math.min(250,durationMs-(clock()-started)));
+  }
+  const result={waited:true,elapsedMs:clock()-started};emit({stage:'done',...result});return result;
+}
+module.exports = { enabled, install, waitForRuntime, waitStartupLanding };

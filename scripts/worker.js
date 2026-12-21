@@ -1162,7 +1162,13 @@ function startVirtusByEngine(browser, nome, autoMode, cfg = {}) {
     governorMode: (autoMode && autoMode.mode) || 'full',
     bootInterlockEnabled: String(process.env.DELTA_BOOT_INTERLOCK_ENABLED || '1').trim() !== '0',
     bootInterlockHoldMs: Math.max(3000, Number(process.env.DELTA_BOOT_INTERLOCK_HOLD_MS || 3000) || 3000),
-    bootInterlockBeforeNavigate: ({ page }) => __deltaPrepareBootInterlockEar(nome, page),
+    bootInterlockBeforeNavigate: async ({ page }) => {
+      await __deltaPrepareBootInterlockEar(nome, page);
+      if(browser.__ctUnifiedDirect)await require('./accountDirectSession').waitStartupLanding(page,{
+        interrupt:()=>isProfileHumanHeld(nome)||directVirtusPendingWork(nome,browser,controllers.get(nome)?.deltaForcedVirtus)||!browser.isConnected?.(),
+        onEvent:row=>provisionAudit.append({ts:Date.now(),nome,...row})
+      });
+    },
     bootInterlockIsEarReady: (page) => __deltaIsBootEarReady(nome, page),
     onMessagesBootStableShrink: (payload) => shrinkRootPidAfterMessagesBoot(nome, browser, payload),
   };

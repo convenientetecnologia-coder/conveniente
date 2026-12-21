@@ -2493,28 +2493,17 @@ function __edgeIsProfileRuntimeReadySync(nome) {
   }
 }
 
-const __EDGE_DELTA_REPLY_MAX_AGE_MS = Math.max(
-  30 * 60 * 1000,
-  Math.min(48 * 3600 * 1000, Number(process.env.EDGE_DELTA_REPLY_MAX_AGE_MS || (6 * 3600 * 1000)) || (6 * 3600 * 1000))
-);
+const __EDGE_DELTA_REPLY_MAX_AGE_MS = require('./scripts/edgeReplyQueue').MAX_AGE_MS;
 
 /** Lixo que engessa a esteira: local:* antigo / item velho demais. */
 function __edgeIsStaleDeltaReplyJunkSync(rec) {
   const id = String(rec && (rec.id || rec.client_message_id) || '').trim();
   const cmid = String(rec && rec.client_message_id || '').trim();
-  const ts = Number(rec && rec.ts || 0) || 0;
+  const ts = require('./scripts/edgeReplyQueue').issuedAt(rec);
   const ageMs = ts > 0 ? (Date.now() - ts) : 0;
   const isLocal = id.startsWith('local:') || cmid.startsWith('local:');
   if (isLocal) return { junk: true, reason: 'stale_local_cmd' };
   if (ts > 0 && ageMs > __EDGE_DELTA_REPLY_MAX_AGE_MS) {
-    // Servidor fora, navegador fechado ou conta invocada: espera até 24h. Não joga fora às 6h.
-    const holdErr = String((rec && rec.last_retry_error) || '').trim().toLowerCase();
-    const waitingOnUs = __edgeIsInfraWaitDeltaSendError(holdErr)
-      || holdErr === 'human_control'
-      || holdErr === 'human_hold';
-    if (waitingOnUs && ageMs < 24 * 3600 * 1000) {
-      return { junk: false, reason: '' };
-    }
     return { junk: true, reason: 'stale_age_exceeded' };
   }
   return { junk: false, reason: '' };
@@ -2628,6 +2617,7 @@ function __edgeRequeueDeltaReplyRecordSync(rec, { cmdId, reason, error, burnRetr
     const out = {
       ...base,
       ts: Date.now(),
+      first_queued_at: require('./scripts/edgeReplyQueue').issuedAt(base) || Date.now(),
       type: 'delta_reply',
       id: String(cmdId || base.id || '').trim() || __edgeComputeCmdIdFallback(base),
       nome: String(base.nome || '').trim(),
@@ -3044,6 +3034,28 @@ async function __edgeDispatchDeltaReplySend(rec, cmdId) {
   }
 }
 
+let __edgeReplyCompactedAt = 0;
+function __edgeMaintainReplyOutboxSync() {
+  if (__edgeDeltaReplyAccountInFlight.size || Date.now() - __edgeReplyCompactedAt < 600000) return;
+  const now = Date.now();
+  __edgeReplyCompactedAt = now;
+  try {
+    const result = require('./scripts/edgeReplyQueue').compact({
+      file: EDGE_DELTA_REPLY_OUTBOX_PATH, cursorFile: EDGE_DELTA_REPLY_OUTBOX_CURSOR_PATH, now,
+      isDone: rec => __edgeHasAckSync(rec.id) || __edgeHasAckSync(rec.client_message_id),
+      onRemoved: rec => { try { require('./scripts/virtusReplyPending').settle(rec.id); } catch {} },
+      onExpired: rec => {
+        __edgeWriteAckSync(rec.id, {ok:false,dead_letter:true,dead_reason:'stale_age_exceeded'});
+        __edgeKickCtReverseDeliveryStatusDeadLetter({rec,error:'stale_age_exceeded'});
+      }
+    });
+    __forensicEdgeEmit({flow_stage:'reply_queue_maintenance',details:result});
+  } catch (error) {
+    __edgeReplyCompactedAt = now - 540000;
+    __forensicEdgeEmit({flow_stage:'reply_queue_maintenance_failed',details:{error:String(error.message||error)}});
+  }
+}
+
 async function __edgeRunDeltaReplyPump() {
   if (__edgeDeltaReplyPumpScanInFlight) return;
   __edgeDeltaReplyPumpScanInFlight = true;
@@ -3052,8 +3064,13 @@ async function __edgeRunDeltaReplyPump() {
   __edgeDeltaReplyPumpStartedAt = __edgeDeltaReplyPumpScanStartedAt;
   try {
     __edgeEnsureDeltaReplyOutboxDirsSync();
+    __edgeMaintainReplyOutboxSync();
     __edgeClearStaleDeltaReplyAccountLocksSync();
     const __edgeDeferredOnceInRun = new Set();
+    // A pass owns the existing bytes only. Retried jobs go to the next pass;
+    // a held account must never make the scanner chase its own appended tail.
+    const scanEnd = fs.existsSync(EDGE_DELTA_REPLY_OUTBOX_PATH) ? fs.statSync(EDGE_DELTA_REPLY_OUTBOX_PATH).size : 0;
+    let scanned = 0;
     let dispatchedThisScan = 0;
     let offlineDeferredThisScan = 0;
     while (true) {
@@ -3065,10 +3082,10 @@ async function __edgeRunDeltaReplyPump() {
         const size = Number(stat && stat.size || 0) || 0;
         const clamped = __edgeClampDeltaReplyCursorToFileSizeSync(size);
         const offset = Math.max(0, Number(clamped.offset || 0) || 0);
-        if (offset >= size) break;
+        if (offset >= Math.min(size, scanEnd)) break;
 
         const maxChunk = 64 * 1024;
-        const toRead = Math.min(maxChunk, size - offset);
+        const toRead = Math.min(maxChunk, Math.min(size, scanEnd) - offset);
         const buf = Buffer.allocUnsafe(toRead);
         const bytes = fs.readSync(fd, buf, 0, toRead, offset);
         const txt = buf.slice(0, bytes).toString('utf8');
@@ -3094,6 +3111,11 @@ async function __edgeRunDeltaReplyPump() {
           continue;
         }
 
+        const logicalKey = JSON.stringify([rec.nome, rec.client_message_id || cmdId]);
+        if (__edgeDeferredOnceInRun.has(logicalKey)) {
+          __edgeWriteDeltaReplyCursorSync(nextOffset);
+          continue;
+        }
         const junk = __edgeIsStaleDeltaReplyJunkSync(rec);
         __edgeTrackVirtusReplyPending(rec);
         if (junk && junk.junk) {
@@ -3137,12 +3159,7 @@ async function __edgeRunDeltaReplyPump() {
           rec.last_retry_reason === 'routing_rotate_wait' && rec.last_retry_error === 'virtus_reaction_pending');
         const notBeforeMs = legacyReactionWait ? 0 : (Number(rec.not_before || 0) || 0);
         if (notBeforeMs > Date.now()) {
-          if (__edgeDeferredOnceInRun.has(cmdId)) {
-            __edgeIncreaseDeltaReplyPumpBackoff();
-            __edgeScheduleDeltaReplyPumpRetry();
-            break;
-          }
-          __edgeDeferredOnceInRun.add(cmdId);
+          __edgeDeferredOnceInRun.add(logicalKey);
           __edgeRequeueDeltaReplyRecordSync(rec, {
             cmdId,
             reason: 'routing_rotate_wait',
@@ -3167,14 +3184,8 @@ async function __edgeRunDeltaReplyPump() {
 
         if (accountNome && !__edgeIsProfileRuntimeReadySync(accountNome)) {
           // Conta fechada/noite: NÃO queimar a mensagem.
-          // CRÍTICO: refileira 1x por cmd por scan. Na 2ª vista (cópia na cauda) PARA o scan
-          // — senão while(true) multiplica o outbox e spamma log (paranoia infinita).
-          if (__edgeDeferredOnceInRun.has(cmdId)) {
-            __edgeIncreaseDeltaReplyPumpBackoff();
-            __edgeScheduleDeltaReplyPumpRetry();
-            break;
-          }
-          // Já refileirado offline há pouco: NÃO append de novo — só pausa o pump.
+          // One logical retry is kept for the next bounded pass. Other accounts
+          // continue now, including when this account is offline or human held.
           const lastOfflineReason = String(rec.last_retry_reason || '').trim();
           const recTs = Number(rec.ts || 0) || 0;
           const recAgeMs = recTs > 0 ? (Date.now() - recTs) : 0;
@@ -3184,12 +3195,8 @@ async function __edgeRunDeltaReplyPump() {
           );
           if (lastOfflineReason === 'profile_runtime_not_ready' && recTs > 0 && recAgeMs < offlineCoolMs) {
             try { __edgeKickCtDeferredBrowserOffline({ rec }); } catch {}
-            __edgeDeferredOnceInRun.add(cmdId);
-            __edgeIncreaseDeltaReplyPumpBackoff();
-            __edgeScheduleDeltaReplyPumpRetry();
-            break;
           }
-          __edgeDeferredOnceInRun.add(cmdId);
+          __edgeDeferredOnceInRun.add(logicalKey);
           offlineDeferredThisScan += 1;
           __edgeRequeueDeltaReplyRecordSync(rec, {
             cmdId,
@@ -3223,9 +3230,8 @@ async function __edgeRunDeltaReplyPump() {
             }
           } catch {}
           if (offlineDeferredThisScan >= __EDGE_OFFLINE_DEFER_PER_SCAN_CAP) {
-            __edgeIncreaseDeltaReplyPumpBackoff();
-            __edgeScheduleDeltaReplyPumpRetry();
-            break;
+            offlineDeferredThisScan = 0;
+            await new Promise(setImmediate);
           }
           // Segue o scan: outras contas podem estar ready.
           continue;
@@ -3233,12 +3239,7 @@ async function __edgeRunDeltaReplyPump() {
 
         // Humano invocado: browser do operador — não disparar digitação; refileira soft.
         if (accountNome && __edgeIsProfileHumanHeldSync(accountNome)) {
-          if (__edgeDeferredOnceInRun.has(cmdId)) {
-            __edgeIncreaseDeltaReplyPumpBackoff();
-            __edgeScheduleDeltaReplyPumpRetry();
-            break;
-          }
-          __edgeDeferredOnceInRun.add(cmdId);
+          __edgeDeferredOnceInRun.add(logicalKey);
           __edgeRequeueDeltaReplyRecordSync(rec, {
             cmdId,
             reason: 'human_control',
@@ -3289,8 +3290,7 @@ async function __edgeRunDeltaReplyPump() {
 
         // Conta já digitando: refileira 1x e segue OUTRAS contas neste mesmo scan.
         if (accountNome && __edgeDeltaReplyAccountInFlight.has(accountNome)) {
-          if (__edgeDeferredOnceInRun.has(cmdId)) break;
-          __edgeDeferredOnceInRun.add(cmdId);
+          __edgeDeferredOnceInRun.add(logicalKey);
           __edgeRequeueDeltaReplyRecordSync(rec, {
             cmdId,
             reason: 'account_send_inflight',
@@ -3338,8 +3338,10 @@ async function __edgeRunDeltaReplyPump() {
         continue;
       } finally {
         try { if (fd) fs.closeSync(fd); } catch {}
+        if (++scanned % 64 === 0) await new Promise(setImmediate);
       }
     }
+    if (__edgeDeferredOnceInRun.size) __edgeScheduleDeltaReplyPumpRetry();
     if (dispatchedThisScan > 0) {
       try {
         logger.info(
