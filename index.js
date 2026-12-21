@@ -3341,7 +3341,10 @@ async function __edgeRunDeltaReplyPump() {
         if (++scanned % 64 === 0) await new Promise(setImmediate);
       }
     }
-    if (__edgeDeferredOnceInRun.size) __edgeScheduleDeltaReplyPumpRetry();
+    if (__edgeDeferredOnceInRun.size) {
+      __edgeIncreaseDeltaReplyPumpBackoff();
+      __edgeScheduleDeltaReplyPumpRetry();
+    }
     if (dispatchedThisScan > 0) {
       try {
         logger.info(
