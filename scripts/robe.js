@@ -5399,7 +5399,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
     try { await confirmUsedByLocationScope(cidadePerfil, localUsada, selectedLocation.scope); } catch {}
 
     // Pós-publish: dismiss upsell + verificação ID documento (1x/dia). Nunca invalida publish_ok.
-    if (page && !require('./robeBatchSignal').pending(accountBrowser)) {
+    if (page && !require('./robeBatchSignal').pending(browser)) {
       try {
         const idRes = await robePostPublishId.runRobeAutoId({
           page,
@@ -5439,7 +5439,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
       const blockAfterId = postPublishIdResult && (postPublishIdResult.marketplacePhoneConfirm === true || postPublishIdResult.humanRequired === true || postPublishIdResult.ok === false || batch && postPublishIdResult.marked === true);
       if (blockAfterId) stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_renew', skipped: true, reason: 'id_not_completed' });
       // O gate de horário da renovação roda antes de abrir o navegador isolado.
-      if (!blockAfterId && !require('./robeBatchSignal').pending(accountBrowser) && (!batch || batch.last)) {
+      if (!blockAfterId && !require('./robeBatchSignal').pending(browser) && (!batch || batch.last)) {
         try {
           await robePostPublishRenew.runRobeAutoRenewSafe({
             page,
@@ -5451,7 +5451,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
       }
       if (postPublishIdResult && postPublishIdResult.marketplacePhoneConfirm === true) {
         stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_anuncio', skipped: true, reason: 'marketplace_phone_confirm' });
-      } else if ((!batch || batch.last) && !blockAfterId && !require('./robeBatchSignal').pending(accountBrowser)) {
+      } else if ((!batch || batch.last) && !blockAfterId && !require('./robeBatchSignal').pending(browser)) {
         try {
           const deadline = Date.now() + (anuncioFlow.BUDGET_TOTAL_MS || (15 * 60 * 1000));
           const runAnuncio = work => anuncioFlow.runAuto({ page: work, nome, deadlineAt: deadline });
@@ -5483,13 +5483,13 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
         }
       }
     } else {
-      const reason=require('./robeBatchSignal').pending(accountBrowser)?'inbound_during_batch':'page_gone';
+      const reason=require('./robeBatchSignal').pending(browser)?'inbound_during_batch':'page_gone';
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_id', skipped: true, reason });
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_renew', skipped: true, reason });
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_anuncio', skipped: true, reason });
     }
 
-    if (batch && published && !require('./robeBatchSignal').pending(accountBrowser) && !preserveCreatePageForHuman && page && postPublishIdResult?.ok !== false && !postPublishIdResult?.humanRequired && !postPublishIdResult?.marked) {
+    if (batch && published && !require('./robeBatchSignal').pending(browser) && !preserveCreatePageForHuman && page && postPublishIdResult?.ok !== false && !postPublishIdResult?.humanRequired && !postPublishIdResult?.marked) {
       // A confirmed item returns to the seller screen before the next form.
       const seller = require('./marketplaceSellerSession');
       if (!seller.sellingUrl(page.url())) {
@@ -5500,7 +5500,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
       catch (error) { stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'listing_click_history_error', reason: String(error.code || error.message) }); }
     }
     let postManagementRateLimited = false;
-    if ((!batch || batch.last && !postPublishIdResult?.marked) && !require('./robeBatchSignal').pending(accountBrowser) && published && page && page !== postPublishSource && !preserveCreatePageForHuman &&
+    if ((!batch || batch.last && !postPublishIdResult?.marked) && !require('./robeBatchSignal').pending(browser) && published && page && page !== postPublishSource && !preserveCreatePageForHuman &&
         postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
       const deadlineAt = Math.min(batch?.deadlineAt || cycleDeadline, Date.now() + SESSION_LIMIT_MS);
       const postConfig = serverConfig.readServerConfigEffective().robe;
@@ -5536,7 +5536,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
     }
 
     // Account-work never opens or reads Messenger; the direct session owns chat I/O.
-    if ((!batch || batch.last && !postPublishIdResult?.marked) && !require('./robeBatchSignal').pending(accountBrowser) && postNavigation && !postManagementRateLimited && !preserveCreatePageForHuman && published && page && page !== postPublishSource && postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
+    if ((!batch || batch.last && !postPublishIdResult?.marked) && !require('./robeBatchSignal').pending(browser) && postNavigation && !postManagementRateLimited && !preserveCreatePageForHuman && published && page && page !== postPublishSource && postPublishIdResult?.humanRequired !== true && postPublishIdResult?.ok !== false) {
       try {
         await robeNavigationFlow.runStandaloneRoute(page, {
           onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row })

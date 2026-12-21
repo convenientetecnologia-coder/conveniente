@@ -101,3 +101,21 @@ test('no inbox query or DOM uncertainty can stop a batch without a real inbound 
  const f=fixture({unknownInbox:true}),r=await f.run();
  assert.equal(r.inboundDuringBatch,false);assert.equal(r.complete,true);assert.equal(f.calls.length,4);assert.equal(f.counters.cooldown,1);
 });
+
+for(const inbound of [true,false])test(`post-publication uses the current 5G browser signal when the previous direct browser is different: inbound=${inbound}`,async()=>{
+ const previous={},work={},signal=require('./robeBatchSignal'),events=[];let idCalls=0;
+ signal.begin(work,'fixture').inboundDuringBatch=inbound;
+ const a=source.indexOf('    // Pós-publish: dismiss upsell'),b=source.indexOf('    if (batch && published',a);
+ assert.ok(a>=0&&b>a);
+ await vm.runInNewContext('(async()=>{'+source.slice(a,b)+'})()',{
+  page:{},accountBrowser:previous,browser:work,nome:'fixture',titulo:'title',cidadePerfil:'city',attId:'test',
+  batch:{last:false},postPublishIdResult:null,Date,
+  robePostPublishId:{runRobeAutoId:async()=>{idCalls++;return{ok:true}}},
+  require:name=>{assert.equal(name,'./robeBatchSignal');return signal},
+  stepLog:{appendJSONL:(_n,_s,row)=>events.push(row)}
+ });
+ assert.equal(idCalls,inbound?0:1);
+ const event=events.find(e=>e.step==='post_publish_id');assert.ok(event);
+ if(inbound){assert.equal(event.skipped,true);assert.equal(event.reason,'inbound_during_batch');}
+ else assert.equal(event.ok,true);
+});
