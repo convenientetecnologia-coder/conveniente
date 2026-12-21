@@ -12,17 +12,17 @@ test('unknown inbox yields for verification without inventing a 45-minute custom
   assert.equal(promoted,known?1:0);assert.equal(wakes,known?0:1);assert.equal(armed.at,known?4000000:220000);
  }
 });
-test('real reply-command prelude defers before acquiring an account action or waiting on its UI queue',async()=>{
+test('CT-ready reply prelude cancels the route and wakes the account without a reaction deadline',async()=>{
  const a=worker.indexOf("  async ['delta-reply-task']("),b=worker.indexOf('    return admitDeltaReply(',a);
- let interactions=0;
- const object=vm.runInNewContext('({'+worker.slice(a,b)+"throw Error('unexpected_UI_queue');}})",{
-  controllers:new Map(),String,__deltaAwaitHostBootReady:async()=>({ready:true}),
+ let canceled=0,wakes=0;
+ const object=vm.runInNewContext('({'+worker.slice(a,b)+"return {ok:true};}})",{
+  controllers:new Map([['account',{browser:{__ctVirtusNavigation:{cancel:()=>canceled++}}}]]),String,__deltaAwaitHostBootReady:async()=>({ready:true}),
   require:name=>name==='./deltaFinalCollectState'?{blocked:()=>false,issuedAt:()=>1}:name==='./proxyOpenBatch'?{holds:()=>false}:
-    {eligibility:()=>({ready:false,retryAt:900000,detectedAt:100000})},
-  directVirtusScheduler:{interaction:()=>{interactions++}},wakeDirectForTask:()=>assert.fail('must not reserve or wake from inside a serial action')
+    {eligibility:()=>assert.fail('ready reply must not be timed again')},
+  wakeDirectForTask:async()=>wakes++
  });
  const result=await object['delta-reply-task']({nome:'account',thread_key:'thread',texto_resposta:'fixture'});
- assert.equal(result.status,'virtus_reaction_pending');assert.equal(result.retryAt,900000);assert.equal(interactions,1);
+ assert.equal(result.ok,true);assert.equal(canceled,1);assert.equal(wakes,1);assert.equal(result.retryAt,undefined);
 });
 test('real worker admission keeps all Robe resumes outside the hot customer window',async()=>{
  const a=worker.indexOf('async function robeAdmitRhythm('),b=worker.indexOf('\nasync function robeSetAwaitingEnqueue',a);
@@ -34,20 +34,10 @@ test('real worker admission keeps all Robe resumes outside the hot customer wind
  const wait=await run('a');assert.equal(wait.action,'wait');assert.equal(wait.nextAt,12345);assert.equal(admissions,0);
  hot=false;assert.equal((await run('a')).action,'post');assert.equal(admissions,1);
 });
-test('real edge dispatch requeues a reaction deadline durably without burning retries or acknowledging a send',()=>{
- const source=fs.readFileSync(require.resolve('../index'),'utf8'),a=source.indexOf("    if(workerStatus==='virtus_reaction_pending'"),b=source.indexOf("    if(workerStatus==='canceled_final_collect'",a);
- const queued=[],rec={},now=100000;
- const run=vm.runInNewContext('(function(r){const workerStatus=r.status;'+source.slice(a,b)+'})',{
- Date:{now:()=>now},Number,rec,cmdId:'fixture',__edgeRequeueDeltaReplyRecordSync:(r,opts)=>queued.push({r,opts}),__edgeScheduleDeltaReplyPumpRetry(){}});
- run({status:'virtus_reaction_pending',retryAt:now+18*60000});
- assert.equal(queued.length,1);assert.equal(queued[0].r,rec);assert.equal(queued[0].opts.burnRetry,false);assert.equal(queued[0].opts.notBefore,now+18*60000);
- run({status:'virtus_reaction_pending',retryAt:now+21*60000});assert.equal(queued.length,1);
-});
-test('a failed durable reaction enqueue throws instead of silently discarding the reply',()=>{
- const source=fs.readFileSync(require.resolve('../index'),'utf8'),a=source.indexOf("    if(workerStatus==='virtus_reaction_pending'"),b=source.indexOf("    if(workerStatus==='canceled_final_collect'",a);
- const run=vm.runInNewContext('(function(r){const workerStatus=r.status;'+source.slice(a,b)+'})',{
- Date:{now:()=>100000},Number,rec:{},cmdId:'fixture',__edgeRequeueDeltaReplyRecordSync:()=>null,__edgeScheduleDeltaReplyPumpRetry(){}});
- assert.throws(()=>run({status:'virtus_reaction_pending',retryAt:200000}),/persistence_failed/);
+test('Edge has no producer of reaction not_before deadlines after CT generated a reply',()=>{
+ const source=fs.readFileSync(require.resolve('../index'),'utf8');
+ assert.equal(source.includes("if(workerStatus==='virtus_reaction_pending'"),false);
+ assert.equal(source.includes("reason:'virtus_reaction_pending'"),false);
 });
 test('form pacing credits real typing/readiness time and retains a hard watchdog reserve',async()=>{
  const source=fs.readFileSync(require.resolve('./robe'),'utf8'),a=source.indexOf('async function waitBeforeComposeAction('),b=source.indexOf('// PATCH MILITAR',a);

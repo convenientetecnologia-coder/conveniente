@@ -42,23 +42,24 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
    return changed;
   },
   detach,register,
-  attach({nome,browser,probe,isBusy=()=>false,close,navigate,routeLost=()=>false}){
+  attach({nome,browser,probe,isBusy=()=>false,hasPending=()=>false,close,navigate,routeLost=()=>false}){
    detach(nome);const p=policy(nome);p.opened();persist(nome);const s=register({nome,browser});
    let failures=0,nextCheck=0,routeFailures=0;
    const deferCheck=()=>{s.settledAt=null;nextCheck=clock()+Math.min(60000,15000*2**Math.min(2,failures++));};
    s.tick=async()=>{
     if(s.closed||s.busy||!browser.isConnected?.()||clock()<nextCheck)return;
+    if(hasPending()){browser.__ctVirtusNavigation?.cancel?.('virtus_navigation_reply_pending');s.settledAt=null;return;}
     if(browser.__ctVirtusNavigation?.active){s.settledAt=null;return;}
     if(p.snapshot().phase==='hot'&&p.hotActive()&&(!routeLost()||clock()<s.recoverAfter))return;
     s.busy=true;const revision=s.revision;
     try{
-     if(await isBusy()||browser.__ctVirtusNavigation?.active||s.closed||revision!==s.revision){s.settledAt=null;return;}
+     if(await isBusy()||hasPending()||browser.__ctVirtusNavigation?.active||s.closed||revision!==s.revision){s.settledAt=null;return;}
      if(s.settledAt!==null&&clock()-s.settledAt<15000)return;
      const read=await probe();
      // The FIFO resolves the reader one microtask before its own finally
      // updates depth/running. Let it finish, then recheck real competing work.
      await Promise.resolve();
-     if(await isBusy()||browser.__ctVirtusNavigation?.active||s.closed||revision!==s.revision){s.settledAt=null;return;}
+     if(await isBusy()||hasPending()||browser.__ctVirtusNavigation?.active||s.closed||revision!==s.revision){s.settledAt=null;return;}
      if(read?.needsRoute===true&&navigate&&clock()>=s.recoverAfter){
       // A route recovery belongs to this session only. Never keep the old
       // idle observation across a document change, even if recovery fails.
@@ -82,7 +83,7 @@ function create({root=path.join(__dirname,'../dados/perfis'),clock=Date.now,rand
      s.pending=false;
      if(s.settledAt===null){s.settledAt=clock();return;}
      if(clock()-s.settledAt<15000)return;
-     if(await isBusy()||s.closed||revision!==s.revision){s.settledAt=null;return;}
+     if(await isBusy()||hasPending()||s.closed||revision!==s.revision){s.settledAt=null;return;}
      const before=p.snapshot(),decision=p.checked({ready:true,pending:false});
      if(decision.close){
       try{await close(decision);detach(nome,browser);persist(nome);onEvent({nome,event:'direct_virtus_rest',routeRecovered:s.recovered,...decision,emptyStreak:p.snapshot().emptyStreak});}

@@ -1839,6 +1839,18 @@ function __edgeEnsureDeltaReplyOutboxDirsSync() {
   try { fs.mkdirSync(EDGE_DELTA_REPLY_OUTBOX_ACK_DIR, { recursive: true }); } catch {}
 }
 
+let __edgePendingProjectionWarnAt = 0;
+function __edgeTrackVirtusReplyPending(rec) {
+  try { require('./scripts/virtusReplyPending').mark(rec); }
+  catch {
+    // Optional navigation may fail closed; response delivery must still proceed.
+    if (Date.now() - __edgePendingProjectionWarnAt >= 60000) {
+      __edgePendingProjectionWarnAt = Date.now();
+      try { logger.warn('[VIRTUS_PENDING] scheduling projection unavailable'); } catch {}
+    }
+  }
+}
+
 function __edgeReadDeltaReplyCursorSync() {
   try {
     if (!fs.existsSync(EDGE_DELTA_REPLY_OUTBOX_CURSOR_PATH)) return { offset: 0 };
@@ -1934,6 +1946,11 @@ function __edgeWriteAckSync(cmdId, patch = null) {
     const tmp = fp + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8');
     fs.renameSync(tmp, fp);
+    if (payload.dead_letter === true || payload.status === 'canceled_final_collect' ||
+        __edgeIsDeltaReplyFinalSendStatus(payload.final_status || payload.worker?.status)) {
+      try { require('./scripts/virtusReplyPending').settle(cmdId); }
+      catch { try { logger.warn('[VIRTUS_PENDING] terminal scheduling update failed'); } catch {} }
+    }
     return true;
   } catch {
     return false;
@@ -2371,12 +2388,14 @@ function __edgeEnqueueDeltaReplyToDiskSync({ id, nome, thread_key, texto_respost
     ...(normalizedCandidates.length ? { thread_key_candidates: normalizedCandidates } : {})
   };
   if(__edgeUsesProxyDelivery(rec.nome)) {
+    __edgeTrackVirtusReplyPending(rec);
     require('./scripts/virtusDeliveryLedger').stage(rec);
     setImmediate(()=>{try{__edgeRecoverDurableReplies()}catch(error){logger.error('[DELIVERY_RECOVERY]',String(error.message||error))}});
     return cmdId;
   }
   try {
     fs.appendFileSync(EDGE_DELTA_REPLY_OUTBOX_PATH, JSON.stringify(rec) + '\n', 'utf8');
+    __edgeTrackVirtusReplyPending(rec);
   } catch {}
   return cmdId;
 }
@@ -2779,10 +2798,6 @@ async function __edgeDispatchDeltaReplySend(rec, cmdId) {
       { timeoutMs: 180000 }
     );
     const workerStatus = String((r && r.status) || '').trim().toLowerCase();
-    if(workerStatus==='virtus_reaction_pending'&&Number.isFinite(r.retryAt)&&r.retryAt>Date.now()&&r.retryAt<=Date.now()+20*60*1000){
-      if(!__edgeRequeueDeltaReplyRecordSync(rec,{cmdId,reason:'virtus_reaction_pending',error:'virtus_reaction_pending',burnRetry:false,notBefore:r.retryAt}))throw Error('virtus_reaction_persistence_failed');
-      __edgeScheduleDeltaReplyPumpRetry();return;
-    }
     if(workerStatus==='canceled_final_collect'||r?.ok!==true&&require('./scripts/deltaFinalCollectState').blocked(accountNome,threadKey,Number(rec.issued_at)||require('./scripts/deltaFinalCollectState').issuedAt(rec.client_message_id||rec.id))){
       require('./scripts/virtusDeliveryLedger').cancel({account:accountNome,id:String(rec.client_message_id||rec.id)});
       __edgeWriteAckSync(cmdId,{ok:true,status:'canceled_final_collect',sent_to_facebook:false});return;
@@ -3072,6 +3087,7 @@ async function __edgeRunDeltaReplyPump() {
 
         const cmdId = String(rec.id || '').trim() || __edgeComputeCmdIdFallback(rec);
         if (__edgeHasAckSync(cmdId)) {
+          try { require('./scripts/virtusReplyPending').settle(cmdId); } catch {}
           try { __edgeClearDeferredOfflineCtThrottle(cmdId); } catch {}
           try { __edgeClearOfflineLogThrottle(cmdId); } catch {}
           __edgeWriteDeltaReplyCursorSync(nextOffset);
@@ -3079,6 +3095,7 @@ async function __edgeRunDeltaReplyPump() {
         }
 
         const junk = __edgeIsStaleDeltaReplyJunkSync(rec);
+        __edgeTrackVirtusReplyPending(rec);
         if (junk && junk.junk) {
           try { __edgeClearDeferredOfflineCtThrottle(cmdId); } catch {}
           try { __edgeClearOfflineLogThrottle(cmdId); } catch {}
@@ -3114,7 +3131,11 @@ async function __edgeRunDeltaReplyPump() {
 
 
         // Cool-off de rota: item falhou abrir chat → fica no fim; não monopoliza a conta.
-        const notBeforeMs = Number(rec.not_before || 0) || 0;
+        // Reaction delays from either previous policy must not survive restart.
+        // Preserve real transport/offline backoffs; CT alone schedules replies.
+        const legacyReactionWait = (rec.last_retry_reason === 'virtus_reaction_pending' ||
+          rec.last_retry_reason === 'routing_rotate_wait' && rec.last_retry_error === 'virtus_reaction_pending');
+        const notBeforeMs = legacyReactionWait ? 0 : (Number(rec.not_before || 0) || 0);
         if (notBeforeMs > Date.now()) {
           if (__edgeDeferredOnceInRun.has(cmdId)) {
             __edgeIncreaseDeltaReplyPumpBackoff();

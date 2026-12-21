@@ -31,3 +31,19 @@ test('an inbound arriving during attempted closure cannot be erased by rollback'
  session=api.attach({nome:'account',browser:b,probe:async()=>({ready:true,pending:false}),close:async()=>{api.incoming('account',now,'new-thread');throw Error('incoming during close')}});
  await session.tick();now+=16000;await session.tick();assert.equal(api.snapshot('account').phase,'hot');assert.equal(api.snapshot('account').lastInboundAt,now);assert.equal(api.snapshot('account').emptyStreak,0);
 });
+
+test('pending reply cancels an active optional route without probing or closing the browser',async()=>{
+ let pending=true,canceled=0,probed=0;const b=new EventEmitter();b.isConnected=()=>true;
+ b.__ctVirtusNavigation={active:true,cancel:()=>{canceled++;b.__ctVirtusNavigation.active=false}};
+ const api=create({clock:()=>1000000,readState:()=>({}),saveState(){},setTimer:()=>({unref(){}}),clearTimer(){}});
+ const session=api.attach({nome:'account',browser:b,hasPending:()=>pending,probe:async()=>{probed++;return{ready:true,pending:false}},close:()=>assert.fail('cannot close with a pending reply')});
+ await session.tick();assert.equal(canceled,1);assert.equal(probed,0);
+ pending=false;await session.tick();assert.equal(probed,1);
+});
+
+test('a reply arriving during inbox read prevents rest using the second priority check',async()=>{
+ let pending=false,closes=0,now=1000000;const b=new EventEmitter();b.isConnected=()=>true;
+ const api=create({clock:()=>now,readState:()=>({}),saveState(){},setTimer:()=>({unref(){}}),clearTimer(){}});
+ const session=api.attach({nome:'account',browser:b,hasPending:()=>pending,probe:async()=>{pending=true;return{ready:true,pending:false}},close:()=>{closes++}});
+ await session.tick();now+=30000;await session.tick();assert.equal(closes,0);assert.equal(api.snapshot('account').emptyStreak,0);
+});

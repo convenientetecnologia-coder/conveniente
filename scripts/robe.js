@@ -256,8 +256,8 @@ const jitter = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
 // Humanização da criação do classificado:
 // Readiness and typing already consume time; do not add eight dead waits on top.
 const ROBE_POST_HUMANIZE_ENABLED = String(process.env.ROBE_POST_HUMANIZE_ENABLED || '1').trim() !== '0';
-const ROBE_POST_COMPOSE_MIN_MS = Math.max(8_000, parseInt(process.env.ROBE_POST_COMPOSE_MIN_MS || '20000', 10) || 20000);
-const ROBE_POST_COMPOSE_MAX_MS = Math.max(ROBE_POST_COMPOSE_MIN_MS, parseInt(process.env.ROBE_POST_COMPOSE_MAX_MS || '40000', 10) || 40000);
+const ROBE_POST_COMPOSE_MIN_MS = Math.max(8_000, parseInt(process.env.ROBE_POST_COMPOSE_MIN_MS || '120000', 10) || 120000);
+const ROBE_POST_COMPOSE_MAX_MS = Math.max(ROBE_POST_COMPOSE_MIN_MS, parseInt(process.env.ROBE_POST_COMPOSE_MAX_MS || '180000', 10) || 180000);
 const ROBE_POST_PHASE_MIN_MS = Math.max(2000, parseInt(process.env.ROBE_POST_PHASE_MIN_MS || '2000', 10) || 2000);
 const ROBE_TITLE_TYPE_DELAY_MIN_MS = Math.max(20, parseInt(process.env.ROBE_TITLE_TYPE_DELAY_MIN_MS || '45', 10) || 45);
 const ROBE_TITLE_TYPE_DELAY_MAX_MS = Math.max(ROBE_TITLE_TYPE_DELAY_MIN_MS, parseInt(process.env.ROBE_TITLE_TYPE_DELAY_MAX_MS || '125', 10) || 125);
@@ -5366,7 +5366,8 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
 
     const publishedAt = Date.now();
     stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'publish_ok', publishedAt,
-      formElapsedMs:composePlan?.startedAt?publishedAt-composePlan.startedAt:null,softTargetMinMs:150000,softTargetMaxMs:210000 });
+      formElapsedMs:composePlan?.startedAt?publishedAt-composePlan.startedAt:null,
+      softTargetMinMs:ROBE_POST_COMPOSE_MIN_MS,softTargetMaxMs:ROBE_POST_COMPOSE_MAX_MS });
     if (batch) {
       // Publication has its own 20-minute watchdog. Confirmed post phases use
       // their existing long ceilings inside the separately authorized batch.

@@ -263,7 +263,7 @@ async function guardDirectWork(nome,ctrl,purpose) {
   const result=await require('./virtusHandoffGuard').prepare({
     purpose,runners:[virtus,deltaForcedVirtus],
     state:()=>directVirtusScheduler.snapshot(nome),
-    pending:()=>!!(browser._sendLock?.active || ctrl.mainPage?.__virtusDeltaReplyInFlight ||
+    pending:()=>!!(directVirtusPendingWork(nome,browser,virtus) || browser._sendLock?.active || ctrl.mainPage?.__virtusDeltaReplyInFlight ||
       admitDeltaReply.pending(nome) || __deltaReplyIngressIdsByAccount.get(nome)?.size)
   });
   if(result.ok){
@@ -12750,6 +12750,7 @@ async function installDirectVirtusSchedule(nome,browser,runner){
       !browser._sendLock?.active&&!page.isClosed?.()&&!browser.__ctVirtusProxy&&browser.__ctNetworkPurpose==='virtus';
   };
   const session=directVirtusScheduler.attach({nome,browser,
+    hasPending:()=>directVirtusPendingWork(nome,browser,runner),
     isBusy:()=>!available()||runner.getQueueDepth?.()>0||runner.getSweepBusy?.()?.busy===true,
     probe:()=>runner.enqueueScheduleCheck(async()=>{
       if(!available())return {ready:false,reason:'owner_busy'};
@@ -12798,6 +12799,20 @@ function directVirtusRoutePlan(nome, browser) {
   return plan;
 }
 
+function directVirtusPendingWork(nome, browser, runner) {
+  if (browser?._sendLock?.active || runner?.hasReplyPending?.() ||
+      controllers.get(nome)?.mainPage?.__virtusDeltaReplyInFlight ||
+      admitDeltaReply.pending(nome) || __deltaReplyIngressIdsByAccount.get(nome)?.size ||
+      require('./virtusReplyCadence').hasPending(nome) || require('./virtusReplyPending').hasPending(nome)) return true;
+  const read = __deltaWaitingReadQueue.get(nome);
+  if (read?.running || read?.threads?.length) return true;
+  for (const state of __deltaThreadStateMap.values()) {
+    if (state.nome === nome && !['processed', 'processed_historical'].includes(state.status) &&
+        (state.inFlight || state.timerDueAt > 0 || state.messages?.length)) return true;
+  }
+  return false;
+}
+
 function directRouteIdle(nome, browser, runner, {queued=false}={}) {
   const ctrl=controllers.get(nome),want=readJsonFile(desiredPath,{perfis:{}}).perfis?.[nome];
   const sweep=runner.getSweepBusy?.();
@@ -12808,7 +12823,7 @@ function directRouteIdle(nome, browser, runner, {queued=false}={}) {
     ctrl?.trabalhando===true && browser.isConnected?.() && !browser.__ctVirtusProxy && browser.__ctNetworkPurpose==='virtus' &&
     !ctrl.humanControl && !ctrl.configurando && !want?.humanHold && want?.active===true && want.virtus!=='off' &&
     !directVirtusScheduler.hotActive(nome) && !isRobeBusy(nome) && !isOxyFaxinaHold(nome) && !accountHost.workPending(nome) && !browser.__ctVirtusNavigation?.active &&
-    !browser._sendLock?.active && !ctrl.mainPage?.__virtusDeltaReplyInFlight && !admitDeltaReply.pending(nome) &&
+    !directVirtusPendingWork(nome,browser,runner) && !browser._sendLock?.active && !ctrl.mainPage?.__virtusDeltaReplyInFlight && !admitDeltaReply.pending(nome) &&
     !__deltaReplyIngressIdsByAccount.get(nome)?.size && !runner.hasReplyPending?.() &&
     !runner.isSweepPaused?.() && !sweepBusy && (runner.getQueueDepth?.()||0)<=(queued?1:0);
 }
@@ -12897,7 +12912,7 @@ async function runDirectVirtusNavigation(nome, browser, page, phase, action, tim
   const ctrl = controllers.get(nome);
   const ownsPage = () => controllers.get(nome) === ctrl && ctrl?.browser === browser && browser.isConnected?.() && !page.isClosed?.();
   const owned = () => !_shuttingDown && ownsPage() && !(browser.__ctAccountQuarantine?.until > Date.now()) && !ctrl.configurando && !ctrl.humanControl && !isRobeBusy(nome) && !accountHost.workPending(nome);
-  const pending = () => !!(browser._sendLock?.active || ctrl?.mainPage?.__virtusDeltaReplyInFlight ||
+  const pending = () => !!(directVirtusPendingWork(nome,browser,browser.__ctVirtusRouteRunner) || browser._sendLock?.active || ctrl?.mainPage?.__virtusDeltaReplyInFlight ||
     admitDeltaReply.pending(nome) || __deltaReplyIngressIdsByAccount.get(nome)?.size || browser.__ctVirtusRouteRunner?.hasReplyPending?.());
   if (!owned() || pending() || browser.__ctVirtusNavigation?.active) return { ok: false, skipped: true, started: false, elapsedMs: 0, reason: 'navigation_owner_busy' };
   if (directRouteActiveCount >= MAX_CONCURRENT_DIRECT_ROUTES) return { ok: false, skipped: true, started: false, elapsedMs: 0, reason: 'navigation_concurrency_limit' };
@@ -12947,7 +12962,7 @@ async function runDirectVirtusNavigation(nome, browser, page, phase, action, tim
         try {
           const url = new URL(page.url());
           if (/(^|\.)facebook\.com$/.test(url.hostname) && !/^\/(?:login|checkpoint|two_step_verification|auth_platform|recover|security)(?:\.php|\/|$)/i.test(url.pathname) && !/^\/messages(?:\/|$)/.test(url.pathname)) {
-            const urgent = controller.signal.aborted && /inbound|handoff|shutdown|priority|runtime_stopped/.test(String(controller.signal.reason?.message || ''));
+            const urgent = controller.signal.aborted && /inbound|reply|capture_pending|handoff|shutdown|priority|runtime_stopped/.test(String(controller.signal.reason?.message || ''));
             const returnMs = urgent ? 3500 : 15000;
             const interrupted = new Promise((_, reject) => {
               abortReturn = () => reject(controller.signal.reason || Error('virtus_navigation_return_canceled'));
@@ -13045,7 +13060,7 @@ function installHybridAccountLifecycle(nome,ctrl){
 async function closeDirectVirtusForRest(nome,browser,decision){
   const robeNavigationFlow = require('./robeNavigationFlow');
   const ctrl=controllers.get(nome);
-  if(!ctrl||ctrl.browser!==browser||ctrl.configurando||ctrl.humanControl||isRobeBusy(nome)||accountHost.workPending(nome))throw Error('direct_virtus_busy_before_rest');
+  if(!ctrl||ctrl.browser!==browser||ctrl.configurando||ctrl.humanControl||isRobeBusy(nome)||accountHost.workPending(nome)||directVirtusPendingWork(nome,browser,ctrl.virtus))throw Error('direct_virtus_busy_before_rest');
   const before=directVirtusScheduler.snapshot(nome);
   if(directVirtusScheduler.hotActive(nome))throw Error('direct_virtus_inbound_before_close');
   const routePlan=directVirtusRoutePlan(nome,browser);
@@ -16261,10 +16276,6 @@ const handlers = {
     const boot = await __deltaAwaitHostBootReady();
     if (!boot.ready) return { ok: false, error: 'host_boot_not_ready' };
     if(require('./proxyOpenBatch').holds(nome))return {ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'};
-    if(String(nome||'').trim()&&String(thread_key||'').trim()){
-      const reaction=require('./virtusReplyCadence').eligibility(nome,thread_key);
-      if(!reaction.ready){directVirtusScheduler.interaction(nome,reaction.detectedAt);return {ok:false,status:'virtus_reaction_pending',error:'virtus_reaction_pending',retryAt:reaction.retryAt};}
-    }
     if(String(nome||'').trim()&&String(thread_key||'').trim()&&String(texto_resposta||'').trim())await wakeDirectForTask(String(nome).trim());
     return admitDeltaReply(nome,()=>priorityProfileAction(nome,'reply', async () => {
       if(require('./proxyOpenBatch').holds(nome))return {ok:false,error:'delta_runtime_not_ready',reason:'host_opening_batch'};
@@ -29700,12 +29711,12 @@ function __deltaExtractBestTimestampMsFromNode(node) {
     const MAX = 2_600_000_000_000; // ~2052
     const filtered = nums
       .map((n) => Number(n))
-      .filter((n) => Number.isFinite(n) && n >= MIN && n <= MAX);
+      .filter((n) => Number.isFinite(n) && n >= MIN && n <= MAX && n <= now + 10 * 60_000);
     if (!filtered.length) return 0;
-    // Preferir o timestamp mais antigo (ordem humana) quando vierem lotes reversos no sync.
-    // Para casos em que só existe 1 candidato, isso é neutro.
-    filtered.sort((a, b) => a - b);
-    // Se houver candidato absurdamente futuro, ignora; senão, pega o menor (mais antigo).
+    // The caller passes one message operation, never the whole history batch.
+    // A returning customer's current message must win over conversation creation.
+    // Reject impossible future values before choosing; never substitute Date.now().
+    filtered.sort((a, b) => b - a);
     const pick = filtered[0];
     if (!Number.isFinite(pick)) return 0;
     if (pick > (now + 10 * 60_000)) return 0;
@@ -30010,6 +30021,7 @@ function __deltaScheduleWaitingThreadRead(nome, threadKey, original = null) {
   const tk = String(threadKey || '').trim();
   if (!n || !/^\d{12,20}$/.test(tk)) return;
   if (isProfileHumanHeld(n)) return;
+  controllers.get(n)?.browser?.__ctVirtusNavigation?.cancel?.('virtus_navigation_capture_pending');
   let q = __deltaWaitingReadQueue.get(n);
   if (!q) {
     q = { running: false, threads: [] };
