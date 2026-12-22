@@ -2630,15 +2630,11 @@ module.exports = (app, workerClient, fileStore) => {
         return res.json({ ok: false, error: 'cancelled_by_encerrar' });
       }
 
-      let clusterReshuffle = null;
-      try {
-        if (!independentProxy && workerClient && typeof workerClient.reshuffleFairIfIdle === 'function') {
-          clusterReshuffle = await workerClient.reshuffleFairIfIdle('open_all_24h');
-        }
-      } catch (eReshuffle) {
-        clusterReshuffle = { ok: false, reshuffled: false, error: (eReshuffle && eReshuffle.message) || String(eReshuffle) };
-        try { logger.warn('[API][open-all] fair reshuffle falhou; abre no mapa atual', { error: clusterReshuffle.error }); } catch {}
-      }
+      // Independent openings start as soon as desired.active is written above.
+      // Keep the existing worker owner; reshuffling here races those Chrome launches.
+      const clusterReshuffle = {
+        ok: true, reshuffled: false, reason: 'independent_open_preserves_assignment'
+      };
 
       // Se não há ninguém elegível, libera o lock imediatamente (missão concluída: nada a abrir).
       if (eligibleNames.length === 0) {
