@@ -4173,7 +4173,7 @@ function setupGraphqlPublishWatcher(page) {
         bodyReads.get(req).timer = bodyTimer;
       }), canceledRead]);
       const summary = require('./robePublishEvidence').summarizeResponse(body);
-      if (closed || failed.has(req) || !summary.creationAcknowledged || settled) return;
+      if (closed || failed.has(req) || !summary.creationAcknowledged || (settled && !latest?.indeterminate)) return;
       const known = page.__ctRobePublishManifest?.listingIds || [];
       const listingIds = (summary.creationListingIds || []).filter(id => !known.includes(id));
       settled = true;
@@ -4193,6 +4193,7 @@ function setupGraphqlPublishWatcher(page) {
   return {
     promise, arm: () => { armed = true; }, peek: () => latest, pending: () => pending.size > 0,
     async wait(timeoutMs = 2500) {
+      if (latest && !latest.indeterminate) return latest;
       let timer;
       try { return await Promise.race([promise, new Promise(done => { timer = setTimeout(() => done(null), timeoutMs); })]); }
       finally { clearTimeout(timer); }
@@ -4295,13 +4296,18 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
     // A click is never replayed to recover an unread/late response. Re-read the
     // same operation and naturally displayed result before declaring failure.
     for(let check=1;check<=5;check++){
+      const checkStartedAt=Date.now();
       confirmationAttempts=check;
       transport = typeof rail.waitPublishTransport === 'function' ? await rail.waitPublishTransport() : { ok: true };
       const graphql = await gql.wait(check===1?2500:15000);
       publicationProof = await resolveCurrentPublication(page, titulo, graphql, transport);
       if(publicationProof||transport?.failed||transport?.hasErrors)break;
-      stepLog.appendJSONL(nome,'robe',{step:'publish_confirmation_retry',attempt:check,maxAttempts:5,
+      // A settled unreadable-body promise resolves immediately. Space passive
+      // rechecks even in that case, keeping the same observer and submit click.
+      const recheckDelayMs=check<5?Math.max(0,15000-(Date.now()-checkStartedAt)):0;
+      stepLog.appendJSONL(nome,'robe',{step:'publish_confirmation_retry',attempt:check,maxAttempts:5,recheckDelayMs,
         transportOk:transport?.transportOk===true,bodyPending:transport?.bodyPending===true});
+      if(recheckDelayMs)await sleep(recheckDelayMs);
     }
     stepLog.appendJSONL(nome, 'robe', {
       step: rail.direct ? 'publish_direct_evidence' : 'publish_left_proxy',
