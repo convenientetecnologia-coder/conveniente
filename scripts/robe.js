@@ -4286,16 +4286,28 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
     if (rail && rail.backToDirect) {
       try { await rail.backToDirect(); } catch {}
     }
+    if(publishByteBaseline!==null)e.publicationUncertain=true;
     throw e;
   }
   if (rail && flowRes && flowRes.publishClicked === true && proved && proved.ok === true) {
     const left = rail.direct ? {ok:true,bytes:0} : await waitPublishLeftProxy(rail, publishByteBaseline);
-    const transport = typeof rail.waitPublishTransport === 'function' ? await rail.waitPublishTransport() : { ok: true };
-    const graphql = await gql.wait(2500);
-    const publicationProof = await resolveCurrentPublication(page, titulo, graphql, transport);
+    let transport,publicationProof=null,confirmationAttempts=0;
+    // A click is never replayed to recover an unread/late response. Re-read the
+    // same operation and naturally displayed result before declaring failure.
+    for(let check=1;check<=5;check++){
+      confirmationAttempts=check;
+      transport = typeof rail.waitPublishTransport === 'function' ? await rail.waitPublishTransport() : { ok: true };
+      const graphql = await gql.wait(check===1?2500:15000);
+      publicationProof = await resolveCurrentPublication(page, titulo, graphql, transport);
+      if(publicationProof||transport?.failed||transport?.hasErrors)break;
+      stepLog.appendJSONL(nome,'robe',{step:'publish_confirmation_retry',attempt:check,maxAttempts:5,
+        transportOk:transport?.transportOk===true,bodyPending:transport?.bodyPending===true});
+    }
     stepLog.appendJSONL(nome, 'robe', {
       step: rail.direct ? 'publish_direct_evidence' : 'publish_left_proxy',
-      ok: !!left.ok,
+      ok: !!publicationProof,
+      transportSent:!!left.ok,
+      confirmationAttempts,
       bytes: left.bytes || 0,
       transport,
       asn: proved.asn || null,
@@ -4322,7 +4334,8 @@ async function publishAndWatch(page, titulo, nome, { watchOverlayMs = PUBLISH_OV
     }
     try { if (rail.backToDirect) await rail.backToDirect(); } catch {}
     gql.cleanup && gql.cleanup();
-    return { ok: false, reason: rail.direct?'publish_native_unconfirmed':'publish_not_left_proxy', publishClicked: true, proxyRequired: !rail.direct, proxySent: false, stopAttempt:!!rail.direct, bytes: left.bytes || 0 };
+    return { ok: false, reason: rail.direct?'publish_native_unconfirmed':'publish_not_left_proxy', publishClicked: true,
+      publicationUncertain:true,confirmationAttempts,proxyRequired: !rail.direct, proxySent: false, stopAttempt:!!rail.direct, bytes: left.bytes || 0 };
   }
   if (rail && rail.backToDirect) {
     try { await rail.backToDirect(); } catch {}
@@ -4543,9 +4556,7 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
     if (begun.action !== 'started') return {ok:false,skipped:true,reason:'rhythm_round_changed',published:false};
     rhythmStarted = true;
     emit({ step: 'robe_batch_start', target: count, resumed:admission.resumed===true, completedBefore:admission.completedCount||0, baseCount:admission.baseCount, light:admission.light, roundId:admission.roundId, budgetMs: context.deadlineAt - Date.now(), proxy: !!rail });
-    const result = await batchPolicy.executeBatch({
-      count, onEvent: emit,
-      shouldStop: async () => {
+    const shouldStopBatch=async () => {
         if (!browser.__ctUnifiedDirect && require('./robeBatchSignal').pending(browser)) return 'inbound_during_batch';
         if (!browser.isConnected?.()) return 'browser_disconnected';
         if (Date.now() >= context.deadlineAt) return 'batch_watchdog';
@@ -4559,7 +4570,10 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         const desired = store.readJsonSafe(store.desiredPath, { perfis: {} }).perfis?.[nome];
         if (desired?.humanHold || desired?.active === false) return 'profile_paused';
         return null;
-      },
+      };
+    const result = await batchPolicy.executeBatch({
+      count, onEvent: emit,
+      shouldStop:shouldStopBatch,
       between: async () => {
         if (context.page && !context.page.isClosed?.()) await require('./uiCadence').wait(context.page, jitter(2500,5000));
       },
@@ -4575,10 +4589,21 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
         return null;
       },
       publish: async ({ index, last }) => {
-        rail?.beginPublication(index + 1);
-        const result = await startRobeItem(browser, nome, robePauseMs, workingNames, photoDeletePolicy, {
-          ...context, index, count, last, onPage: page => { context.page = page; }
+        const result=await require('./robeItemRetry').run({
+          shouldStop:shouldStopBatch,onEvent:row=>emit({index:index+1,...row}),
+          wait:async ms=>{
+            if(browser.__ctUnifiedDirect)await browser.__ctUnifiedDirect.ui.checkpoint();
+            if(context.page&&!context.page.isClosed?.())await require('./uiCadence').wait(context.page,ms);else await sleep(ms);
+          },
+          publish:async({attempt,maxAttempts})=>{
+            rail?.beginPublication(index+1);
+            return startRobeItem(browser,nome,robePauseMs,workingNames,photoDeletePolicy,{
+              ...context,index,count,last,retryManaged:true,retryAttempt:attempt,retryMaxAttempts:maxAttempts,
+              onPage:page=>{context.page=page;}
+            });
+          }
         });
+        if(result?.published)try{await flowAlertFlags.clearRobePostError(nome);}catch{}
         if (result?.published && result.city) context.routing.cities.push(result.city);
         return result;
       }
@@ -4609,6 +4634,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
   let accountBrowser = null;
   let postPublishSource = null;
   let published = false;
+  let publicationUncertain=false;
   let sawBeforeUnloadDialog = false;
   let abortedByCooldown = false;
   let abortedByClose = false;
@@ -5307,6 +5333,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
     for (let i = 0; i < 2 && !published; i++) {
       stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'publish_try_race', try: i+1 });
       pubRes = await publishAndWatch(page, titulo, nome, { watchOverlayMs: 12000 });
+      publicationUncertain=pubRes?.publishClicked===true&&!pubRes?.ok;
       if (pubRes?.ok && pubRes.listingId) confirmedListingId = String(pubRes.listingId);
       if (pubRes?.stopAttempt) {
         stepLog.appendJSONL(nome, 'robe', {attempt:attId,step:'publish_not_clicked',reason:pubRes.reason});
@@ -5603,6 +5630,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
   // - em falha/abort sem publicação, apenas liberamos a reserva para não travar o pool.
   // Isso evita "esgotar" fotos por retentativas/erros técnicos.
   } catch (e) {
+    publicationUncertain=publicationUncertain||e?.publicationUncertain===true;
     if (page?.__ctRobeRateLimited || e?.ROBE_RATE_LIMITED === true || /marketplace_rate_limit_1675004|\b1675004\b/.test(String(e?.message || ''))) {
       rateLimitedHit = true;
       if (!page?.__ctRobeRateLimitedPersisted && e?.ROBE_RATE_LIMITED !== true) await require('./accountRateLimitGuard').trip(page,nome, { source: 'publish_rate_limit', onEvent: row => stepLog.appendJSONL(nome, 'robe', { attempt: attId, ...row }) });
@@ -5685,10 +5713,12 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
     // Tipo de issue (no-photo vs erro geral)
     const isNoPhoto = /sem foto dispon[ií]vel/i.test(errMsg);
     const isMarketplaceRateLimit = errMsg.includes(MARKETPLACE_RATE_LIMIT_ERR) || /1675004/.test(errMsg);
+    const retryRecoverable=require('./robeItemRetry').canRetry({error:errMsg,published,publicationUncertain});
+    const retryPending=batch?.retryManaged&&retryRecoverable&&batch.retryAttempt<batch.retryMaxAttempts;
     const issueType = isNoPhoto ? 'robe_no_photo' : 'robe_error';
     if (published === true) {
       try { await flowAlertFlags.clearRobePostError(nome); } catch {}
-    } else if (flowAlertFlags.shouldMarkRobePostError({
+    } else if (!retryPending&&flowAlertFlags.shouldMarkRobePostError({
       started: postFlowStarted,
       published: false,
       limitPosting: limitPostingHit === true || !!(e && e.LIMIT_POSTING === true),
@@ -5721,6 +5751,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
           return m;
         });
       }
+      if(!batch){
       const isChromeSick = (e && e.CHROME_SICK === true) || isChromeProtocolSickError(errMsg);
       const isQueueEmpty = errMsg.includes('robe_v2_queue_empty');
       const pause = isQueueEmpty
@@ -5743,6 +5774,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
           : (isChromeSick ? 'chrome_sick_settle' : 'erro_tecnico_config');
         await logIssue(nome, 'robe_error', `Erro técnico (${reason}); cooldown ${Math.ceil(pause/60000)}min: ${errMsg}`);
       } catch {}
+      }
     } catch {}
 
     // Em falha: NÃO consumir foto como "postada". Apenas libera a reserva para evitar lock/stuck.
@@ -5752,7 +5784,9 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
       if (fotoNome) await fotos.releaseReservation(nome, fotoNome);
     } catch {}
 
-    return { ok: false, published, city: cidadePerfil, postPublishId: postPublishIdResult, error: errMsg, retryable: isMarketplaceRateLimit, errorCode: isMarketplaceRateLimit ? MARKETPLACE_RATE_LIMIT_ERR : null, chromeSick: (e && e.CHROME_SICK === true) || isChromeProtocolSickError(errMsg), log: stepLogArr };
+    return { ok: false, published,publicationUncertain, city: cidadePerfil, postPublishId: postPublishIdResult, error: errMsg,
+      retryable:batch?.retryManaged?retryRecoverable:isMarketplaceRateLimit,errorCode: isMarketplaceRateLimit ? MARKETPLACE_RATE_LIMIT_ERR : null,
+      chromeSick: (e && e.CHROME_SICK === true) || isChromeProtocolSickError(errMsg), log: stepLogArr };
 
   } finally {
     clearTimeout(cycleTimer);

@@ -10111,7 +10111,11 @@ async function normalizeCooldown(nome) {
   try {
     const now = Date.now();
     const ctrl = controllers.get(nome);
-    const man = await manifestStore.read(nome).catch(()=>null);
+    let man = await manifestStore.read(nome).catch(()=>null);
+    if(typeof getRuntimeServerConfig==='function'&&(man?.robeRhythm?.proxima_rodada_leve||man?.robeRhythm?.round?.light||man?.robeRhythm?.lastEvent?.path==='dayoff')){
+      const reconciled=await require('./robeRhythm').reconcileDisabled(nome,getRuntimeServerConfig().robe);
+      if(reconciled.changed)man=await manifestStore.read(nome);
+    }
     try {
       robeMeta[nome] = robeMeta[nome] || {};
       robeMeta[nome].pauseReason = man.robePauseReason || null;

@@ -29,7 +29,7 @@ function watchPhotoUpload(page,{timeoutMs=300000,healthGraceMs=30000,healthPollM
   const allowed=budget.timeout(page,timeoutMs,start);
   if(allowed<=0)throw Error('photo_upload_budget_exhausted');
   const abort=new AbortController(),grace=Math.min(30000,Math.max(0,healthGraceMs)),poll=Math.min(1000,Math.max(10,healthPollMs));
-  let settled=false,validating=false,timer,healthTimer,failureTimer,unhealthySince=null;
+  let settled=false,validating=false,timer,healthTimer,failureTimer,unhealthySince=null,serverConfirmation=null;
   let requestsSeen=0,responsesSeen=0,failedRequests=0;
   let resolve;
   const result=new Promise(done=>{resolve=done;});
@@ -55,13 +55,21 @@ function watchPhotoUpload(page,{timeoutMs=300000,healthGraceMs=30000,healthPollM
       const confirmation=photoConfirmation(res.status(),await res.text());
       if(settled)return;
       if(!confirmation.ok){finish(confirmation);return;}
+      serverConfirmation=confirmation;
       validating=true;
       const handle=await page.waitForFunction(()=>{
         const loaded=img=>img.complete&&img.naturalWidth>0;
         if(Array.from(document.images).some(img=>loaded(img)&&String(img.src||'').startsWith('blob:')))return true;
         return Array.from(document.querySelectorAll('[aria-label]')).some(el=>{
           if(!/remover foto|remove photo/i.test(el.getAttribute('aria-label')||''))return false;
-          for(let p=el,i=0;p&&i<8;i++,p=p.parentElement)if(Array.from(p.querySelectorAll('img')).some(loaded))return true;
+          if(el.isConnected===false||el.getAttribute('aria-disabled')==='true')return false;
+          for(let p=el,i=0;p&&i<8;i++,p=p.parentElement){
+            if(Array.from(p.querySelectorAll('img')).some(loaded))return true;
+            // Native attachment state is authoritative after the upload endpoint
+            // returned a photo ID; a CSS thumbnail need not contain an img.
+            const text=String(p.innerText||p.textContent||'').replace(/\s+/g,' ');
+            if(/(?:^|\D)[1-9]\d*\s+(?:fotos?\s+anexad[ao]s?|photos?\s+attached)\b/i.test(text))return true;
+          }
           return false;
         });
       },{timeout:Math.max(1,allowed-(Date.now()-start)),signal:abort.signal});
@@ -72,7 +80,8 @@ function watchPhotoUpload(page,{timeoutMs=300000,healthGraceMs=30000,healthPollM
       if(error?.code==='interaction_without_healthy_proxy_turn'){
         finish({ok:false,reason:'photo_proxy_unhealthy',proxyUnavailable:true});return;
       }
-      if(validating)finish({ok:false,reason:'photo_preview_unconfirmed'});
+      if(validating)finish({ok:false,reason:'photo_preview_unconfirmed',serverConfirmed:!!serverConfirmation?.ok,
+        photoId:serverConfirmation?.photoId||null,error:String(error?.message||error).slice(0,180)});
       // A failed response body can precede the browser's own upload retry.
     }
   }

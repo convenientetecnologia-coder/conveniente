@@ -17,7 +17,7 @@ async function phoneScenario({ sentBytes = 0, proveFails = false, transportOk = 
       return { ok: true, ip: '192.0.2.1', asn: 'AS22085' };
     },
     markPublishClick: () => events.push('baseline'),
-    waitPublishTransport: async () => ({ ok: transportOk, listingIds: transportOk ? ['12345678901'] : [] }),
+    waitPublishTransport: async () => ({ ok: transportOk,transportOk,creationConfirmed:transportOk,listingIds: transportOk ? ['12345678901'] : [] }),
     backToDirect: async () => events.push('direct'),
     destroy: async () => { events.push('destroy_robe'); events.push('release'); }
   };
@@ -25,12 +25,14 @@ async function phoneScenario({ sentBytes = 0, proveFails = false, transportOk = 
   const end = source.indexOf('  // Logging array para rounds de dwell', start);
   const wStart = source.indexOf('async function waitPublishLeftProxy(');
   const wEnd = source.indexOf('async function clickFlowExactRetry(', wStart);
-  const fn = vm.runInNewContext(source.slice(wStart, wEnd) + source.slice(start, end) + '\nreturn { proxySent };\n}\npublishAndWatch', {
+  const proofStart=source.indexOf('async function resolveCurrentPublication('),proofEnd=source.indexOf('// Constantes de thresholds',proofStart);
+  const fn = vm.runInNewContext(source.slice(proofStart,proofEnd)+source.slice(wStart, wEnd) + source.slice(start, end) + '\nreturn { proxySent };\n} finally {gql.cleanup();}\n}\npublishAndWatch', {
     flowAlertFlags: { clearRobePostError: async () => {} },
     PUBLISH_OVERLAY_WATCH_MS: 0, Date: { now: () => time }, sleep: async ms => { time += ms; },
-    attachLimitOverlaySentinel: async () => {}, setupGraphqlPublishWatcher: () => ({ cleanup() {} }),
+    attachLimitOverlaySentinel: async () => {}, setupGraphqlPublishWatcher: () => ({cleanup(){},peek:()=>null,pending:()=>false,arm(){},wait:async()=>null}),
+    manifestStore:{read:async()=>({})},verifyOnSellerByTitle:async()=>({found:false}),
     stepLog: { appendJSONL: (_n, _f, row) => events.push(row) },
-    require: () => { throw Error('não deve comutar navegador do Virtus'); },
+    require: name => {if(name==='./robePublishEvidence')return {setManifestBaseline:page=>{page.__ctRobePublishManifest={available:true,listingIds:[]}}};throw Error('não deve comutar navegador do Virtus');},
     clickFlowExactRetry: async (_p, _n, opts) => {
       await opts.onBeforePublish(); bytes += 4096;
       await opts.onPublishClick(); events.push('publish_click'); bytes += sentBytes;
@@ -102,9 +104,10 @@ test('Avançar precede a troca de rede; Publicar ocorre depois da prova e do mar
   const click = vm.runInNewContext(source.slice(start, end) + '\nclickFlowExactRetry', {
     stepLog:{appendJSONL(){}},
     dismissListingError: async () => {}, dismissOpenListbox: async () => {}, sleep: async () => {},
-    findFooterAction: async () => actions.shift(), clickOnce: async (_p, handle) => events.push(handle)
+    findFooterAction: async () => actions.shift(), clickOnce: async (_p, handle) => events.push(handle),
+    require:name=>{if(name==='./uiCadence')return {pause:async()=>{}};throw Error(name);}
   });
-  const result = await click({}, 'test', {
+  const result = await click({url:()=> 'https://facebook.com/marketplace/create/item',waitForFunction:async()=>({dispose:async()=>{}})}, 'test', {
     onBeforePublish: async () => events.push('prove_mobile'), onPublishClick: async () => events.push('baseline')
   });
   assert.equal(result.publishClicked, true);

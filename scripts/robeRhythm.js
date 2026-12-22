@@ -142,6 +142,37 @@ function createRhythm({ store: suppliedStore, clock = Date.now, random = Math.ra
       return saveNext(m,nextCooldown(robe,now,random),round.light?'light':'normal',now,{...details,roundId,baseCount:round.baseCount,count:round.count});
     }); } finally { activeRounds.delete(`${owner}:${roundId}`); }
   }
+  async function reconcileDisabled(account,robe){
+    const cfg=settings(robe);
+    const eligible=(m,now)=>{
+      const state=m?.robeRhythm,last=state?.lastEvent;
+      if(!m||held(m,now)||state?.round?.state==='running'||state?.round?.state==='paused')return false;
+      if(state?.round?.state==='ready')return state.round.light===true&&(!cfg.ativo||!cfg.modo_leve_ativo);
+      if(!ownsCooldown(m))return false;
+      return (last.path==='dayoff'&&(!cfg.ativo||!cfg.dayoff_ativo))||
+        (state.proxima_rodada_leve===true&&(!cfg.ativo||!cfg.modo_leve_ativo));
+    };
+    if(!eligible(await store().read(account),clock()))return {action:'unchanged',changed:false};
+    return mutate(account,(m,now)=>{
+      if(!eligible(m,now))return {action:'unchanged',changed:false};
+      if(m.robeRhythm.round?.state==='ready'){
+        const round=m.robeRhythm.round;round.light=false;round.count=round.baseCount;
+        m.robeRhythm.proxima_rodada_leve=false;m.robeRhythm.revision=id();
+        const row={...m.robeRhythm.lastEvent,path:'normal',label:'Postagem Normal',light:false,count:round.count,
+          reason:'optional_rhythm_disabled',at:now};m.robeRhythm.lastEvent=row;
+        return {action:'post',changed:true,roundId:round.id,count:round.count,baseCount:round.baseCount,light:false,row};
+      }
+      const previous=m.robeRhythm.lastEvent;
+      const normal=nextCooldown({...robe,config_ritmo:{...robe.config_ritmo,ativo:false}},now,random);
+      const baseMinutes=previous.path==='dayoff'?normal.baseMinutes:(Number(previous.baseMinutes)||normal.baseMinutes);
+      const nextAt=Math.max(now,(Number(previous.at)||now)+baseMinutes*60000);
+      m.robeCooldownUntil=nextAt;m.robeCooldownRemainingMs=0;
+      const row=event('normal',{nextAt,light:false},now,{minutes:Math.ceil((nextAt-now)/60000),baseMinutes,
+        reason:'optional_rhythm_disabled',previousPath:previous.path,previousNextAt:previous.nextAt});
+      m.robeRhythm={...m.robeRhythm,revision:id(),proxima_rodada_leve:false,lastEvent:row};
+      return {action:'normal',changed:true,nextAt,until:nextAt,light:false,row};
+    });
+  }
   async function checkpoint(account,roundId,completedCount) {
     return mutate(account,(m,now)=>{
       const round=m.robeRhythm?.round;
@@ -160,7 +191,7 @@ function createRhythm({ store: suppliedStore, clock = Date.now, random = Math.ra
       return {action:'paused',changed:true,roundId,remaining:round.remaining,row:{step:'robe_batch_paused',roundId,completedCount:round.completedCount,remaining:round.remaining,reason:round.pauseReason,at:now}};
     });}finally{activeRounds.delete(`${owner}:${roundId}`);}
   }
-  return { admit,begin,complete,checkpoint,pause,outside:(account,robe)=>admit(account,robe,{outsideOnly:true}) };
+  return { admit,begin,complete,checkpoint,pause,reconcileDisabled,outside:(account,robe)=>admit(account,robe,{outsideOnly:true}) };
 }
 const runtime=createRhythm();
 const instance=options=>options?createRhythm(options):runtime;
@@ -168,3 +199,4 @@ module.exports={DEFAULTS,DAYS,weekday,settings,validationErrors,nextCooldown,own
   admit:(a,c,o)=>instance(o).admit(a,c),outside:(a,c,o)=>instance(o).outside(a,c),
   begin:(a,id,o)=>instance(o).begin(a,id),complete:(a,id,c,details,o)=>instance(o).complete(a,id,c,details),
   checkpoint:(a,id,n,o)=>instance(o).checkpoint(a,id,n),pause:(a,id,details,o)=>instance(o).pause(a,id,details)};
+module.exports.reconcileDisabled=(a,c,o)=>instance(o).reconcileDisabled(a,c);

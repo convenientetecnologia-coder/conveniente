@@ -2,7 +2,7 @@
 const test = require('node:test'), assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs');
 const source = fs.readFileSync(require.resolve('./robe'), 'utf8'), policy = require('./robeBatchPolicy');
 const start = source.indexOf('async function startRobe('), end = source.indexOf('async function startRobeItem(', start);
-function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = false, quarantineAfter = -1, baseCount = 4, light = false, flags = {ativo:false}, random = () => 0, pendingAfter=-1, unknownInbox=false,unified=false } = {}) {
+function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = false, quarantineAfter = -1, baseCount = 4, light = false, flags = {ativo:false}, random = () => 0, pendingAfter=-1, unknownInbox=false,unified=false,retryFailures={} } = {}) {
   const events = [], calls = [], counters = { open: 0, close: 0, cooldown: 0, pause: 0 };
   const manifest = { fp: {}, cookies: [], accountFlags: {} }, browser = { isConnected: () => true }, page = { isClosed: () => false };
   if (quarantined) manifest.robeRateLimitedUntil = Date.now() + require('./robeRateLimit').PAUSE_MS;
@@ -27,11 +27,13 @@ function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = fals
       if (batch.index === throwAt) throw Error('test_throw');
       if (batch.index === quarantineAfter) manifest.robeRateLimitedUntil = Date.now() + require('./robeRateLimit').PAUSE_MS;
       if (batch.index === pendingAfter) require('./robeBatchSignal').begin(browser,'account').inboundDuringBatch=true;
+      if(batch.retryAttempt<=(retryFailures[batch.index]||0))return {ok:false,published:false,error:'photo_upload_unconfirmed:photo_preview_unconfirmed',retryable:true};
       if(unified&&batch.index===0)replies.push(browser.__ctUnifiedDirect.ui.run(()=>{events.push('reply_sent');return {ok:true};},{reply:true}));
       return batch.index === failAt ? { ok: false, published: false, error: 'publish_not_confirmed' } : { ok: true, published: true, city: 'Curitiba' };
     },
     require: name => {
       if (name === './robeRhythm') return rhythm;
+      if (name === './robeItemRetry') return require('./robeItemRetry');
       if (name === './robeWindowCooldown') return {reschedule:(account,options)=>require('./robeWindowCooldown').reschedule(account,{...options,clock:()=>when,random:()=>0,onEvent(){}})};
       if (name === './robeRateLimit') return require('./robeRateLimit');
       if (name === './mobilePublishProxy') return { readSettings: () => ({ enabled: true }) };
@@ -53,6 +55,14 @@ test('actual Robe wrapper holds exactly one browser/rail for four confirmed item
   assert.equal(r.publishedCount, 4); assert.equal(r.complete, true);
   assert.deepEqual(f.counters, { open: 1, close: 1, cooldown: 1, pause: 3 });
   assert.equal(f.calls[0].index, 0); assert.equal(f.calls[3].last, true); assert.equal(f.active.size, 0);
+});
+
+test('actual runtime retries a failed fourth item, completes the batch and draws only one final cooldown',async()=>{
+ const f=fixture({baseCount:6,retryFailures:{3:2}}),r=await f.run();
+ assert.equal(r.complete,true);assert.equal(r.publishedCount,6);assert.equal(f.calls.length,8);
+ assert.deepEqual(f.calls.filter(x=>x.index===3).map(x=>x.retryAttempt),[1,2,3]);
+ assert.equal(f.counters.cooldown,1);assert.equal(f.counters.open,1);assert.equal(f.counters.close,1);
+ assert.equal(f.events.filter(e=>e.step==='robe_item_retry_recovered').length,1);
 });
 test('direct shared session answers a ready CT reply after publish_ok and resumes the remaining batch in the same browser',async()=>{
  const f=fixture({unified:true,pendingAfter:0}),result=await f.run();

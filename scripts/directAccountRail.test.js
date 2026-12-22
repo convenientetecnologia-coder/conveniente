@@ -40,3 +40,16 @@ test('actual Robe publication branch never classifies a direct confirmation fail
   if(!confirmed){assert.equal(result.proxyRequired,false);assert.equal(result.stopAttempt,true);assert.equal(result.reason,'publish_native_unconfirmed');}
  }
 });
+test('actual publication branch recovers a late creation proof on the third read without submitting again',async()=>{
+ const vm=require('node:vm'),source=fs.readFileSync(path.join(__dirname,'robe.js'),'utf8');
+ const start=source.indexOf('  if (rail && flowRes && flowRes.publishClicked'),end=source.indexOf('  if (rail && rail.backToDirect)',start);
+ let reads=0;const events=[];
+ const rail={direct:true,withStage:true,waitPublishTransport:async()=>({transportOk:true,creationConfirmed:++reads>=3}),backToDirect:async()=>{}};
+ const result=await vm.runInNewContext('(async()=>{'+source.slice(start,end)+'})()',{
+  rail,flowRes:{publishClicked:true},proved:{ok:true},publishByteBaseline:0,gql:{wait:async()=>null,cleanup(){}},
+  page:{},titulo:'title',nome:'account',stepLog:{appendJSONL:(_a,_b,row)=>events.push(row)},
+  resolveCurrentPublication:async(_p,_t,_g,tr)=>tr.creationConfirmed?{listingId:'12345678901',confirmation:'graphql_transport'}:null
+ });
+ assert.equal(reads,3);assert.equal(result.ok,true);assert.equal(events.filter(e=>e.step==='publish_confirmation_retry').length,2);
+ assert.equal(events.find(e=>e.step==='publish_direct_evidence').ok,true);
+});

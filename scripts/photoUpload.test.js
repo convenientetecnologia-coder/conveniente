@@ -81,3 +81,12 @@ test('canceling preview observation aborts the actual browser wait and removes e
  await new Promise(setImmediate);watch.cancel();assert.equal((await watch.wait()).ok,false);
  assert.equal(aborted,true);for(const event of ['response','close','request','requestfailed'])assert.equal(page.listenerCount(event),0);
 });
+
+test('server-confirmed native attachment counts even when Chrome paints its thumbnail without an img element',async()=>{
+ const page=new EventEmitter(),card={innerText:'Fotos 1/10 1 foto anexada',querySelectorAll:()=>[]};
+ const remove={isConnected:true,getAttribute:k=>k==='aria-label'?'Remover foto 1 de 1':null,querySelectorAll:()=>[],parentElement:card};
+ page.waitForFunction=async fn=>{const previous=global.document;try{global.document={images:[],querySelectorAll:()=>[remove]};assert.equal(fn(),true);return {dispose:async()=>{}};}finally{global.document=previous}};
+ const watch=watchPhotoUpload(page,{timeoutMs:100});
+ page.emit('response',{request:()=>({method:()=>'POST'}),url:()=>'https://upload.facebook.com/ajax/photo/upload',status:()=>200,text:async()=>'{"payload":{"photoID":"123456789"}}'});
+ const r=await watch.wait();assert.equal(r.ok,true);assert.equal(r.photoId,'123456789');assert.equal(r.preview,true);
+});
