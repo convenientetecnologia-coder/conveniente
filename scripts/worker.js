@@ -8987,7 +8987,7 @@ async function activateOnce(nome, source = '', operator = '', {networkPurpose='a
     try {
       const desired = readJsonFile(desiredPath, { perfis: {} });
       _humanHoldAtStart = !!(desired && desired.perfis && desired.perfis[nome] && desired.perfis[nome].humanHold === true);
-      if (_humanHoldAtStart) {
+      if (_humanHoldAtStart && !require('./manualHumanControl').preserveOnOpen(desired.perfis?.[nome], networkPurpose)) {
         try {
           await fileStore.withDesiredFileLockUpdate((d) => {
             d = d || {};
@@ -13919,7 +13919,7 @@ const handlers = {
     const boot = await __deltaAwaitHostBootReady();
     if (!boot.ready) return { ok: false, error: 'host_boot_not_ready' };
     const manual = !String(operator||'').trim() || /^(?:unknown|admin|ui|manual|user|humano|human)/i.test(String(operator));
-    if (manual && isAccountProvisioningPending(nome)) return handlers.invoke_human({ nome, manualRequested:false });
+    if (manual && isAccountProvisioningPending(nome)) return handlers.invoke_human({ nome, manualRequested:true });
     return lockProfileAction(nome, async () => {
       logger.info('[HANDLER] activate chamada', { nome });
       const r = await activateOnce(nome, 'message', operator);
@@ -18775,7 +18775,7 @@ perfis.push({
   activationHeldUntil: robeMeta[nome]?.activationHeldUntil || null,
   killGuardUntil: robeMeta[nome]?.killGuardUntil || null,
   manualHuman: require('./manualHumanControl').requested(desiredSnap.perfis?.[nome]),
-  reopenAt: require('./terminalAccountPolicy').reason(man?.accountFlags)||require('./manualHumanControl').requested(desiredSnap.perfis?.[nome]) ? null : robeMeta[nome]?.reopenAt || null,
+  reopenAt: require('./independentOpening').nextReopenAt({online:isLiveBrowserCtrl(controllers.get(nome)),want:desiredSnap.perfis?.[nome],restricted:!!require('./terminalAccountPolicy').reason(man?.accountFlags),schedule:directScheduleEnabled()?directVirtusScheduler.snapshot(nome):null,fallback:robeMeta[nome]?.reopenAt}),
   manifestStatus,
   closingReason: robeMeta[nome]?.closingReason || null,
   proxyOpening: proxyOpeningEnabled()?{inFlight:proxyOpeningCoordinator.running.has(nome),readiness:proxyOpenReadiness.snapshot(),localLimit:proxyOpeningCoordinator.limit,batchHeld:require('./proxyOpenBatch').holds(nome)}:null,

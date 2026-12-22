@@ -2102,30 +2102,46 @@ async function openActionNeededListing(page, { mode = 'today', preferTitle = '',
 
         const actionRe = new RegExp(actionSource);
         const preferN = normLocal(preferIn).slice(0, 48);
+        const visible=el=>{const r=el.getBoundingClientRect();return r.width>2&&r.height>2&&!el.closest('[aria-hidden="true"],[inert]')};
+        const listingButtons=root=>{
+          const summaries=Array.from(root.querySelectorAll('[role="button"][aria-label],a[aria-label]')).filter(el=>visible(el)&&/\b(?:anunciado\s+(?:em|hoje|ontem)|listed\s+(?:on|today|yesterday))\b/.test(normLocal(el.getAttribute('aria-label'))));
+          const links=Array.from(root.querySelectorAll('a[href*="/marketplace/item/"]')).filter(el=>visible(el)&&!summaries.some(s=>s.contains(el)||el.contains(s)));
+          return [...summaries,...links];
+        };
+        const listReady=listingButtons(document).length>0;
 
         const actionNodes = Array.from(
           document.querySelectorAll('div, span, h2, h3, p, a, [role="button"]')
         ).filter((el) => {
           const t = normLocal(el.innerText || el.textContent || '');
-          if (!t || t.length > 180) return false;
+          if (!t || t.length > 180 || !visible(el)) return false;
           return actionRe.test(t);
         });
 
         const cards = [];
+        let unboundActions=0;
         for (const node of actionNodes) {
           let root = node;
+          let bounded=false;
+          const declaredCard=node.closest('article,[role="listitem"]');
           for (let i = 0; i < 14 && root && root !== document.body; i++) {
+            if(root.tagName==='MAIN'||root.getAttribute('role')==='main')break;
+            if(declaredCard&&!declaredCard.contains(root))break;
+            const summaries=listingButtons(root);
+            if(new Set(summaries.map(el=>normLocal(el.getAttribute('aria-label')||el.getAttribute('href')))).size>1)break;
+            if(!declaredCard&&root.querySelector('article,[role="listitem"]'))break;
             const txt = normLocal(root.innerText || root.textContent || '').slice(0, 1200);
             const hasAction = actionRe.test(txt);
             const hasMore =
               !!root.querySelector('[aria-label*="Mais opções"], [aria-label*="Mais opcoes"], [aria-label*="More options"]') ||
               /marcar como indisponivel|promover agora|anunciado em|turbinar classificado/.test(txt);
-            if (hasAction && hasMore && (root.innerText || '').length < 3500) {
+            if (hasAction && hasMore && summaries.length>0 && (root.innerText || '').length < 3500) {
+              bounded=true;
               break;
             }
             root = root.parentElement;
           }
-          if (!root || root === document.body) root = node.parentElement || node;
+          if (!bounded) {unboundActions++;continue;}
 
           const rawTxt = String(root.innerText || root.textContent || '').slice(0, 1500);
           const txt = normLocal(rawTxt);
@@ -2136,8 +2152,9 @@ async function openActionNeededListing(page, { mode = 'today', preferTitle = '',
               )
             : false;
 
-          const listedToday = classifyListedTodayLocal(rawTxt);
-          const listedLabel = extractListedLabel(rawTxt);
+          const datedText=listingButtons(root)[0]?.getAttribute('aria-label')||rawTxt;
+          const listedToday = classifyListedTodayLocal(datedText);
+          const listedLabel = extractListedLabel(datedText);
           // stale = data explícita de outro dia
           const stale = listedToday === false;
           // elegível auto: hoje confirmado, OU (título do post recém-publicado sem data conflitante)
@@ -2155,7 +2172,7 @@ async function openActionNeededListing(page, { mode = 'today', preferTitle = '',
           });
         }
 
-        if (!cards.length) return { found: false, reason: 'no_action_banner' };
+        if (!cards.length) return { found: false, reason: unboundActions?'action_card_unconfirmed':'no_action_banner',ambiguousCount:unboundActions,listReady };
 
         const uniq = [];
         const seen = new Set();
@@ -2229,15 +2246,11 @@ async function openActionNeededListing(page, { mode = 'today', preferTitle = '',
           return false;
         };
         const cardBtns = [];
-        let walk = pick.root;
-        for (let up = 0; up < 4 && walk; up++) {
-          if (walk.getAttribute && walk.getAttribute('role') === 'button') cardBtns.push(walk);
-          walk = walk.parentElement;
-        }
+        if (pick.root.getAttribute('role') === 'button') cardBtns.push(pick.root);
         cardBtns.push(...pick.root.querySelectorAll('[role="button"][aria-label]'));
         const cardBtn = cardBtns.find((b) => {
           const al = normLocal(b.getAttribute('aria-label') || '');
-          if (badCardAria(al)) return false;
+          if (!visible(b)||badCardAria(al)) return false;
           if (preferN && al.includes(preferN)) return true;
           return al.includes('anunciado') || al.includes('listed');
         });
@@ -3453,6 +3466,18 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
     });
     if(scan?.found)await manifestStore.update(nome,m=>identityPolicy.required(m,{city,source:'identity_action_by_date'}));
     if (!openedOk && !(scan && scan.found)) {
+      if(scan?.reason==='action_card_unconfirmed'||scan?.ambiguousCount>0||scan?.listReady===false){
+        logEvt(nome,source,'identity_scan_unconfirmed',{reason:scan?.reason||'list_not_ready',ambiguousCount:scan?.ambiguousCount||0});
+        return {ok:true,skipped:true,reason:'identity_scan_unconfirmed',identityPending:identity.pending};
+      }
+      if(!identity.pending&&scan?.reason==='no_action_banner'&&scan?.listReady===true){
+        await manifestStore.update(nome,m=>{
+          if(identityPolicy.state(m).pending)return m;
+          if(m.accountFlags?.marketplaceDocError)logEvt(nome,source,'identity_error_cleared_no_action',{previousReason:m.accountFlags.marketplaceDocErrorReason||null});
+          for(const key of ['marketplaceDocError','marketplaceDocErrorAt','marketplaceDocErrorReason','marketplaceDocErrorText'])if(m.accountFlags)delete m.accountFlags[key];
+          return m;
+        });
+      }
       if(rechecking){
         if(!['no_action_banner','action_stale_not_today'].includes(scan?.reason)||scan?.ambiguousCount>0)return {ok:true,skipped:true,reason:scan?.ambiguousCount?'identity_date_unconfirmed':scan?.reason||'identity_date_unconfirmed',identityPending:true};
         const day = todaySP();

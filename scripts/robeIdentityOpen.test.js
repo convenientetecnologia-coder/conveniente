@@ -2,6 +2,21 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {openActionNeededListing,clickVerClassificadoMenu,waitListingIdentityPrompt}=require('./robePostPublishId');
 
+test('identity warning cannot select a healthy adjacent listing even when its title is preferred',async()=>{
+ const browser=await require('puppeteer').launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'});
+ try{const page=await browser.newPage();await page.setContent(`<main><div><p>Confirme sua identidade para publicar este e futuros classificados</p><article><div role="button" aria-label="Anuncio saudavel Anunciado hoje" onclick="window.picked='healthy'">Anuncio saudavel</div><span>Anunciado hoje</span><button aria-label="Mais opções para Anuncio saudavel">...</button></article><article><div role="button" aria-label="Anuncio com exigencia Anunciado hoje" onclick="window.picked='required'">Anuncio com exigencia</div><span>Anunciado hoje</span><p>Mais informações necessárias para publicar esse classificado</p><span>Confirme sua identidade</span><button aria-label="Mais opções para Anuncio com exigencia">...</button></article></div></main>`);
+ const result=await openActionNeededListing(page,{mode:'today',preferTitle:'Anuncio saudavel'});
+ assert.equal(result.clicked,true,JSON.stringify(result));assert.equal(await page.evaluate(()=>window.picked),'required');
+ }finally{await browser.close();}
+});
+
+test('global warning without a card association is inconclusive and never clicks a healthy listing',async()=>{
+ const browser=await require('puppeteer').launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'});
+ try{const page=await browser.newPage();await page.setContent(`<main><div><p>Confirme sua identidade para publicar este e futuros classificados</p><article><div role="button" aria-label="Anuncio saudavel Anunciado hoje" onclick="window.wrong=true">Anuncio saudavel</div><span>Anunciado hoje</span><button aria-label="Mais opções para Anuncio saudavel">...</button></article></div></main>`);
+ const result=await openActionNeededListing(page,{mode:'today'});assert.equal(result.found,false,JSON.stringify(result));assert.equal(result.reason,'action_card_unconfirmed');assert.equal(await page.evaluate(()=>!!window.wrong),false);
+ }finally{await browser.close();}
+});
+
 test('a card that does not open the prompt falls back to its own dated menu, ignoring another ad',async()=>{
  const browser=await require('puppeteer').launch({headless:true,args:['--no-sandbox']});
  try{

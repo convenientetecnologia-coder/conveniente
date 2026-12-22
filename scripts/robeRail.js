@@ -284,6 +284,11 @@ async function openRobeRail({ nome, cookies, liveBrowser, purpose = 'publish', p
   const blocked=require('./accountSecurityGate').fromFlags(known?.accountFlags);if(blocked)throw Error('account_security:'+blocked);
   if(isolatedProfiles.has(profileKey))throw Error('isolated_flow_busy');
   const browser=require('./accountBrowserHost').requireBrowser(nome,liveBrowser);
+  // Manual inspection can open the same direct Chrome before Virtus starts.
+  // Install its shared UI scope instead of demanding a nonexistent 5G rail.
+  if(!browser.__ctUnifiedDirect&&!proxyRequired&&!browser.__ctVirtusProxy&&require('./accountDirectSession').enabled()){
+    require('./accountDirectSession').install(browser,nome,{onEvent:row=>stepLog.appendJSONL(nome,'robe',row)});
+  }
   if(browser.__ctUnifiedDirect)return require('./directAccountRail').open({nome,browser,purpose,batchSize,
     onEvent:row=>stepLog.appendJSONL(nome,'robe',row)});
   if(!browser.__ctVirtusProxy&&proxyRequired){

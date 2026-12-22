@@ -2,6 +2,14 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const batch=require('./proxyOpenBatch'),policy=require('./independentOpening');
 const {ProxyOpeningCoordinator}=require('./virtusProxyOpenQueue');
+test('persisted Virtus rest supplies its reopen deadline without volatile Robe metadata',()=>{
+ const want={active:true,virtus:'on'},schedule={phase:'rest',lastCheckAt:100,nextOpenAt:900};
+ assert.equal(policy.nextReopenAt({online:false,want,schedule},200),900);
+ assert.equal(policy.nextReopenAt({online:false,want,schedule,fallback:950},200),900);
+ assert.equal(policy.nextReopenAt({online:true,want,schedule,fallback:950},200),null);
+ for(const w of [{active:false,virtus:'on'},{active:true,virtus:'off'},{...want,humanHold:true}])assert.equal(policy.nextReopenAt({online:false,want:w,schedule},200),null);
+ assert.equal(policy.nextReopenAt({online:false,want,schedule,restricted:true},200),null);
+});
 function fixture(){
  return {_openAll:{active:true,startedAt:100,mode:'direct_independent',independent:true,queue:['busy','ready','rest']},
   perfis:Object.fromEntries(['busy','ready','rest'].map(n=>[n,{active:true,virtus:'on'}]))};

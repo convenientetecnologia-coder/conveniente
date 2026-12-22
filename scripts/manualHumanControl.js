@@ -10,6 +10,9 @@ function request(want, token, at = Date.now()) {
   return {...want, active:true, virtus:'off', humanHold:true,
     manualHuman:{source:'operator',token,at}};
 }
+function preserveOnOpen(want, networkPurpose) {
+  return networkPurpose === 'human' || requested(want);
+}
 function release(want, token) {
   if (token && want?.manualHuman?.token !== token) return want;
   return {...want, manualHuman:null, humanHold:false};
@@ -34,4 +37,4 @@ function resetProblems(manifest, at = Date.now()) {
   delete man.accountSecurity;
   return man;
 }
-module.exports = {requested,request,release,resume,resetProblems,needsCadastro};
+module.exports = {requested,request,release,resume,resetProblems,needsCadastro,preserveOnOpen};

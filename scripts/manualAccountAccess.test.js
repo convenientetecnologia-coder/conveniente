@@ -43,7 +43,7 @@ test('manual opening of an unready account routes to human; bulk activation stay
  for(const [operator,human]of [['ui',true],['admin',true],['unknown',true],['bulk_open_all',false],['stock_provision:batch',false]]){
   let calls=0;
   const fn=vm.runInNewContext('(async function({nome,operator}){'+source.slice(start,end)+';return {ok:false,error:"account_configure_pending"};})',{
-   __deltaAwaitHostBootReady:async()=>({ready:true}),isAccountProvisioningPending:()=>true,handlers:{invoke_human:async p=>{assert.equal(p.manualRequested,false);calls++;return {ok:true}}}
+   __deltaAwaitHostBootReady:async()=>({ready:true}),isAccountProvisioningPending:()=>true,handlers:{invoke_human:async p=>{assert.equal(p.manualRequested,true);calls++;return {ok:true}}}
   });
   const r=await fn({nome:'fixture',operator});assert.equal(calls,human?1:0);assert.equal(r.ok,human);
  }

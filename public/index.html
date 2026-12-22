@@ -2850,7 +2850,8 @@
       if (!p || !p.robeFrozenUntil) return null;
       try {
         const ts = Number(p.robeFrozenUntil);
-        if (!ts || ts < Date.now()) return null;
+        if (!ts) return null;
+        if (ts < Date.now()) return !p.active&&p.virtusSchedule?.phase==='rest'&&p.virtusSchedule.nextOpenAt===ts?buildPill('Virtus: reabertura na fila','info'):null;
         const agora = Date.now();
         the_restante = Math.max(0, Math.floor((ts-agora)/1000));
         const reason = p.frozenReason ? String(p.frozenReason) : 'motivo não informado';

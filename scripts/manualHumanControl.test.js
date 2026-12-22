@@ -2,6 +2,13 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('fs'),vm=require('vm');
 const policy=require('./manualHumanControl'),{reason}=require('./terminalAccountPolicy');
 const source=fs.readFileSync(require.resolve('./worker'),'utf8');
+test('opening for human inspection preserves the operator hold before any launch or pending cadastro tick',()=>{
+ const w=policy.request({provisioningResult:{state:'blocked',reason:'whatsapp_confirm'}},'manual',123);
+ assert.equal(policy.preserveOnOpen(w,'human'),true);assert.equal(policy.preserveOnOpen(w,'auto'),true);
+ assert.equal(policy.preserveOnOpen({humanHold:true},'human'),true);
+ assert.equal(policy.preserveOnOpen({humanHold:true},'auto'),false);
+ assert.match(source,/_humanHoldAtStart && !require\('\.\/manualHumanControl'\)\.preserveOnOpen\(desired\.perfis\?\.\[nome\], networkPurpose\)/);
+});
 test('only an explicit manual request exempts the account; automatic human flags do not',()=>{
  for(const want of [{},{humanHold:true},{humanControl:true},{manualHuman:{source:'detector',token:'x'}},{manualHuman:{source:'operator'}}])assert.equal(policy.requested(want),false);
  assert.equal(policy.requested(policy.request({},'operator-1',123)),true);

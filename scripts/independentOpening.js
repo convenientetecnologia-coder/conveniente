@@ -30,6 +30,11 @@ function observe({online,opening,retry,schedule},now=Date.now()){
     return {state:'scheduled',reason:'virtus_rest_scheduled'};
   return {state:'waiting',reason:'awaiting_runtime'};
 }
+function nextReopenAt({online,want,restricted,schedule,fallback},now=Date.now()){
+  if(online||restricted||!want?.active||want.virtus==='off'||want.humanHold||require('./manualHumanControl').requested(want))return null;
+  if(schedule?.phase==='rest'&&schedule.lastCheckAt>0&&Number.isFinite(schedule.nextOpenAt)&&schedule.nextOpenAt>0)return schedule.nextOpenAt;
+  return Number.isFinite(fallback)&&fallback>now?fallback:null;
+}
 // Upgrade only the exact legacy request observed before taking the desired-file
 // mutex. A concurrent close, replacement request or human hold always wins.
 function upgrade(d,owner,generation){
@@ -60,4 +65,4 @@ function summary(profiles,now=Date.now()){
   }
   return s;
 }
-module.exports={conflict,observe,upgrade,summary,launchReason};
+module.exports={conflict,observe,upgrade,summary,launchReason,nextReopenAt};
