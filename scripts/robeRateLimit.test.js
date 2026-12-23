@@ -39,12 +39,13 @@ test('actual Virtus navigation guard skips auxiliary routes before semaphore or 
 
 test('actual post-management integration stops before renewal and persists quarantine after a rate-limit result', async () => {
   const source = fs.readFileSync(require.resolve('./robe'), 'utf8');
-  const start = source.indexOf('let postManagementRateLimited = false;'), end = source.indexOf('// Finish the optional work-tab tail', start);
+  const start = source.indexOf('let postManagementRateLimited = false;'), end = source.indexOf('    if(browser.__ctUnifiedDirect?.ui.pending())', start);
+  assert(start >= 0 && end > start, 'post-management integration must be extracted as a complete block');
   let renewCalls = 0, pauses = 0;
-  const ctx = { batch: { last: true, deadlineAt: Date.now() + 600000 }, published: true, page: {}, postPublishSource: {}, preserveCreatePageForHuman: false, postPublishIdResult: null,
+  const ctx = { browser: {}, batch: { last: true, deadlineAt: Date.now() + 600000 }, published: true, page: {}, postPublishSource: {}, preserveCreatePageForHuman: false, postPublishIdResult: null,
     cycleDeadline: Date.now() + 1200000, SESSION_LIMIT_MS: 600000, Date, Math, rateLimitedHit: false, publicationHistorySaved: true, nome: 'account', attId: 'attempt',
     serverConfig: { readServerConfigEffective: () => ({ robe: {} }) }, pruneZeroClicks: async () => ({ reason: 'rate_limited' }), renewEngaged: async () => { renewCalls++; },
-    stepLog: { appendJSONL() {} }, require: name => { assert.equal(name, './accountRateLimitGuard'); return { trip: async () => { pauses++; } }; } };
+    stepLog: { appendJSONL() {} }, require: name => { if(name==='./robeBatchSignal')return {pending:()=>false};assert.equal(name, './accountRateLimitGuard'); return { trip: async () => { pauses++; } }; } };
   await vm.runInNewContext('(async()=>{' + source.slice(start, end) + '})()', ctx);
   assert.equal(pauses, 1); assert.equal(renewCalls, 0); assert.equal(ctx.rateLimitedHit, true);
 });
