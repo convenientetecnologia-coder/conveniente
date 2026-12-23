@@ -17535,6 +17535,24 @@ const handlers = {
 
           robeUpdateMeta(nome, { emExecucao: true, emFila: false });
 
+          const queuedWant = readJsonFile(desiredPath, { perfis: {} }).perfis?.[nome];
+          if (queuedWant?.active !== true || queuedWant.humanHold ||
+              require('./manualHumanControl').requested(queuedWant) || isAccountProvisioningPending(nome)) {
+            robeUpdateMeta(nome, { estado: 'idle', emExecucao: false, emFila: false });
+            return;
+          }
+          // A queued manual Play can outlive a normal Virtus rest. Reacquire
+          // this account's existing browser/session only when its turn starts.
+          if (!isLiveBrowserCtrl(controllers.get(nome)) && directScheduleEnabled()) {
+            const reopened = await activateOnce(nome, 'direct_robe_due', 'automation')
+              .catch(() => ({ ok: false, error: 'queued_browser_open_failed' }));
+            if (reopened?.ok !== true || reopened.deferred) {
+              robeUpdateMeta(nome, { estado: 'idle', emExecucao: false, emFila: false });
+              try { await reportAction(nome, 'robe_deferred', 'Abertura da conta ainda nao concluida para o Play enfileirado.'); } catch {}
+              return;
+            }
+          }
+
           let virtusWasRunning = false;
           let deltaSequentialResumeRequired = false;
           const ctrl = controllers.get(nome);
