@@ -32,8 +32,15 @@ async function roster({fresh=false}={}){
  rosterCache=rows.filter(Boolean);rosterAt=Date.now();return rosterCache;
 }
 function cityPlan(state,cfg){
- const rows=state.lastBlock?.rows||state.meta?.rows||[],weights=new Map(rows.map(r=>[planner.key(r.city),Math.max(0,Number(r.count)||0)]));
- return (cfg.robe?.cidadesExtrasGlobais||[]).map(city=>({id:planner.key(city),label:city,weight:weights.get(planner.key(city))||1}));
+ const rows=state.lastBlock?.rows||state.meta?.rows||[],weights=new Map(rows.map(r=>{
+  const raw=Number(r.weight),count=Number(r.count);
+  return [planner.key(r.city),Number.isFinite(raw)&&raw>0?raw:Number.isFinite(count)&&count>0?count:1];
+ }));
+ const cities=(cfg.robe?.cidadesExtrasGlobais||[]).map(city=>({id:planner.key(city),label:city,weight:weights.get(planner.key(city))||1}));
+ // The assignment planner clamps weights to one; scale together so fractional
+ // calculated weights retain their ratio instead of being flattened by that floor.
+ const unit=Math.min(1,...cities.map(c=>c.weight));
+ return cities.map(c=>({...c,weight:c.weight/unit}));
 }
 function ensureCitySlots(calc){
  if(!calc?.ok)return calc;
@@ -84,19 +91,19 @@ function take(state,cfg,accounts,nome,{recoveryCity:probeCity=null,batch=null}={
  if(!available.length)return null;
  const meters=state.v5.meters||(state.v5.meters={});
  for(const id of Object.keys(meters))if(!plan.assignments[id])delete meters[id];
- const credit=meters[nome]||(meters[nome]={});
+ const groups=plan.groups||[],sharedMeters=state.v5.groupMeters||(state.v5.groupMeters={});
+ for(const id of Object.keys(sharedMeters))if(!groups.some(g=>g.id===id))delete sharedMeters[id];
+ const group=!recovery&&groups.find(g=>g.accounts.includes(nome));
+ // One persistent balance for the entire group: varying account/batch order
+ // cannot repeatedly reset the smaller city's share or overfavor the first city.
+ const ledger=group?sharedMeters:meters,key=group?group.id:nome;
+ const credit=ledger[key]||(ledger[key]={});
  for(const id of Object.keys(credit))if(!allowed.includes(id))delete credit[id];
  // Share each city's V4 weight among its assigned accounts; bounded smooth WRR.
  const rates=available.map(id=>cities.get(id).weight/Math.max(1,cities.get(id).accounts));
  const sum=rates.reduce((a,b)=>a+b,0);
- available.forEach((id,i)=>credit[id]=Math.max(-1,Math.min(1,Number(credit[id])||0))+rates[i]/sum);
- let candidates=available;
- if(batch?.cities?.length){
-  const used=batch.cities.map(planner.key),fresh=available.filter(id=>!used.includes(id));
-  const alternate=available.filter(id=>id!==used.at(-1));
-  candidates=fresh.length?fresh:alternate.length?alternate:available;
- }
- const id=candidates.reduce((best,id)=>credit[id]>credit[best]+1e-12?id:best,candidates[0]);credit[id]-=1;
+ available.forEach((id,i)=>credit[id]=Math.max(-available.length,Math.min(available.length,Number(credit[id])||0))+rates[i]/sum);
+ const id=available.reduce((best,id)=>credit[id]>credit[best]+1e-12?id:best,available[0]);credit[id]-=1;
  const pool=state.v5.pools[id];
  if(!pool.pending.length){pool.pending=pool.template.slice();pool.cycles++;}
  let index=0;

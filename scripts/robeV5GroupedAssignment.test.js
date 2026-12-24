@@ -71,14 +71,18 @@ test('infeasible small populations explicitly retain automatic coverage instead 
 test('actual V5 selector consumes both cities and their existing PMG payloads without adding any publication',()=>{
  const ids=accounts(12),cs=cities(4),cfg={robe:{v5AssignmentMode:'shared_groups',v5AccountsPerGroup:6,v5MaxCitiesPerGroup:2,cidadesExtrasGlobais:cs.map(c=>c.label)}},state={lastBlock:{rows:cs.map(c=>({city:c.label,count:c.weight}))}};
  v5.installBlock(state,{planGeneratedAt:1,queue:cs.flatMap(c=>['P','M','G'].map(size=>({city:c.label,size,neighborhoodId:c.id+size})))});
- for(const id of ids){const batch={cities:[]};for(let i=0;i<4;i++){const slot=v5.take(state,cfg,ids,id,{batch});assert(slot.neighborhoodId);assert(['P','M','G'].includes(slot.size));batch.cities.push(slot.city);}assert.equal(new Set(batch.cities).size,2);assert.equal(batch.cities.length,4);}
+ const selected={};
+ for(const id of ids){const batch={cities:[]};for(let i=0;i<4;i++){const slot=v5.take(state,cfg,ids,id,{batch});assert(slot.neighborhoodId);assert(['P','M','G'].includes(slot.size));batch.cities.push(slot.city);selected[slot.city]=(selected[slot.city]||0)+1;}assert.equal(batch.cities.length,4);}
  invariant(state.v5.plan);assert.equal(state.consumedTotal,48);
+ for(const group of state.v5.plan.groups){const rows=state.v5.plan.cities.filter(c=>group.cities.includes(c.id)),sum=rows.reduce((n,c)=>n+c.weight,0);for(const c of rows){assert(selected[c.label]>0);assert(Math.abs(selected[c.label]-24*c.weight/sum)<=1);}}
  const automatic=v5.reconcile(state,{robe:{...cfg.robe,v5AssignmentMode:'automatic'}},ids);assert.equal(automatic.mode,'automatic');assert(Object.values(automatic.assignments).every(row=>row.length===1));
 });
-test('actual V5 batch selector rotates all three cities of the eight-account group and preserves PMG payloads',()=>{
+test('actual V5 batch selector shares all three cities proportionally across eight accounts and preserves PMG payloads',()=>{
  const ids=accounts(8),cs=cities(3),cfg={robe:{v5AssignmentMode:'shared_groups',v5AccountsPerGroup:9,v5MaxCitiesPerGroup:3,cidadesExtrasGlobais:cs.map(c=>c.label)}},state={lastBlock:{rows:cs.map(c=>({city:c.label,count:c.weight}))}};
  v5.installBlock(state,{planGeneratedAt:1,queue:cs.flatMap(c=>['P','M','G'].map(size=>({city:c.label,size,neighborhoodId:c.id+size})))});
- for(const id of ids){const batch={cities:[]};for(let i=0;i<6;i++){const slot=v5.take(state,cfg,ids,id,{batch});assert(slot.neighborhoodId);assert(['P','M','G'].includes(slot.size));batch.cities.push(slot.city);}assert.equal(new Set(batch.cities.slice(0,3)).size,3);assert.equal(batch.cities.length,6);}
+ const selected={};
+ for(const id of ids){const batch={cities:[]};for(let i=0;i<6;i++){const slot=v5.take(state,cfg,ids,id,{batch});assert(slot.neighborhoodId);assert(['P','M','G'].includes(slot.size));batch.cities.push(slot.city);selected[slot.city]=(selected[slot.city]||0)+1;}assert.equal(batch.cities.length,6);}
+ assert.deepEqual(selected,{'City 2':24,'City 1':16,'City 0':8});
  invariant(state.v5.plan);assert.equal(state.v5.plan.groups.length,1);assert.equal(state.consumedTotal,48);
 });
 test('deterministic account and city churn remains bounded and never loses eligible coverage',()=>{
