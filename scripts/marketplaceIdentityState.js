@@ -33,8 +33,9 @@ function rememberRecoveryPost(man,{now=Date.now(),at=Number(man.lastRobeSubmissi
  return man;
 }
 function readyToRecheck(man,now=Date.now()){
- const s=state(man,now),post=recoveryPost(man,now),latest=Number(man.lastRobeSubmission?.confirmedAt)||0;
- return !!(s.pending&&post&&now-post.at>=RECHECK_MIN_AGE_MS&&latest>post.at&&latest<=now);
+ const s=state(man,now),latest=Number(man.lastRobeSubmission?.confirmedAt)||0;
+ const requiredAt=Math.max(Number(s.submittedAt)||0,Number(s.requiredAt)||0);
+ return !!(s.pending&&now>=s.holdUntil&&latest>requiredAt&&latest>0&&latest<=now);
 }
 function confirmDateClear(man,{now=Date.now(),days,listReady,noAction}={}){
  if(!readyToRecheck(man,now)||listReady!==true||noAction!==true||!Array.isArray(days)||!days.length)return man;

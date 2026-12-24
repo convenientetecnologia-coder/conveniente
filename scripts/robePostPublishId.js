@@ -5,7 +5,7 @@
  *
  * Contrato forense:
  * - Documento enviado permanece pendente com data, sem reset na meia-noite.
- * - Pausa Robe 24h; postagem de teste e conferência posterior decidem liberação.
+ * - Pausa Robe 24h após envio; postagem nova e listagem carregada sem exigência atual decidem liberação.
  * - Celular concluido marca so robeIdPhoneDoneDay (ID celular sim).
  * - Celular mantém sua regra diária. Documento usa marketplaceIdentityState.
  * - ID - nao: cada postagem olha acao necessaria de hoje. Sem acao, nao marca e tenta de novo no proximo post.
@@ -270,7 +270,7 @@ function shouldMarkDocError(result) {
   if (result.marketplacePhoneNoBalance === true) return false;
   if (result.marketplacePhoneVerified === true) return false;
   const reason = String(result.error || result.reason || '');
-  if(/^account_cycle_|^account_security:/.test(reason))return false;
+  if(/^(?:account_cycle_|account_security:|unified_session_|account_direct_|account_shared_transport_|isolated_)/.test(reason))return false;
   if (
     reason === 'no_action_needed' ||
     reason === 'no_action_needed_today' ||
@@ -2204,6 +2204,7 @@ async function openActionNeededListing(page, { mode = 'today', preferTitle = '',
               staleCount,
               ambiguousCount: uniq.filter(c=>!c.stale&&c.listedToday!==true).length,
               totalBanners: uniq.length,
+              listReady,
               listedLabel: sample[0] || null,
               listedToday: false,
               sampleStale: sample
@@ -3362,32 +3363,7 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
   if (await isDoneToday(nome)) return { ok: true, skipped: true, reason: 'already_done_today' };
   const recoveryPolicy=require('./marketplaceIdentityState'),recoveryMan=await manifestStore.read(nome)||{};
   const recoveryState=recoveryPolicy.state(recoveryMan);
-  if(recoveryState.pending&&recoveryState.phase!=='action_required'){
-    const firstPost = recoveryPolicy.recoveryPost(recoveryMan);
-    if(!firstPost){
-      await manifestStore.update(nome,m=>recoveryPolicy.rememberRecoveryPost(m));
-      logEvt(nome,'auto','identity_recovery_first_post',{reason:'wait_normal_post_cooldown'});
-      return {ok:true,skipped:true,reason:'identity_wait_next_post',identityPending:true};
-    }
-    if(!recoveryPolicy.readyToRecheck(recoveryMan))return {ok:true,skipped:true,reason:'identity_wait_next_post',identityPending:true};
-    const scanDay = todaySP();
-    if (todaySP(firstPost.at) !== scanDay) {
-      // The seller scan only checks today's listings. After midnight it cannot
-      // use yesterday's recovery post as evidence that the requirement ended.
-      await manifestStore.update(nome, m => {
-        const current = recoveryPolicy.state(m);
-        const latest = Number(m.lastRobeSubmission?.confirmedAt) || 0;
-        if (current.phase !== 'awaiting_review' ||
-            recoveryPolicy.recoveryPost(m)?.at !== firstPost.at ||
-            !recoveryPolicy.readyToRecheck(m) || todaySP(latest) !== scanDay) return m;
-        m.marketplaceIdentity = { ...current, recoveryPost: { at: latest } };
-        delete m.marketplaceIdentity.probe;
-        return m;
-      });
-      logEvt(nome, 'auto', 'identity_recovery_wait_same_day', { firstDay: todaySP(firstPost.at), scanDay });
-      return { ok: true, skipped: true, reason: 'identity_wait_same_day_post', identityPending: true };
-    }
-  }
+  if(recoveryState.pending&&(!recoveryPolicy.readyToRecheck(recoveryMan)||todaySP(Number(recoveryMan.lastRobeSubmission?.confirmedAt)||0)!==todaySP()))return {ok:true,skipped:true,reason:'identity_wait_new_post',identityPending:true};
   if (!require('./isolatedAccountFlow').context(page, 'id')) {
     try {
       const isolatedDeadline = Number(deadlineAt) || Date.now() + BUDGET_TOTAL_MS;
@@ -3395,8 +3371,8 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
         isolatedPage => runRobeAutoId({ page: isolatedPage, nome, titulo, city, deadlineAt: isolatedDeadline }));
     } catch (e) {
       const error = String(e.message || e);
-      if(shouldMarkDocError({ok:false,error}))await setMarketplaceDocFlag(nome, { reason: error, text: error });
-      return { ok: false, marked: false, error };
+      logEvt(nome,'auto','identity_check_technical_error',{error:error.slice(0,180)});
+      return { ok: true, skipped:true, marked: false, reason:'identity_check_technical_error',technicalError:true,error };
     }
   }
   const startedAt = Date.now();
@@ -3405,6 +3381,7 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
   const hardDeadline = Math.min(Number(deadlineAt) || Date.now() + BUDGET_TOTAL_MS,parentDeadline);
 
   let taken = null;
+  let actionRequiredObserved=false;
   try {
     taken = await takeIdentityTab(page);
     const handle0 = pageHandleState(page);
@@ -3444,7 +3421,7 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
 
     const identityPolicy=require('./marketplaceIdentityState');
     const identityMan=await manifestStore.read(nome)||{},identity=identityPolicy.state(identityMan);
-    const rechecking=identity.pending&&identity.phase!=='action_required';
+    const rechecking=identity.pending;
     if(rechecking){
       await scrollSellingToTop(page);
       const ready=await require('./identitySellingReadiness').wait(page,{
@@ -3464,13 +3441,13 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
       nome,source,mode:'today',preferTitle:rechecking?'':titulo||'',
       attempts:TOP_SCAN_ATTEMPTS_AUTO,deadlineAt:workDeadline
     });
-    if(scan?.found)await manifestStore.update(nome,m=>identityPolicy.required(m,{city,source:'identity_action_by_date'}));
+    if(scan?.found){actionRequiredObserved=true;await manifestStore.update(nome,m=>identityPolicy.required(m,{city,source:'identity_action_by_date'}));}
     if (!openedOk && !(scan && scan.found)) {
-      if(scan?.reason==='action_card_unconfirmed'||scan?.ambiguousCount>0||scan?.listReady===false){
+      if(scan?.reason==='action_card_unconfirmed'||scan?.ambiguousCount>0||scan?.listReady===false||rechecking&&scan?.listReady!==true){
         logEvt(nome,source,'identity_scan_unconfirmed',{reason:scan?.reason||'list_not_ready',ambiguousCount:scan?.ambiguousCount||0});
         return {ok:true,skipped:true,reason:'identity_scan_unconfirmed',identityPending:identity.pending};
       }
-      if(!identity.pending&&scan?.reason==='no_action_banner'&&scan?.listReady===true){
+      if(!identity.pending&&['no_action_banner','action_stale_not_today'].includes(scan?.reason)&&scan?.listReady===true){
         await manifestStore.update(nome,m=>{
           if(identityPolicy.state(m).pending)return m;
           if(m.accountFlags?.marketplaceDocError)logEvt(nome,source,'identity_error_cleared_no_action',{previousReason:m.accountFlags.marketplaceDocErrorReason||null});
@@ -3482,8 +3459,8 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
         if(!['no_action_banner','action_stale_not_today'].includes(scan?.reason)||scan?.ambiguousCount>0)return {ok:true,skipped:true,reason:scan?.ambiguousCount?'identity_date_unconfirmed':scan?.reason||'identity_date_unconfirmed',identityPending:true};
         const day = todaySP();
         const updated = await manifestStore.update(nome, m => {
-          const post = identityPolicy.recoveryPost(m);
-          if (!post || todaySP(post.at) !== day) return m;
+          const latest=Number(m.lastRobeSubmission?.confirmedAt)||0;
+          if (!latest || todaySP(latest)!==day) return m;
           return identityPolicy.confirmDateClear(m, {days:[day],listReady:true,noAction:true});
         });
         if (identityPolicy.state(updated).pending) {
@@ -3512,7 +3489,7 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
         method: (scan && scan.method) || null,
         durationMs: Date.now() - startedAt
       });
-      const fail = { ok: false, error: 'open_listing_failed' };
+      const fail = { ok: false, error: 'open_listing_failed',identityRequired:true };
       await setMarketplaceDocFlag(nome, { reason: fail.error, text: 'A etapa de identidade do anuncio nao ficou disponivel.' });
       return fail;
     }
@@ -3563,7 +3540,7 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
       return { ok: true, marked: true, day, alreadySubmitted: !!wiz.alreadySubmitted };
     }
 
-    const fail = { ok: false, error: (wiz && wiz.error) || 'wizard_failed' };
+    const fail = { ok: false, error: (wiz && wiz.error) || 'wizard_failed',identityRequired:true };
     await recordIdFailure(page, nome, source, fail.error);
     logEvt(nome, source, 'wizard_failed', {
       error: fail.error,
@@ -3577,7 +3554,8 @@ async function runRobeAutoId({ page, nome, titulo, city, deadlineAt } = {}) {
     const msg = (e && e.message) || String(e);
     await recordIdFailure(page, nome, source, msg);
     logEvt(nome, source, 'auto_exception', { error: String(msg).slice(0, 220), durationMs: Date.now() - startedAt });
-    const fail = { ok: false, error: msg };
+    if(!actionRequiredObserved)return {ok:true,skipped:true,reason:'identity_check_technical_error',technicalError:true,error:msg};
+    const fail = { ok: false, error: msg,identityRequired:true };
     if (shouldMarkDocError(fail)) {
       await setMarketplaceDocFlag(nome, { reason: String(msg).slice(0, 180), text: String(msg).slice(0, 400) });
     }

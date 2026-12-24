@@ -26,6 +26,18 @@ function install(browser, nome, { config, onEvent = () => {} } = {}) {
   browser.once('disconnected', () => ui.close());
   return session;
 }
+async function prepare(browser,nome,options={}){
+  const session=install(browser,nome,options);if(!session)return null;
+  if(session.page&&!session.page.isClosed())return session;
+  const pages=(await browser.pages()).filter(p=>!p.isClosed());
+  const marked=pages.filter(p=>p.__ctUnifiedAccountPage===true);
+  const messages=pages.filter(p=>{try{return /^https:\/\/(?:www\.|web\.)?facebook\.com\/messages(?:\/|\?|$)/i.test(p.url());}catch{return false;}});
+  const page=marked.length===1?marked[0]:messages.length===1?messages[0]:pages.length===1?pages[0]:null;
+  if(!page)throw Error('unified_session_primary_page_unconfirmed');
+  session.page=page;page.__ctUnifiedAccountPage=true;
+  try{options.onEvent?.({step:'account_direct_primary_bound',existingPages:pages.length,selectedFrom:marked.length===1?'marked':messages.length===1?'messages':'single'});}catch{}
+  return session;
+}
 async function waitForRuntime(runtime,{timeoutMs=15000}={}){
   let timer;
   try{return await Promise.race([
@@ -51,4 +63,4 @@ async function waitStartupLanding(page,{interrupt=()=>false,clock=Date.now,rando
   }
   const result={waited:true,elapsedMs:clock()-started};emit({stage:'done',...result});return result;
 }
-module.exports = { enabled, install, waitForRuntime, waitStartupLanding };
+module.exports = { enabled, install, prepare, waitForRuntime, waitStartupLanding };

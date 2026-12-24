@@ -4545,6 +4545,9 @@ async function startRobe(browser, nome, robePauseMs = 0, workingNames = [], phot
   if (activeBatches.has(nome)) return { ok: false, skipped: true, reason: 'batch_already_active', published: false };
   activeBatches.add(nome);
   try {
+    if(!browser.__ctUnifiedDirect&&!browser.__ctVirtusProxy&&require('./accountDirectSession').enabled()){
+      await require('./accountDirectSession').prepare(browser,nome,{onEvent:row=>emit(row)});
+    }
     if (browser.__ctUnifiedDirect || require('./mobilePublishProxy').readSettings().enabled === true) {
       rail = await require('./robeRail').openRobeRail({ nome, liveBrowser: browser, purpose: 'publish', batchSize: count });
       context.rail = rail; browser = rail.browser;
@@ -5348,7 +5351,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
       if (robeRailHandle && pubRes?.ok && (pubRes.publishClicked !== true || (robeRailHandle.direct ? pubRes.nativePublicationEvidence !== true : pubRes.proxySent !== true) || (!pubRes.listingId && pubRes.nativePublicationEvidence !== true))) {
         throw new Error('publish_transport_unconfirmed');
       }
-      if((pubRes?.proxySent||robeRailHandle?.direct&&pubRes?.nativePublicationEvidence)&&!pubRes.robeClosed&&(pubRes.listingId||pubRes.nativePublicationEvidence)){await manifestStore.update(nome,m=>({...m,lastRobeSubmission:{listingId:pubRes.listingId||null,confirmedAt:Date.now(),confirmation:pubRes.confirmation||'graphql_transport',via:robeRailHandle?.direct?'direct_native':'phone_proxy',approvalState:'not_checked'}}));}
+      if(pubRes?.ok&&pubRes.publishClicked===true&&(pubRes.proxySent||pubRes.nativePublicationEvidence)&&!pubRes.robeClosed&&(pubRes.listingId||pubRes.nativePublicationEvidence)){await manifestStore.update(nome,m=>({...m,lastRobeSubmission:{listingId:pubRes.listingId||null,confirmedAt:Date.now(),confirmation:pubRes.confirmation||'graphql_transport',via:pubRes.proxySent?'phone_proxy':'direct_native',approvalState:'not_checked',city:cidadePerfil,title:titulo}}));}
       if (pubRes && pubRes.robeClosed === true) {
         // Transporte confirmado não depende de aprovação comercial do anúncio.
         try { await flowAlertFlags.clearProxyPublishError(nome); } catch {}
@@ -5473,6 +5476,8 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
           marked: !!(idRes && idRes.marked),
           marketplacePhoneConfirm: !!(idRes && idRes.marketplacePhoneConfirm),
           humanRequired: !!(idRes && idRes.humanRequired),
+          identityRequired: idRes?.identityRequired === true,
+          technicalError: idRes?.technicalError === true,
           reason: (idRes && (idRes.reason || idRes.error)) || null
         });
         if (idRes && idRes.marketplacePhoneConfirm === true) {
@@ -5492,7 +5497,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
         });
       }
       // Não inicia outra etapa quando o ID exige intervenção ou falhou.
-      const blockAfterId = postPublishIdResult && (postPublishIdResult.marketplacePhoneConfirm === true || postPublishIdResult.humanRequired === true || postPublishIdResult.ok === false || batch && postPublishIdResult.marked === true);
+      const blockAfterId = postPublishIdResult && (postPublishIdResult.marketplacePhoneConfirm === true || postPublishIdResult.humanRequired === true || postPublishIdResult.identityRequired === true || batch && postPublishIdResult.marked === true);
       if (blockAfterId) stepLog.appendJSONL(nome, 'robe', { attempt: attId, step: 'post_publish_renew', skipped: true, reason: 'id_not_completed' });
       // O gate de horário da renovação roda antes de abrir o navegador isolado.
       if (!blockAfterId && !require('./robeBatchSignal').pending(browser) && (!batch || batch.last)) {
@@ -5878,7 +5883,7 @@ async function startRobeItem(browser, nome, robePauseMs = 0, workingNames = [], 
   }
 
   return { ok: published, published, city: cidadePerfil, log: stepLogArr, postPublishId: postPublishIdResult,
-    batchStop: rateLimitedHit ? 'rate_limited' : preserveCreatePageForHuman || postPublishIdResult?.humanRequired || postPublishIdResult?.marked || postPublishIdResult?.ok === false ? 'id_or_human_required' : null };
+    batchStop: rateLimitedHit ? 'rate_limited' : preserveCreatePageForHuman || postPublishIdResult?.humanRequired || postPublishIdResult?.marked || postPublishIdResult?.identityRequired ? 'id_or_human_required' : null };
 }
 
 // --------------------------------------------------

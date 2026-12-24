@@ -2,7 +2,7 @@
 const test = require('node:test'), assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs');
 const source = fs.readFileSync(require.resolve('./robe'), 'utf8'), policy = require('./robeBatchPolicy');
 const start = source.indexOf('async function startRobe('), end = source.indexOf('async function startRobeItem(', start);
-function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = false, quarantineAfter = -1, baseCount = 4, light = false, flags = {ativo:false}, random = () => 0, pendingAfter=-1, unknownInbox=false,unified=false,retryFailures={} } = {}) {
+function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = false, quarantineAfter = -1, baseCount = 4, light = false, flags = {ativo:false}, random = () => 0, pendingAfter=-1, unknownInbox=false,unified=false,prepareUnified=false,retryFailures={} } = {}) {
   const events = [], calls = [], counters = { open: 0, close: 0, cooldown: 0, pause: 0 };
   const manifest = { fp: {}, cookies: [], accountFlags: {} }, browser = { isConnected: () => true }, page = { isClosed: () => false };
   if (quarantined) manifest.robeRateLimitedUntil = Date.now() + require('./robeRateLimit').PAUSE_MS;
@@ -36,8 +36,9 @@ function fixture({ failAt = -1, throwAt = -1, window = false, quarantined = fals
       if (name === './robeItemRetry') return require('./robeItemRetry');
       if (name === './robeWindowCooldown') return {reschedule:(account,options)=>require('./robeWindowCooldown').reschedule(account,{...options,clock:()=>when,random:()=>0,onEvent(){}})};
       if (name === './robeRateLimit') return require('./robeRateLimit');
+      if (name === './accountDirectSession') return {enabled:()=>prepareUnified,prepare:async()=>{events.push('prepared_shared_page');browser.__ctUnifiedDirect={ui:require('./accountDirectUi').create()};}};
       if (name === './mobilePublishProxy') return { readSettings: () => ({ enabled: true }) };
-      if (name === './robeRail') return { openRobeRail: async options => { counters.open++; if(unified)releaseWork=await browser.__ctUnifiedDirect.ui.acquireWork();assert.equal(options.batchSize,manifest.robeRhythm.round.remaining||count);currentBatchSize=options.batchSize;return rail; } };
+      if (name === './robeRail') return { openRobeRail: async options => { counters.open++; if(browser.__ctUnifiedDirect)releaseWork=await browser.__ctUnifiedDirect.ui.acquireWork();assert.equal(options.batchSize,manifest.robeRhythm.round.remaining||count);currentBatchSize=options.batchSize;return rail; } };
       if (name === './marketplaceIdentityState') return { holdUntil: () => 0 };
       if (name === './accountSecurityGate') return { fromFlags: () => null };
       if (name === './fileStore') return { desiredPath: 'fixture', readJsonSafe: () => ({ perfis: { account: { active: true } } }) };
@@ -55,6 +56,9 @@ test('actual Robe wrapper holds exactly one browser/rail for four confirmed item
   assert.equal(r.publishedCount, 4); assert.equal(r.complete, true);
   assert.deepEqual(f.counters, { open: 1, close: 1, cooldown: 1, pause: 3 });
   assert.equal(f.calls[0].index, 0); assert.equal(f.calls[3].last, true); assert.equal(f.active.size, 0);
+});
+test('a direct account without a running Virtus installs the shared session before admitting the whole batch',async()=>{
+ const f=fixture({prepareUnified:true,baseCount:6}),r=await f.run();assert.equal(r.complete,true);assert.equal(r.publishedCount,6);assert.equal(f.counters.open,1);assert.equal(f.events[0],'prepared_shared_page');assert.equal(f.browser.__ctUnifiedDirect.ui.workActive(),false);
 });
 
 test('actual runtime retries a failed fourth item, completes the batch and draws only one final cooldown',async()=>{

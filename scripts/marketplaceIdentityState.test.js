@@ -1,14 +1,12 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),id=require('./marketplaceIdentityState');
-test('ID persists through midnight, pauses for 24h and needs two confirmed postings separated by the normal cooldown',()=>{
+test('ID persists through midnight, pauses for 24h and clears on the first new confirmed post with a loaded healthy scan',()=>{
  const at=Date.parse('2026-12-02T23:55:00-03:00'),man=id.submitted({}, {now:at,day:'2026-12-02'});
  assert(id.state(man,at+10*60000).pending);assert.equal(id.holdUntil(man),at+id.HOLD_MS);
  const first=at+id.HOLD_MS;man.lastRobeSubmission={confirmedAt:first};id.rememberRecoveryPost(man,{now:first});
  assert.deepEqual(man.marketplaceIdentity.recoveryPost,{at:first});
- assert.equal(id.readyToRecheck(man,first+150*60000),false);
- man.lastRobeSubmission={confirmedAt:first+99*60000};assert.equal(id.readyToRecheck(man,first+99*60000),false);
- man.lastRobeSubmission={confirmedAt:first+120*60000};assert(id.readyToRecheck(man,first+120*60000));
- id.confirmDateClear(man,{now:first+120*60000,days:['2026-12-04'],listReady:true,noAction:true});
+ assert.equal(id.readyToRecheck(man,first),true);
+ id.confirmDateClear(man,{now:first,days:['2026-12-03'],listReady:true,noAction:true});
  assert.equal(id.state(man).pending,false);assert.equal(man.marketplaceIdentity.clearEvidence.source,'seller_date_scan');
 });
 test('no listing ID or exact title is required, and old probe records migrate by time only',()=>{
