@@ -1574,7 +1574,7 @@
             <div id="srvV5GroupOptions" hidden style="margin-top:8px">
               <label>Contas por grupo (alvo)<input type="number" id="srvV5AccountsPerGroup" min="3" max="50" step="1" value="6" /></label>
               <label>Cidades por grupo (máximo)<input type="number" id="srvV5MaxCitiesPerGroup" min="1" max="3" step="1" value="2" /></label>
-              <div class="muted" style="margin-top:6px">Ex.: 6 contas compartilham 2 cidades. Todas as contas são aproveitadas; grupos incompletos ficam equilibrados. Com contas suficientes, algumas cidades ganham um grupo exclusivo. O lote e o cooldown continuam os mesmos.</div>
+              <div class="muted" style="margin-top:6px">As contas são divididas proporcionalmente às cidades, buscando pelo menos 6 contas por cidade quando possível. Com alvo 9 e máximo 3 cidades: 8 contas e 3 cidades ficam juntas; 12 e 4 formam 6 em 2 + 6 em 2; 18 e 5 formam 11 em 3 + 7 em 2. O alvo pode ser ultrapassado. O lote e o cooldown continuam os mesmos.</div>
             </div>
             <div id="srvV5Summary" class="muted" style="margin-top:6px" role="status"></div>
             <div class="muted" style="margin-top:6px">O modo automático mantém a cobertura mínima e distribui excedentes pelos pesos do V4. No modo de grupos, cada conta trabalha nas cidades do seu grupo. A entrada ou saída de contas aptas ajusta os grupos; mudanças apenas de peso mantêm os grupos existentes. Contas em descanso continuam no cálculo.</div>
@@ -1906,12 +1906,19 @@
         if(shared){
           const target=Number(v5AccountsEl.value),cityLimit=Number(v5CitiesEl.value);
           if(!Number.isInteger(target)||target<3||target>50||!Number.isInteger(cityLimit)||cityLimit<1||cityLimit>3){v5Summary.textContent='Informe um alvo de 3 a 50 contas e um máximo de 1 a 3 cidades por grupo.';return}
-          const groups=Math.max(Math.ceil(m/cityLimit),Math.min(m,Math.ceil(n/target)));
+          const preferredMinimum=Math.min(6,target);
+          const groups=Math.max(Math.ceil(m/cityLimit),Math.min(m,Math.ceil(n/target),Math.max(1,Math.floor(n/preferredMinimum))));
           if(n<groups*3){v5Summary.textContent='Contas insuficientes para esses grupos com 3 contas por cidade. O sistema mantém a cobertura automática até haver contas suficientes.';return}
-          const min=Math.floor(n/groups),max=Math.ceil(n/groups);
-          let summary=n+' contas aptas · '+m+' cidades · '+groups+' grupos de '+(min===max?min:min+' a '+max)+' contas · até '+cityLimit+' cidades compartilhadas por grupo.';
+          const sizes=Array.from({length:groups},(_,i)=>Math.floor(m/groups)+(i<m%groups?1:0)),minimum=Math.min(preferredMinimum,Math.floor(n/groups));
+          let lo=0,hi=n/Math.min(...sizes);
+          for(let i=0;i<80;i++){const mid=(lo+hi)/2;if(sizes.reduce((sum,size)=>sum+Math.max(minimum,mid*size),0)<n)lo=mid;else hi=mid}
+          const ideal=sizes.map(size=>{const value=Math.max(minimum,(lo+hi)/2*size);return Math.abs(value-Math.round(value))<1e-8?Math.round(value):value}),quotas=ideal.map(Math.floor);
+          const extra=n-quotas.reduce((a,b)=>a+b,0),order=sizes.map((size,i)=>i).sort((a,b)=>(ideal[b]-quotas[b])-(ideal[a]-quotas[a])||a-b);
+          for(const i of order.slice(0,extra))quotas[i]++;
+          const min=Math.min(...quotas),max=Math.max(...quotas);
+          let summary=n+' contas aptas · '+m+' cidades · '+groups+' grupos de '+(min===max?min:min+' a '+max)+' contas · até '+cityLimit+' cidades compartilhadas por grupo. Divisão proporcional prevista: '+sizes.map((size,i)=>quotas[i]+' contas em '+size+' cidade'+(size===1?'':'s')).join('; ')+'.';
           const current=v5CurrentPlan;
-          if(current?.mode==='shared_groups'&&current.accountsPerGroup===target&&current.maxCitiesPerGroup===cityLimit&&current.cityCount===m&&current.cities.every(c=>globalCitiesSelected.some(name=>cityKey(name)===cityKey(c.label))))summary+=' Grupos salvos: '+current.groups.map(g=>g.accounts.length+' contas em '+g.cities.join(' + ')).join('; ')+'.';
+          if(current?.mode==='shared_groups'&&current.eligibleCount===n&&current.groupBalancePolicy==='proportional_city_count_v1'&&current.accountsPerGroup===target&&current.maxCitiesPerGroup===cityLimit&&current.cityCount===m&&current.cities.every(c=>globalCitiesSelected.some(name=>cityKey(name)===cityKey(c.label))))summary+=' Grupos salvos: '+current.groups.map(g=>g.accounts.length+' contas em '+g.cities.join(' + ')).join('; ')+'.';
           v5Summary.textContent=summary;return;
         }
         const coverage=Math.min(3,n),totalLinks=Math.max(n,m*coverage),minimum=Math.floor(totalLinks/n),maximum=Math.ceil(totalLinks/n);

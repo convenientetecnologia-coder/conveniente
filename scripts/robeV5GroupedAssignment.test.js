@@ -8,6 +8,8 @@ function invariant(p){
  const all=p.groups.flatMap(g=>g.accounts);assert.equal(all.length,p.eligibleCount);assert.equal(new Set(all).size,all.length);
  assert.equal(p.groups.flatMap(g=>g.cities).length,p.cityCount);assert.equal(new Set(p.groups.flatMap(g=>g.cities)).size,p.cityCount);
  for(const g of p.groups){assert(g.cities.length>=1&&g.cities.length<=p.maxCitiesPerGroup);assert(g.accounts.length>=3);for(const id of g.accounts)assert.deepEqual(p.assignments[id],g.cities);}
+ const sizes=p.groups.map(g=>g.cities.length);assert(Math.max(...sizes)-Math.min(...sizes)<=1);
+ if(p.accountsPerGroup>=6&&p.eligibleCount>=6*Math.ceil(p.cityCount/p.maxCitiesPerGroup))assert(p.groups.every(g=>g.accounts.length>=6));
  for(const c of p.cities){const matched=Object.values(p.assignments).filter(row=>row.includes(c.id)).length;assert.equal(c.accounts,matched);assert(matched>=3);}
 }
 test('12 accounts / 4 cities forms exactly two exclusive six-account groups sharing two cities',()=>{
@@ -17,12 +19,36 @@ test('18 accounts / 4 cities becomes three six-account groups: two single cities
  const p=run(18,4,run(12,4));invariant(p);assert.equal(p.groups.length,3);assert(p.groups.every(g=>g.accounts.length===6));assert.deepEqual(p.groups.map(g=>g.cities.length).sort(),[1,1,2]);
 });
 test('current fleet uses every eligible account and all 24 cities without duplicate group membership',()=>{
- for(const [n,m]of [[10,4],[16,5],[15,5],[11,4],[8,3],[8,3]]){const p=run(n,m);invariant(p);assert(p.groups.every(g=>g.accounts.length<=6));const counts=p.groups.map(g=>g.accounts.length);assert(Math.max(...counts)-Math.min(...counts)<=1);}
+ for(const [n,m]of [[10,4],[16,5],[15,5],[11,4],[8,3],[8,3]]){const p=run(n,m);invariant(p);const total=p.groups.reduce((s,g)=>s+g.accounts.length,0);assert.equal(total,n);}
 });
 test('9x2 and 9x3 are configurable; surplus accounts remain useful after cities reach one per group',()=>{
  const a=run(18,4,null,{accountsPerGroup:9});invariant(a);assert(a.groups.every(g=>g.accounts.length===9&&g.cities.length===2));
  const b=run(9,3,null,{accountsPerGroup:9,maxCitiesPerGroup:3});invariant(b);assert.equal(b.groups.length,1);assert.equal(b.groups[0].accounts.length,9);assert.equal(b.groups[0].cities.length,3);
  const c=run(30,4);invariant(c);assert.equal(c.groups.length,4);assert(c.groups.every(g=>g.cities.length===1));
+});
+test('9x3 keeps eight accounts together in all three cities',()=>{
+ const p=run(8,3,null,{accountsPerGroup:9,maxCitiesPerGroup:3});invariant(p);assert.equal(p.groups.length,1);assert.equal(p.groups[0].accounts.length,8);assert.equal(p.groups[0].cities.length,3);
+});
+test('ten or eleven accounts are not split below six per city when all three cities fit one group',()=>{
+ for(const n of [10,11]){const p=run(n,3,null,{accountsPerGroup:9,maxCitiesPerGroup:3});invariant(p);assert.equal(p.groups.length,1);assert(p.cities.every(c=>c.accounts===n));}
+});
+test('18 accounts / five cities shares eleven accounts across three cities and seven across two',()=>{
+ const p=run(18,5,null,{accountsPerGroup:9,maxCitiesPerGroup:3});invariant(p);
+ assert.deepEqual(p.groups.map(g=>[g.cities.length,g.accounts.length]).sort((a,b)=>a[0]-b[0]),[[2,7],[3,11]]);
+});
+test('city groups stay balanced and account shares follow city counts while preferring at least six per city',()=>{
+ for(const [n,m,expected]of [[12,4,[[2,6],[2,6]]],[16,5,[[2,6],[3,10]]],[15,5,[[2,6],[3,9]]],[11,4,[[2,5],[2,6]]],[20,7,[[2,6],[2,6],[3,8]]]]){
+  const p=run(n,m,null,{accountsPerGroup:9,maxCitiesPerGroup:3});invariant(p);assert.deepEqual(p.groups.map(g=>[g.cities.length,g.accounts.length]).sort((a,b)=>a[0]-b[0]),expected);
+ }
+});
+test('migration from equal six-by-two groups uses all eight accounts across three cities and remains stable',()=>{
+ const before=run(8,3),next=run(8,3,before,{accountsPerGroup:9,maxCitiesPerGroup:3});invariant(next);
+ assert.equal(next.groups.length,1);assert.equal(next.groups[0].accounts.length,8);assert.equal(next.groups[0].cities.length,3);
+ assert.equal(run(8,3,next,{accountsPerGroup:9,maxCitiesPerGroup:3}),next);
+ const old=run(16,5),after=run(16,5,old,{accountsPerGroup:9,maxCitiesPerGroup:3});invariant(after);
+ assert.deepEqual(after.groups.map(g=>[g.cities.length,g.accounts.length]).sort((a,b)=>a[0]-b[0]),[[2,6],[3,10]]);
+ const weighted=grouped.reconcile({accounts:accounts(16),cities:cities(5).map(c=>({...c,weight:1000-c.weight})),previous:after,accountsPerGroup:9,maxCitiesPerGroup:3});
+ assert.deepEqual(weighted.assignments,after.assignments);assert.deepEqual(weighted.groups,after.groups);
 });
 test('restart, input ordering and changing city weights do not reshuffle existing groups',()=>{
  const p=run(12,4);assert.equal(run(12,4,p),p);
@@ -48,6 +74,12 @@ test('actual V5 selector consumes both cities and their existing PMG payloads wi
  for(const id of ids){const batch={cities:[]};for(let i=0;i<4;i++){const slot=v5.take(state,cfg,ids,id,{batch});assert(slot.neighborhoodId);assert(['P','M','G'].includes(slot.size));batch.cities.push(slot.city);}assert.equal(new Set(batch.cities).size,2);assert.equal(batch.cities.length,4);}
  invariant(state.v5.plan);assert.equal(state.consumedTotal,48);
  const automatic=v5.reconcile(state,{robe:{...cfg.robe,v5AssignmentMode:'automatic'}},ids);assert.equal(automatic.mode,'automatic');assert(Object.values(automatic.assignments).every(row=>row.length===1));
+});
+test('actual V5 batch selector rotates all three cities of the eight-account group and preserves PMG payloads',()=>{
+ const ids=accounts(8),cs=cities(3),cfg={robe:{v5AssignmentMode:'shared_groups',v5AccountsPerGroup:9,v5MaxCitiesPerGroup:3,cidadesExtrasGlobais:cs.map(c=>c.label)}},state={lastBlock:{rows:cs.map(c=>({city:c.label,count:c.weight}))}};
+ v5.installBlock(state,{planGeneratedAt:1,queue:cs.flatMap(c=>['P','M','G'].map(size=>({city:c.label,size,neighborhoodId:c.id+size})))});
+ for(const id of ids){const batch={cities:[]};for(let i=0;i<6;i++){const slot=v5.take(state,cfg,ids,id,{batch});assert(slot.neighborhoodId);assert(['P','M','G'].includes(slot.size));batch.cities.push(slot.city);}assert.equal(new Set(batch.cities.slice(0,3)).size,3);assert.equal(batch.cities.length,6);}
+ invariant(state.v5.plan);assert.equal(state.v5.plan.groups.length,1);assert.equal(state.consumedTotal,48);
 });
 test('deterministic account and city churn remains bounded and never loses eligible coverage',()=>{
  let seed=12,previous;const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed;};

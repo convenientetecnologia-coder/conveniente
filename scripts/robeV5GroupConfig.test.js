@@ -35,10 +35,15 @@ test('actual browser panel previews grouped and automatic modes, exposes editabl
    const update=eval(code+'\nupdateV5Options');
    v5ModeEl.value='shared_groups';v5AccountsEl.value='6';v5CitiesEl.value='2';update();const six=v5Summary.textContent,visible=!v5GroupOptions.hidden;
    v5Eligible=18;v5AccountsEl.value='9';update();const nine=v5Summary.textContent;
-   v5CurrentPlan={mode:'shared_groups',accountsPerGroup:9,maxCitiesPerGroup:2,cityCount:4,cities:globalCitiesSelected.map(label=>({label})),groups:[{accounts:Array(9),cities:['A','B']},{accounts:Array(9),cities:['C','D']}]};update();const saved=v5Summary.textContent;
-   v5ModeEl.value='automatic';update();return {six,nine,saved,automatic:v5Summary.textContent,visible,hidden:v5GroupOptions.hidden};
+   v5CurrentPlan={mode:'shared_groups',eligibleCount:18,groupBalancePolicy:'proportional_city_count_v1',accountsPerGroup:9,maxCitiesPerGroup:2,cityCount:4,cities:globalCitiesSelected.map(label=>({label})),groups:[{accounts:Array(9),cities:['A','B']},{accounts:Array(9),cities:['C','D']}]};update();const saved=v5Summary.textContent;
+   v5CitiesEl.value='3';v5Eligible=12;update();const twelve=v5Summary.textContent;
+   globalCitiesSelected.push('E');v5Eligible=18;update();const eighteen=v5Summary.textContent;
+   globalCitiesSelected.splice(3);v5Eligible=8;update();const eight=v5Summary.textContent;
+   v5Eligible=10;update();const ten=v5Summary.textContent;
+   v5ModeEl.value='automatic';update();return {six,nine,saved,twelve,eighteen,eight,ten,automatic:v5Summary.textContent,visible,hidden:v5GroupOptions.hidden};
   },html.slice(scriptStart,scriptEnd));
   assert(text.visible);assert.match(text.six,/2 grupos de 6 contas/);assert.match(text.nine,/2 grupos de 9 contas/);assert.match(text.saved,/9 contas em A \+ B/);assert(text.hidden);assert.match(text.automatic,/Automático/);
+  assert.match(text.twelve,/6 contas em 2 cidades; 6 contas em 2 cidades/);assert.match(text.eighteen,/11 contas em 3 cidades; 7 contas em 2 cidades/);assert.match(text.eight,/8 contas em 3 cidades/);assert.match(text.ten,/10 contas em 3 cidades/);
   assert(html.includes("v5AssignmentMode: v5ModeEl.value==='shared_groups'?'shared_groups':'automatic'"));assert(html.includes('v5AccountsPerGroup: Number(v5AccountsEl.value)'));assert(html.includes('v5MaxCitiesPerGroup: Number(v5CitiesEl.value)'));
  }finally{await browser.close()}
 });
