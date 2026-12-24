@@ -369,7 +369,7 @@ async function getStatusSnapshot(nome, { nowMs = Date.now(), manifestHint = null
   const batch=require('./marketplaceRenewBatch').decision(manifest,nowMs);
   if(batch&&(batch.batch.state==='pending'||!config.enabled)){
     const b=batch.batch;
-    return {marketplaceRenewEnabled:true,marketplaceRenewBatchId:b.batchId,marketplaceRenewBatchState:b.state,marketplaceRenewBatchExpiresAt:b.expiresAt,marketplaceRenewBatchAttempts:b.attempts,marketplaceRenewBatchError:b.lastError||null,
+    return {marketplaceRenewEnabled:b.state!=='canceled',marketplaceRenewBatchId:b.batchId,marketplaceRenewBatchState:b.state,marketplaceRenewBatchExpiresAt:b.expiresAt,marketplaceRenewBatchAttempts:b.attempts,marketplaceRenewBatchError:b.lastError||null,
       marketplaceRenewDueLabel:batch.plan.dueLabel,marketplaceRenewDueMinute:batch.plan.dueMin,marketplaceRenewDueReached:batch.shouldRun,marketplaceRenewScrollDays:b.scrollDays,marketplaceRenewPlanDate:b.date,
       marketplaceRenewDoneDay:b.completedAt?todaySaoPaulo(b.completedAt):null,marketplaceRenewDoneAt:b.completedAt||null,marketplaceRenewDoneToday:b.state==='completed'&&todaySaoPaulo(b.completedAt)===todaySaoPaulo(nowMs),marketplaceRenewOutcome:b.outcome||null,marketplaceRenewLastCount:b.count||0};
   }
