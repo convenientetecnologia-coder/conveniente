@@ -204,6 +204,9 @@ const DEFAULTS = Object.freeze({
     ...batchPolicy.DEFAULTS,
     config_ritmo: { ...rhythmPolicy.DEFAULTS },
     workMode: "v3_pmg",
+    v5AssignmentMode: "automatic",
+    v5AccountsPerGroup: 6,
+    v5MaxCitiesPerGroup: 2,
     v4NeighborhoodDirectedPercent: 90,
     v4ExactNeighborhoodPercent: 90,
     v2Tuning: {
@@ -749,6 +752,7 @@ function buildNormalizedConfig(raw, { totalMemMB = getTotalMemMB(), source = "de
       ...batchPolicy.normalize(robe),
       config_ritmo: rhythmPolicy.settings(robe),
       workMode,
+      ...require('./robeV5GroupedAssignment').settings(robe),
       v4NeighborhoodDirectedPercent,
       v4ExactNeighborhoodPercent,
       v2Tuning: {
@@ -981,6 +985,10 @@ function validateServerConfigPayload(payload) {
       if (!["after_all_working_posted", "after_first_confirmed_post"].includes(p)) {
         errors.push("robe.photoDeletePolicy_invalido");
       }
+    }
+    if (robe.v5AssignmentMode !== undefined && !['automatic','shared_groups'].includes(robe.v5AssignmentMode)) errors.push('robe.v5AssignmentMode_invalido');
+    for (const [field,min,max] of [['v5AccountsPerGroup',3,50],['v5MaxCitiesPerGroup',1,3]]) {
+      if (robe[field] !== undefined && (!Number.isInteger(Number(robe[field])) || Number(robe[field])<min || Number(robe[field])>max)) errors.push('robe.'+field+'_invalido');
     }
     if (robe.workMode !== undefined) {
       const wm = String(robe.workMode || "").trim().toLowerCase();
@@ -1325,6 +1333,9 @@ function writeServerConfigAtomic({ payload, updatedBy = "unknown" } = {}) {
       price: v.normalized.robe.price,
       config_ritmo: v.normalized.robe.config_ritmo,
       workMode: v.normalized.robe.workMode,
+      v5AssignmentMode: v.normalized.robe.v5AssignmentMode,
+      v5AccountsPerGroup: v.normalized.robe.v5AccountsPerGroup,
+      v5MaxCitiesPerGroup: v.normalized.robe.v5MaxCitiesPerGroup,
       v4NeighborhoodDirectedPercent: v.normalized.robe.v4NeighborhoodDirectedPercent,
       v4ExactNeighborhoodPercent: v.normalized.robe.v4ExactNeighborhoodPercent,
       v2Tuning: v.normalized.robe.v2Tuning,

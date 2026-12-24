@@ -46,10 +46,10 @@ function ensureCitySlots(calc){
 }
 function reconcile(state,cfg,accounts){
  const old=state.v5?.plan;
- const plan=planner.reconcile({accounts,cities:cityPlan(state,cfg),previous:old});
+ const plan=assignmentPlan(state,cfg,accounts);
  if(plan!==old){
   state.v5={...state.v5,plan,changedAt:Date.now()};
-  if(plan.changes.length||plan.removedLinks.length||old?.effectiveLimit!==plan.effectiveLimit){
+  if(plan.changes.length||plan.removedLinks.length||old?.effectiveLimit!==plan.effectiveLimit||old?.mode!==plan.mode){
    const history=state.v5.history||[];
    state.v5.history=[...history,{at:Date.now(),revision:plan.revision,mode:plan.mode,minimum:plan.baseCitiesPerAccount,maximum:plan.effectiveLimit,eligible:plan.eligibleCount,changes:plan.changes,removedLinks:plan.removedLinks}].slice(-32);
   }
@@ -118,9 +118,13 @@ function take(state,cfg,accounts,nome,{recoveryCity:probeCity=null,batch=null}={
  return {...slot,v5AssignmentRevision:plan.revision,v5CityCycleExhausted:pool.pending.length===0,v5IdentityRecovery:recovery};
 }
 function view(state,cfg,accounts){
- const plan=planner.reconcile({accounts,cities:cityPlan(state,cfg),previous:state.v5?.plan});
+ const plan=assignmentPlan(state,cfg,accounts);
  const labels=Object.fromEntries(plan.cities.map(c=>[c.id,c.label]));
- return {...plan,assignments:Object.fromEntries(Object.entries(plan.assignments).map(([id,cities])=>[id,cities.map(c=>labels[c])])),persisted:plan.signature===state.v5?.plan?.signature,hasV4Plan:!!state.v5?.blockAt};
+ return {...plan,...(plan.groups?{groups:plan.groups.map(g=>({...g,cities:g.cities.map(c=>labels[c])}))}:{}),assignments:Object.fromEntries(Object.entries(plan.assignments).map(([id,cities])=>[id,cities.map(c=>labels[c])])),persisted:plan.signature===state.v5?.plan?.signature,hasV4Plan:!!state.v5?.blockAt};
+}
+function assignmentPlan(state,cfg,accounts){
+ const input={accounts,cities:cityPlan(state,cfg),previous:state.v5?.plan};
+ return cfg.robe?.v5AssignmentMode==='shared_groups'?require('./robeV5GroupedAssignment').reconcile({...input,accountsPerGroup:cfg.robe.v5AccountsPerGroup,maxCitiesPerGroup:cfg.robe.v5MaxCitiesPerGroup}):planner.reconcile(input);
 }
 function readState(){try{return JSON.parse(fs.readFileSync(path.join(root,'robe_v2_queue.json'),'utf8'))}catch{return {}}}
 module.exports={startRebalancer,roster,recoveryCity,ensureCitySlots,cityPlan,reconcile,installBlock,take,view,readState};

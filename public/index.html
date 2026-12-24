@@ -1566,9 +1566,18 @@
             <div class="muted" style="margin-top:6px;">Robe V1 usa cidade da conta + extras. Robe V2 usa cidades globais (Habitantes × Insight). Robe V3 = V2 + fotos em Desktop/fotos/p|m|g. Robe V4 mantém PMG e, quando a cidade tiver bairros mapeados, direciona por bairro com fallback por cidade inteira. Se a pasta do tamanho estiver vazia, usa a raiz e depois as outras pastas — só aborta sem nenhuma foto.</div>
           </div>
           <div class="form-row" id="srvV5Fields" hidden>
-            <label>Robe V5 — Distribuição automática</label>
+            <label>Robe V5 — Organização das contas</label>
+            <select id="srvV5AssignmentMode">
+              <option value="automatic">Automático atual — mínimo de 3 contas por cidade</option>
+              <option value="shared_groups">Grupos de contas compartilhando cidades</option>
+            </select>
+            <div id="srvV5GroupOptions" hidden style="margin-top:8px">
+              <label>Contas por grupo (alvo)<input type="number" id="srvV5AccountsPerGroup" min="3" max="50" step="1" value="6" /></label>
+              <label>Cidades por grupo (máximo)<input type="number" id="srvV5MaxCitiesPerGroup" min="1" max="3" step="1" value="2" /></label>
+              <div class="muted" style="margin-top:6px">Ex.: 6 contas compartilham 2 cidades. Todas as contas são aproveitadas; grupos incompletos ficam equilibrados. Com contas suficientes, algumas cidades ganham um grupo exclusivo. O lote e o cooldown continuam os mesmos.</div>
+            </div>
             <div id="srvV5Summary" class="muted" style="margin-top:6px" role="status"></div>
-            <div class="muted" style="margin-top:6px">Garante pelo menos 3 contas por cidade e usa o mínimo de cidades por conta, até chegar a uma só. Distribui as contas excedentes pelos pesos do V4. Reequilibra quando entram ou saem contas aptas e quando os pesos mudam, preservando os vínculos sempre que possível. Contas apenas offline ou aguardando proxy continuam no cálculo.</div>
+            <div class="muted" style="margin-top:6px">O modo automático mantém a cobertura mínima e distribui excedentes pelos pesos do V4. No modo de grupos, cada conta trabalha nas cidades do seu grupo. A entrada ou saída de contas aptas ajusta os grupos; mudanças apenas de peso mantêm os grupos existentes. Contas em descanso continuam no cálculo.</div>
           </div>
           <div class="form-row">
             <label>Robe V4/V5 — % dirigido por bairro</label>
@@ -1883,22 +1892,36 @@
       let configHydrated = false;
       let globalCitiesAll = [];
       let globalCitiesSelected = [];
-      let v5Eligible=null,v5Weights=[];
+      let v5Eligible=null,v5Weights=[],v5CurrentPlan=null;
       const v5Fields=box.querySelector('#srvV5Fields'),v5Summary=box.querySelector('#srvV5Summary');
+      const v5ModeEl=box.querySelector('#srvV5AssignmentMode'),v5AccountsEl=box.querySelector('#srvV5AccountsPerGroup'),v5CitiesEl=box.querySelector('#srvV5MaxCitiesPerGroup'),v5GroupOptions=box.querySelector('#srvV5GroupOptions');
       function updateV5Options(){
         v5Fields.hidden=workModeEl.value!=='v5_accounts';
         v5Fields.style.display=v5Fields.hidden?'none':'';
+        const shared=v5ModeEl.value==='shared_groups';v5GroupOptions.hidden=!shared;
         const m=globalCitiesSelected.length,n=v5Eligible;
         const weights=globalCitiesSelected.map(name=>v5Weights.find(c=>cityKey(c.label)===cityKey(name))?.weight||1),differ=weights.some(w=>Math.abs(w-weights[0])>1e-9);
         if(n===null){v5Summary.textContent='Consultando as contas aptas para a distribuição automática…';return}
         if(!n||!m){v5Summary.textContent=!n?'Nenhuma conta apta: cidades sem cobertura.':'Selecione as cidades para distribuir as contas.';return}
+        if(shared){
+          const target=Number(v5AccountsEl.value),cityLimit=Number(v5CitiesEl.value);
+          if(!Number.isInteger(target)||target<3||target>50||!Number.isInteger(cityLimit)||cityLimit<1||cityLimit>3){v5Summary.textContent='Informe um alvo de 3 a 50 contas e um máximo de 1 a 3 cidades por grupo.';return}
+          const groups=Math.max(Math.ceil(m/cityLimit),Math.min(m,Math.ceil(n/target)));
+          if(n<groups*3){v5Summary.textContent='Contas insuficientes para esses grupos com 3 contas por cidade. O sistema mantém a cobertura automática até haver contas suficientes.';return}
+          const min=Math.floor(n/groups),max=Math.ceil(n/groups);
+          let summary=n+' contas aptas · '+m+' cidades · '+groups+' grupos de '+(min===max?min:min+' a '+max)+' contas · até '+cityLimit+' cidades compartilhadas por grupo.';
+          const current=v5CurrentPlan;
+          if(current?.mode==='shared_groups'&&current.accountsPerGroup===target&&current.maxCitiesPerGroup===cityLimit&&current.cityCount===m&&current.cities.every(c=>globalCitiesSelected.some(name=>cityKey(name)===cityKey(c.label))))summary+=' Grupos salvos: '+current.groups.map(g=>g.accounts.length+' contas em '+g.cities.join(' + ')).join('; ')+'.';
+          v5Summary.textContent=summary;return;
+        }
         const coverage=Math.min(3,n),totalLinks=Math.max(n,m*coverage),minimum=Math.floor(totalLinks/n),maximum=Math.ceil(totalLinks/n);
         const range=minimum===maximum?String(minimum):minimum+' a '+maximum;
         v5Summary.textContent=n+' contas aptas · '+m+' cidades · '+totalLinks+' vínculos conta–cidade. Automático: '+range+' cidade'+(maximum===1?'':'s')+' por conta; mínimo de '+coverage+' contas por cidade.'+(coverage<3?' Há menos de 3 contas aptas; todas cobrem todas as cidades.':'')+(differ&&totalLinks===m*coverage?' Todos os vínculos são necessários para a cobertura mínima. Os pesos continuam orientando a frequência de postagem.':differ?' As contas excedentes são distribuídas pelos pesos das cidades.':'');
       }
       workModeEl.addEventListener('change',updateV5Options);
+      for(const el of [v5ModeEl,v5AccountsEl,v5CitiesEl])el.addEventListener('change',updateV5Options);
       globalCitiesWrapEl.addEventListener('change',()=>setTimeout(updateV5Options,0));
-      const refreshV5=()=>fetchJsonTimeout('/api/robe/v5',15000).then(r=>{if(r?.ok&&Number.isInteger(r.plan?.eligibleCount)){v5Eligible=r.plan.eligibleCount;v5Weights=r.plan.cities||[];updateV5Options()}}).catch(()=>{v5Summary.textContent='Não foi possível consultar as contas aptas. Tente abrir a configuração novamente.'});
+      const refreshV5=()=>fetchJsonTimeout('/api/robe/v5',15000).then(r=>{if(r?.ok&&Number.isInteger(r.plan?.eligibleCount)){v5Eligible=r.plan.eligibleCount;v5Weights=r.plan.cities||[];v5CurrentPlan=r.plan;updateV5Options()}}).catch(()=>{v5Summary.textContent='Não foi possível consultar as contas aptas. Tente abrir a configuração novamente.'});
       refreshV5();const v5RefreshTimer=setInterval(()=>{if(!box.isConnected){clearInterval(v5RefreshTimer);return}if(workModeEl.value==='v5_accounts')refreshV5()},10000);
       let itemTitlesPacksAll = [];
       function setConfigHydrated(ok) {
@@ -2152,6 +2175,9 @@
         }
         const wm = String(robe.workMode || 'v3_pmg');
         workModeEl.value = (wm === 'v5_accounts' || wm === 'v4_bairros' || wm === 'v3_pmg' || wm === 'v2_auto') ? wm : 'v1';
+        v5ModeEl.value=robe.v5AssignmentMode==='shared_groups'?'shared_groups':'automatic';
+        v5AccountsEl.value=robe.v5AccountsPerGroup??6;
+        v5CitiesEl.value=robe.v5MaxCitiesPerGroup??2;
         if (v4DirectedPercentEl) {
           v4DirectedPercentEl.value = Number(robe.v4NeighborhoodDirectedPercent != null ? robe.v4NeighborhoodDirectedPercent : 90);
         }
@@ -2582,6 +2608,9 @@
                 if (wm === 'v5_accounts' || wm === 'v4_bairros' || wm === 'v3_pmg' || wm === 'v2_auto') return wm;
                 return 'v1';
               })(),
+              v5AssignmentMode: v5ModeEl.value==='shared_groups'?'shared_groups':'automatic',
+              v5AccountsPerGroup: Number(v5AccountsEl.value),
+              v5MaxCitiesPerGroup: Number(v5CitiesEl.value),
               v4NeighborhoodDirectedPercent: (() => {
                 const raw = Number((v4DirectedPercentEl && v4DirectedPercentEl.value) || 90);
                 if (!Number.isFinite(raw)) return 90;
